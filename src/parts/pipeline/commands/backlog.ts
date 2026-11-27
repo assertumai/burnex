@@ -563,6 +563,7 @@ function runAdd(args: ParsedArgs, slug: string | undefined, file: string): ExitC
     ['title', 'title', true],
     ['group', 'group', false],
     ['track', 'track', false],
+    ['repos', 'repos', false],
     ['needs', 'needs', false],
     ['goal', 'goal', false],
     ['details', 'details', false],
@@ -758,6 +759,10 @@ export const row = commandRow(
         'done-when': { kind: 'string', description: 'add: по чему пункт признаётся выполненным, обязателен' },
         group: { kind: 'string', description: 'add: слаг группы смежности' },
         track: { kind: 'string', description: 'add: метка веса, например express' },
+        repos: {
+          kind: 'string',
+          description: 'add: репозитории пункта через запятую, . — корень; без ключа пункт относится к корню',
+        },
         needs: { kind: 'string', description: 'add: слаги зависимостей через запятую' },
         goal: { kind: 'string', description: 'add: путь файла цели от каталога очереди' },
         details: { kind: 'string', description: 'add: пути файлов подробностей через запятую' },

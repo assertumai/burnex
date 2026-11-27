@@ -1149,6 +1149,36 @@ describe('CLI: burnex backlog add', () => {
     assert.equal(listed[1]?.['goal'], 'goal.md');
   });
 
+  it('--repos записывает перечень репозиториев той же записью, что и пункт', async () => {
+    const dir = bed(item('first-item', COMPLETE));
+
+    const nested = await backlog(dir, ['add', 'nested-item', ...NEW, '--group', 'grp', '--repos', 'backend']);
+    const several = await backlog(dir, ['add', 'several-item', ...NEW, '--repos', '., backend']);
+    const root = await backlog(dir, ['add', 'root-item', ...NEW]);
+
+    assert.equal(nested.code, ExitCode.ok, nested.stderr);
+    assert.equal(several.code, ExitCode.ok, several.stderr);
+    assert.equal(root.code, ExitCode.ok, root.stderr);
+    assert.match(queue(dir), /\n## nested-item\n\nstatus: todo\ntitle: Новый\ngroup: grp\nrepos: backend\nwhy: Затем\n/u);
+    const listed = JSON.parse((await backlog(dir, ['list'])).stdout) as Record<string, unknown>[];
+    const repos = Object.fromEntries(listed.map((entry) => [entry['slug'], entry['repos']]));
+    assert.deepEqual(repos['nested-item'], ['backend']);
+    assert.deepEqual(repos['several-item'], ['.', 'backend']);
+    assert.deepEqual(repos['root-item'], []);
+    assert.doesNotMatch(queue(dir).split('## root-item')[1] ?? '', /repos:/u);
+  });
+
+  it('недопустимый --repos — отказ кодом 2, файл не тронут', async () => {
+    const dir = bed(item('first-item', COMPLETE));
+    const before = queue(dir);
+
+    for (const value of ['', '../outside', '/abs', 'backend,backend', 'backend,,web', 'back*']) {
+      const result = await backlog(dir, ['add', 'new-item', ...NEW, '--repos', value]);
+      assert.equal(result.code, ExitCode.configError, `--repos «${value}»: ${result.stderr}`);
+    }
+    assert.equal(queue(dir), before);
+  });
+
   it('--status postponed записывает статус, и pick пункт не берёт', async () => {
     const dir = bed();
 

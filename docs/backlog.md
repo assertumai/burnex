@@ -369,7 +369,7 @@ burnex backlog list                                     [--file backlog.md]
 burnex backlog pick    [--slots N | --lanes a,b] [--only слаг] [--owner run:<id>] [--stale-hours 6] [--run-dir путь] [--file backlog.md]
 burnex backlog finish  <slug> --status done|failed [--reason …] [--owner run:<id>] [--file backlog.md]
 burnex backlog settle  --run-dir путь                                      [--file backlog.md]
-burnex backlog add     <slug> --title … --why … --done-when … [--group …] [--track …] [--needs a,b] [--goal путь] [--details пути] [--status todo|postponed] [--after слаг] [--file backlog.md]
+burnex backlog add     <slug> --title … --why … --done-when … [--group …] [--track …] [--repos a,b] [--needs a,b] [--goal путь] [--details пути] [--status todo|postponed] [--after слаг] [--file backlog.md]
 burnex backlog show    <slug> [--run-dir путь]                             [--file backlog.md]
 ```
 
@@ -502,8 +502,11 @@ burnex backlog add <slug> --title "…" --why "…" --done-when "…" [--after <
 
 Заводит пункт, чтобы агент петли, нашедший кандидата, мог записать его, не
 правя файл руками. `--title`, `--why` и `--done-when` обязательны; `--group`,
-`--track`, `--needs`, `--goal` и `--details` необязательны и имеют ту же форму,
-что поля одноимённого пункта. `--status` принимает `todo` (по умолчанию) или
+`--track`, `--repos`, `--needs`, `--goal` и `--details` необязательны и имеют ту
+же форму, что поля одноимённого пункта. `--repos` записывает строку `repos:`
+той же записью под тем же lock'ом, что и остальной пункт: пункт вложенного
+репозитория ни на миг не виден очереди как корневой, и дописывать поле в файл
+после `add` не нужно. Без ключа поля нет — пункт относится к корню. `--status` принимает `todo` (по умолчанию) или
 `postponed`; исход и работу проставляет петля, не автор. Пункт встаёт сразу за
 пунктом `--after`, а без ключа — в конец файла; остальной текст файла не
 меняется.
