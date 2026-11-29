@@ -7,10 +7,10 @@
 
 ## 2. Свидетели, правила, отчёт
 
-- [ ] 2.1 `optimize/history.ts`: прошлые прогоны по проекту, пайплайну (`run.json`), работе и шагу; пропуск переиспользованных; хеш записи шага из `pipeline.lock.yml`
-- [ ] 2.2 `optimize/rules.ts`: `chain`, `polling`, `prefetch`, `tool_scope`, `cache_rewrite`, `possible_program`; вид предложения; пороги; `rejected_candidates`
-- [ ] 2.3 `optimize/report.ts`: `report.md`
-- [ ] 2.4 Тесты правил на синтетических трейсах по сценариям спеки
+- [x] 2.1 `optimize/history.ts`: прошлые прогоны по проекту, пайплайну (`run.json`), работе и шагу; пропуск переиспользованных; хеш записи шага из `pipeline.lock.yml`
+- [x] 2.2 `optimize/rules.ts`: `chain`, `polling`, `prefetch`, `tool_scope`, `cache_rewrite`, `possible_program`; вид предложения; пороги; `rejected_candidates`
+- [x] 2.3 `optimize/report.ts`: `report.md`
+- [x] 2.4 Тесты правил на синтетических трейсах по сценариям спеки
 
 ## 3. Команда burnex optimize
 
