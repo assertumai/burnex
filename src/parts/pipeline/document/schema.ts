@@ -293,6 +293,7 @@ export const BUILTIN_STEP_KIND_KEY_OWNERS: Readonly<Record<string, readonly stri
   session: ['agent'],
   permissions: ['agent', 'review', 'discuss'],
   mcp: ['agent'],
+  optimize: ['agent'],
   run: ['run'],
   on_fail: ['run', 'script', 'uses'],
   script: ['script', 'uses'],
@@ -614,6 +615,23 @@ export function buildDocumentSchemas(
    */
   const ExternalShape = { external: z.boolean().optional() };
 
+  /**
+   * Разбор сессии агентского шага (`agent-session-optimize`, design.md,
+   * Решение 3): `true`, `false` либо блок. На шаге, в теле работы и в корне
+   * документа ключ один и тот же; ближайшее объявление побеждает целиком,
+   * `false` снимает унаследованное. Блок строгий — опечатка в ключе
+   * отклоняется разбором, а не молча теряет настройку.
+   */
+  const OptimizeSchema = z.union([
+    z.boolean(),
+    z
+      .object({
+        when: z.enum(['always', 'success']).optional(),
+        history: z.number().int().nonnegative().optional(),
+      })
+      .strict(),
+  ]);
+
   const AgentStepSchema = z
     .object({
       ...StepCommonShape,
@@ -624,6 +642,7 @@ export function buildDocumentSchemas(
       output_schema: z.string().optional(),
       permissions: PermissionsSchema.optional(),
       mcp: McpSchema.optional(),
+      optimize: OptimizeSchema.optional(),
     })
     .strict();
 
@@ -876,6 +895,7 @@ export function buildDocumentSchemas(
     attempts: JobAttemptsSchema.optional(),
     permissions: PermissionsSchema.optional(),
     mcp: McpSchema.optional(),
+    optimize: OptimizeSchema.optional(),
     steps: z.array(StepSchema).min(1),
   };
 
@@ -1027,6 +1047,7 @@ export function buildDocumentSchemas(
       ...SkipExitCodeShape,
       ...ShellShape,
       mcp: McpSchema.optional(),
+      optimize: OptimizeSchema.optional(),
       concurrency: count.optional(),
       fail_fast: z.boolean().optional(),
       jobs: z.record(z.string(), JobEntrySchema),
@@ -1044,6 +1065,7 @@ export function buildDocumentSchemas(
     StepSchema,
     BudgetSchema,
     McpSchema,
+    OptimizeSchema,
     ParamSchema,
     ScheduleTriggerEntrySchema,
     TriggersSchema,
@@ -1084,6 +1106,7 @@ export type RawPredicate = RawBuiltinPredicate | Readonly<Record<string, unknown
 export type RawContextEntry = z.infer<typeof ContextEntrySchema>;
 export type RawBudget = z.infer<BuiltinSchemas['BudgetSchema']>;
 export type RawMcp = z.infer<BuiltinSchemas['McpSchema']>;
+export type RawOptimize = z.infer<BuiltinSchemas['OptimizeSchema']>;
 export type RawParam = z.infer<BuiltinSchemas['ParamSchema']>;
 export type RawScheduleTrigger = z.infer<BuiltinSchemas['ScheduleTriggerEntrySchema']>;
 export type RawTriggers = z.infer<BuiltinSchemas['TriggersSchema']>;

@@ -18,6 +18,10 @@ function informative(issue: SchemaIssue): number {
   return issue.code === 'unrecognized_keys' ? 1 : 0;
 }
 
+function named(issues: readonly SchemaIssue[]): number {
+  return issues.some((issue) => informative(issue) > 0) ? 1 : 0;
+}
+
 function deepest(issues: readonly SchemaIssue[]): number {
   return issues.reduce((max, issue) => Math.max(max, issue.path.length), 0);
 }
@@ -47,7 +51,8 @@ function chooseIssue(issues: readonly SchemaIssue[]): SchemaIssue | undefined {
  * замечаний, тем ближе он к тому, что автор имел в виду; при равном счёте
  * побеждает вариант, разобравший документ глубже. Слепо взятый первый вариант
  * увёл бы диагностику в чужую форму записи — например, объяснял бы встроенную
- * работу отсутствием ключа `uses`.
+ * работу отсутствием ключа `uses`. При полном равенстве побеждает вариант,
+ * назвавший лишний ключ.
  */
 function chooseBranch(branches: readonly (readonly SchemaIssue[])[]): readonly SchemaIssue[] | undefined {
   let best: readonly SchemaIssue[] | undefined;
@@ -57,7 +62,15 @@ function chooseBranch(branches: readonly (readonly SchemaIssue[])[]): readonly S
       best = branch;
       continue;
     }
-    if (branch.length === best.length && deepest(branch) > deepest(best)) best = branch;
+    if (branch.length !== best.length) continue;
+    if (deepest(branch) > deepest(best)) {
+      best = branch;
+      continue;
+    }
+    // Полное равенство — например, `true | false | { блок }` с опечаткой в
+    // блоке: оба варианта дают по одному замечанию на том же месте. Вариант,
+    // назвавший лишний ключ, объясняет отказ, а «ожидался boolean» — нет.
+    if (deepest(branch) === deepest(best) && named(branch) > named(best)) best = branch;
   }
   return best;
 }

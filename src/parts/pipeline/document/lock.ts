@@ -236,6 +236,10 @@ function stepToPlain(step: Step): Record<string, unknown> {
     ...(step.outputSchemaPath === undefined ? {} : { output_schema: step.outputSchemaPath }),
     ...(step.permissions === undefined ? {} : { permissions: step.permissions }),
     ...(step.mcp === undefined ? {} : { mcp: step.mcp }),
+    // Действующая настройка разбора сессии — только здесь, у агентского шага:
+    // объявления работы и корня в замок не идут, иначе они вошли бы в хеш
+    // работы и поменяли ключи всех её шагов. Хеш это поле снимает (`forStepHash`).
+    ...(step.optimize === undefined ? {} : { optimize: step.optimize }),
     // Имя профиля — справочное: хеш работы его снимает (`jobLockHash`).
     ...(step.profile === undefined ? {} : { profile: step.profile }),
     ...(step.profileContext === undefined ? {} : { profile_context: step.profileContext }),

@@ -38,6 +38,7 @@ import { assembleContext, type UpstreamOutput } from '../domain/context/assemble
 import { resolveLate, type JobScopeEntry, type LateWithheld } from '../document/late.js';
 import { ExitCode, BurnexError, isBurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { createSessionRegistry, executeAgentStep } from './exec/agentStep.js';
+import { optimizeStep } from '../optimize/analyze.js';
 import { executeReviewStep, type DefenderChoice } from './exec/reviewStep.js';
 import { executeDiscussStep } from './exec/discussStep.js';
 import { defenderSession, type ForkReason, type FreshReason } from '../steps/review/defend.js';
@@ -3644,6 +3645,7 @@ async function runAgentStep(
   // разбор по журналу насчитает усечений больше, чем их было.
   let noteTruncationReported = false;
 
+  const optimizeSetting = step.optimize;
   let result: Awaited<ReturnType<typeof executeAgentStep>>;
   try {
     result = await executeAgentStep({
@@ -3659,6 +3661,21 @@ async function runAgentStep(
       backendSlots: context.backendSlots,
       stallTimeoutMs: config.defaults.stallTimeoutMs,
       signal: abort.controller.signal,
+      // Участник `review` — не шаг документа: настройки `optimize` у него нет.
+      ...(participant !== undefined || optimizeSetting === undefined
+        ? {}
+        : {
+            optimize: (sessionId: string | undefined) => {
+              optimizeStep({
+                paths: journal.paths,
+                jobId: job.id,
+                stepId: step.id,
+                stepDir: stepDirPath,
+                history: optimizeSetting.history,
+                sessionId,
+              });
+            },
+          }),
       env: (plan) => stepEnv(step, job, plan.attempt, context, stepDirPath),
       buildPrompt: (_plan, previousFailure) => {
         // Унаследованный контекст уходит в первое сообщение сессии: повторять

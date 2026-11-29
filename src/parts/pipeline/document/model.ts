@@ -255,6 +255,13 @@ export interface AgentStep extends StepCommon {
   /** Действующее для шага объявление MCP-серверов — своё либо унаследованное. */
   readonly mcp?: McpServers;
   /**
+   * Разбор сессии после последней попытки шага (`agent-session-optimize`):
+   * действующее значение — своё либо унаследованное от работы или корня
+   * документа; отсутствие — разбор не настроен или снят `false`. На результат
+   * шага не влияет, поэтому в ключ шага не входит (`forStepHash`).
+   */
+  readonly optimize?: OptimizeSetting;
+  /**
    * Профиль, давший агента шага (`agent-profiles`). Справочное поле: замок
    * его печатает, а ключ шага и хеш работы снимают (`withoutProfileName`) —
    * переименование профиля без смены содержимого переиспользования не ломает.
@@ -275,6 +282,17 @@ export interface AgentStep extends StepCommon {
 }
 
 /** Снять с шага имя профиля перед хешированием (ключ шага, хеш работы). */
+/** Умолчание `optimize.history` — оно же число свидетелей у команды `burnex optimize`. */
+export const DEFAULT_OPTIMIZE_HISTORY = 5;
+
+/** Настройка разбора сессии агентского шага с применёнными умолчаниями. */
+export interface OptimizeSetting {
+  /** `always` — при любом исходе шага, `success` — только при успехе. */
+  readonly when: 'always' | 'success';
+  /** Сколько прошлых прогонов того же шага взять в свидетели; 0 — только текущий. */
+  readonly history: number;
+}
+
 function withoutProfileName<T extends object>(step: T): T {
   if (!('profile' in step)) return step;
   const { profile: _profile, ...rest } = step;
@@ -290,6 +308,12 @@ function withoutProfileName<T extends object>(step: T): T {
  * стратегии, а содержимое уже входит в отпечаток стратегии.
  */
 export function forStepHash(step: Step): Step {
+  if (step.kind === 'agent' && step.optimize !== undefined) {
+    // Разбор сессии результата шага не меняет: включение `optimize` на
+    // готовом пайплайне не должно ломать переиспользование шагов.
+    const { optimize: _optimize, ...rest } = step;
+    return withoutProfileName(rest);
+  }
   if (step.kind !== 'review') return withoutProfileName(step);
   const { layer: _layer, path: _path, ...strategy } = step.strategy;
   const participant = (entry: ReviewParticipant): ReviewParticipant => {
