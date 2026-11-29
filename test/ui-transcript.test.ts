@@ -119,6 +119,49 @@ describe('ui-transcript: разбор потока в ход шага', () => {
     }
   });
 
+  it('поток Codex разбирается в те же записи: начало и завершение записи — один вызов с исходом', () => {
+    const started = JSON.stringify({
+      type: 'item.started',
+      item: { id: 'item_1', type: 'command_execution', command: 'ls', aggregated_output: '', exit_code: null, status: 'in_progress' },
+    });
+    const completed = JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'item_1', type: 'command_execution', command: 'ls', aggregated_output: 'a.txt', exit_code: 2, status: 'failed' },
+    });
+    const message = JSON.stringify({ type: 'item.completed', item: { id: 'item_2', type: 'agent_message', text: 'Готово.' } });
+    const turn = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1 } });
+
+    const live = mergeToolOutcomes(parseTranscript(stream([started])).entries);
+    assert.deepEqual(live, [{ kind: 'tool_call', callId: 'item_1', name: 'command_execution', input: { command: 'ls' } }]);
+
+    const merged = mergeToolOutcomes(parseTranscript(stream([started, completed, message, turn])).entries);
+    assert.deepEqual(merged, [
+      {
+        kind: 'tool_call',
+        callId: 'item_1',
+        name: 'command_execution',
+        input: { command: 'ls' },
+        outcome: { content: 'a.txt', isError: true },
+      },
+      { kind: 'reply', text: 'Готово.', thinking: false },
+      { kind: 'raw', line: turn },
+    ]);
+  });
+
+  it('записи Claude несут момент события, запрос к API и вызов-родитель, когда поток их называет', () => {
+    const line = JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Read', input: {} }] },
+      timestamp: '2026-01-01T00:00:00.000Z',
+      request_id: 'req-1',
+      parent_tool_use_id: 'call-0',
+    });
+
+    assert.deepEqual(parseTranscript(stream([line])).entries, [
+      { kind: 'tool_call', callId: 'call-1', name: 'Read', input: {}, at: '2026-01-01T00:00:00.000Z', requestId: 'req-1', parent: 'call-0' },
+    ]);
+  });
+
   it('размышление разбирается отдельной репликой, помеченной как размышление', () => {
     const { entries } = parseTranscript(stream([THINKING_LINE, REPLY_LINE]));
 

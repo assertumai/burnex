@@ -1,5 +1,6 @@
 /**
- * Разбор потока `stream-json` бэкенда Claude Code в записи хода агентского шага.
+ * Разбор потока агентского шага в записи хода: `stream-json` Claude Code и
+ * `--json` Codex (`thread.*`/`item.*`) — в одни и те же записи.
  *
  * Модуль общий с демоном не потому, что демон его зовёт, а потому, что правило
  * здесь — чистая функция от текста, и только так её достаёт обычный тест
@@ -28,8 +29,23 @@ export interface SessionEntry {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * Откуда запись в потоке: момент события, запрос к API и вызов-родитель
+ * (запись принадлежит субагенту). Поля необязательны: их несёт только
+ * `stream-json` Claude, а витрина их не читает вовсе — они нужны разбору
+ * сессии (`src/parts/pipeline/optimize/trace.ts`).
+ */
+export interface EntryOrigin {
+  /** `timestamp` события, как записан. */
+  readonly at?: string;
+  /** `request_id` запроса к API, которому принадлежит событие. */
+  readonly requestId?: string;
+  /** `parent_tool_use_id`: запись сделана субагентом этого вызова. */
+  readonly parent?: string;
+}
+
 /** Реплика модели: текстовый блок или блок размышления, помеченный отдельно. */
-export interface ReplyEntry {
+export interface ReplyEntry extends EntryOrigin {
   readonly kind: 'reply';
   readonly text: string;
   readonly thinking: boolean;
@@ -41,7 +57,7 @@ export interface ReplyEntry {
  * пределах разобранного текста, эту запись не получает вовсе — это
  * наблюдаемый факт, а не пробел разбора.
  */
-export interface ToolCallEntry {
+export interface ToolCallEntry extends EntryOrigin {
   readonly kind: 'tool_call';
   readonly callId: string;
   readonly name: string;
@@ -50,7 +66,7 @@ export interface ToolCallEntry {
 }
 
 /** Результат вызова, оставшийся без пары: вызов был за краем разобранного окна. */
-export interface ToolResultEntry {
+export interface ToolResultEntry extends EntryOrigin {
   readonly kind: 'tool_result';
   readonly callId: string;
   readonly outcome: ToolOutcome;
@@ -126,6 +142,14 @@ export function mergeToolOutcomes(entries: readonly TranscriptEntry[]): Transcri
 
   for (const entry of entries) {
     if (entry.kind === 'tool_call') {
+      // Codex называет один вызов дважды — началом и завершением записи
+      // (`item.started`/`item.completed`): завершение встаёт на место начала.
+      const index = callIndex.get(entry.callId);
+      const started = index === undefined ? undefined : merged[index];
+      if (started?.kind === 'tool_call' && started.outcome === undefined) {
+        merged[index as number] = entry;
+        continue;
+      }
       callIndex.set(entry.callId, merged.length);
       merged.push(entry);
       continue;
@@ -163,6 +187,11 @@ function parseLine(rawLine: string): TranscriptEntry[] {
     return [{ kind: 'session', data: record }];
   }
 
+  if (typeof record.type === 'string' && /^(thread|item)\./.test(record.type)) {
+    const entries = parseCodexRecord(record);
+    return entries.length > 0 ? entries : [{ kind: 'raw', line: rawLine }];
+  }
+
   if (record.type === 'assistant') {
     const entries = parseAssistantContent(record);
     return entries.length > 0 ? entries : [{ kind: 'raw', line: rawLine }];
@@ -188,23 +217,89 @@ function parseLine(rawLine: string): TranscriptEntry[] {
   return [{ kind: 'raw', line: rawLine }];
 }
 
+function originOf(record: Record<string, unknown>): EntryOrigin {
+  return {
+    ...(typeof record.timestamp === 'string' ? { at: record.timestamp } : {}),
+    ...(typeof record.request_id === 'string' ? { requestId: record.request_id } : {}),
+    ...(typeof record.parent_tool_use_id === 'string' && record.parent_tool_use_id !== ''
+      ? { parent: record.parent_tool_use_id }
+      : {}),
+  };
+}
+
 function parseAssistantContent(record: Record<string, unknown>): TranscriptEntry[] {
   const message = record.message as Record<string, unknown> | undefined;
   const content = message?.content;
   if (!Array.isArray(content)) return [];
 
+  const origin = originOf(record);
   const entries: TranscriptEntry[] = [];
   for (const block of content) {
     const item = block as Record<string, unknown>;
     if (item.type === 'text' && typeof item.text === 'string') {
-      entries.push({ kind: 'reply', text: item.text, thinking: false });
+      entries.push({ kind: 'reply', text: item.text, thinking: false, ...origin });
     } else if (item.type === 'thinking' && typeof item.thinking === 'string') {
-      entries.push({ kind: 'reply', text: item.thinking, thinking: true });
+      entries.push({ kind: 'reply', text: item.thinking, thinking: true, ...origin });
     } else if (item.type === 'tool_use' && typeof item.id === 'string' && typeof item.name === 'string') {
-      entries.push({ kind: 'tool_call', callId: item.id, name: item.name, input: item.input });
+      entries.push({ kind: 'tool_call', callId: item.id, name: item.name, input: item.input, ...origin });
     }
   }
   return entries;
+}
+
+/** Записи Codex, которые есть вызов инструмента: тип записи → её вход. */
+const CODEX_TOOL_INPUT: Readonly<Record<string, (item: Record<string, unknown>) => unknown>> = {
+  command_execution: (item) => ({ command: item.command }),
+  file_change: (item) => ({ changes: item.changes }),
+  mcp_tool_call: (item) => item.arguments,
+  web_search: (item) => ({ query: item.query }),
+  collab_tool_call: (item) => ({ tool: item.tool, prompt: item.prompt }),
+};
+
+/**
+ * Запись потока `codex exec --json` в те же записи хода, что у Claude.
+ *
+ * Вызов инструмента Codex называет дважды: `item.started` — вызов без исхода,
+ * `item.completed` — тот же вызов уже с исходом (сводит их
+ * `mergeToolOutcomes`, по `id` записи). У части типов начала нет вовсе,
+ * поэтому завершение несёт вызов целиком, а не один исход. Времени события,
+ * запроса к API и хода модели поток Codex не сообщает.
+ */
+function parseCodexRecord(record: Record<string, unknown>): TranscriptEntry[] {
+  if (record.type === 'thread.started') return [{ kind: 'session', data: record }];
+  if (record.type !== 'item.started' && record.type !== 'item.completed') return [];
+
+  const item = record.item as Record<string, unknown> | undefined;
+  if (typeof item !== 'object' || item === null || typeof item.id !== 'string') return [];
+  const completed = record.type === 'item.completed';
+
+  if (item.type === 'agent_message' || item.type === 'reasoning') {
+    return completed && typeof item.text === 'string'
+      ? [{ kind: 'reply', text: item.text, thinking: item.type === 'reasoning' }]
+      : [];
+  }
+
+  const inputOf = typeof item.type === 'string' ? CODEX_TOOL_INPUT[item.type] : undefined;
+  if (inputOf === undefined) return [];
+
+  const name =
+    item.type === 'mcp_tool_call'
+      ? `mcp__${typeof item.server === 'string' ? item.server : '?'}__${typeof item.tool === 'string' ? item.tool : '?'}`
+      : (item.type as string);
+  const call: ToolCallEntry = { kind: 'tool_call', callId: item.id, name, input: inputOf(item) };
+  if (!completed) return [call];
+
+  const failed =
+    item.status === 'failed' ||
+    (item.error !== undefined && item.error !== null) ||
+    (typeof item.exit_code === 'number' && item.exit_code !== 0);
+  const content =
+    item.type === 'command_execution'
+      ? item.aggregated_output
+      : item.type === 'mcp_tool_call'
+        ? (item.result ?? item.error)
+        : undefined;
+  return [{ ...call, outcome: { content, isError: failed } }];
 }
 
 function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {
@@ -212,6 +307,7 @@ function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {
   const content = message?.content;
   if (!Array.isArray(content)) return [];
 
+  const origin = originOf(record);
   const entries: TranscriptEntry[] = [];
   for (const block of content) {
     const item = block as Record<string, unknown>;
@@ -220,6 +316,7 @@ function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {
         kind: 'tool_result',
         callId: item.tool_use_id,
         outcome: { content: item.content, isError: item.is_error === true },
+        ...origin,
       });
     }
   }

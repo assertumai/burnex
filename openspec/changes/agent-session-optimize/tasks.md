@@ -1,9 +1,9 @@
 ## 1. Трейс
 
-- [ ] 1.1 `transcript.ts`: необязательные `at`, `requestId`, `parent` у записей Claude; поведение `raw` для витрины не меняется
-- [ ] 1.2 `transcript.ts`: разбор Codex `thread.*`/`turn.*`/`item.*` в `ToolCallEntry`/`ToolResultEntry`
-- [ ] 1.3 `src/parts/pipeline/optimize/trace.ts`: определение формата по содержимому, попытки `stdout.<n>.log`, ход по `message.id` с дедупликацией `usage`, субагенты, нормализация путей, три класса `coverage`, версия CLI, `version`
-- [ ] 1.4 Записанные фикстуры потоков Claude Code и Codex (вычищенные) в `test/fixtures/optimize/`; тесты трейса по сценариям спеки
+- [x] 1.1 `transcript.ts`: необязательные `at`, `requestId`, `parent` у записей Claude; поведение `raw` для витрины не меняется
+- [x] 1.2 `transcript.ts`: разбор Codex `thread.*`/`turn.*`/`item.*` в `ToolCallEntry`/`ToolResultEntry`
+- [x] 1.3 `src/parts/pipeline/optimize/trace.ts`: определение формата по содержимому, попытки `stdout.<n>.log`, ход по `message.id` с дедупликацией `usage`, субагенты, нормализация путей, три класса `coverage`, версия CLI, `version`
+- [x] 1.4 Записанные фикстуры потоков Claude Code и Codex (вычищенные) в `test/fixtures/optimize/`; тесты трейса по сценариям спеки
 
 ## 2. Свидетели, правила, отчёт
 
