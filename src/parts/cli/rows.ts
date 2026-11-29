@@ -10,6 +10,7 @@ import { row as apply } from '../pipeline/commands/apply.js';
 import { row as lint } from '../pipeline/commands/lint.js';
 import { row as status } from '../pipeline/commands/status.js';
 import { row as logs } from '../pipeline/commands/logs.js';
+import { row as optimize } from '../pipeline/commands/optimize.js';
 import { row as config } from '../pipeline/commands/config.js';
 import { row as schema } from '../pipeline/commands/schema.js';
 import { row as plugins } from './commands/plugins.js';
@@ -46,8 +47,8 @@ import { row as migrateStepcast } from '../pipeline/commands/migrate-stepcast.js
  * доменной, если знает доменное понятие движка — документ пайплайна, прогон,
  * журнал, попытку, очередь улучшений, память репозитория, — и тогда её
  * строка объявляет `inject: PIPELINE_SERVICES` (`src/kernel/cli/commandRow.ts`),
- * снимаясь каскадом вместе со строкой `pipeline`. Восемнадцать доменных:
- * `run`, `resume`, `lint`, `status`, `logs`, `diff`, `decide`, `usage`,
+ * снимаясь каскадом вместе со строкой `pipeline`. Девятнадцать доменных:
+ * `run`, `resume`, `lint`, `status`, `logs`, `optimize`, `diff`, `decide`, `usage`,
  * `context`, `schema`, `gc`, `apply`, `propose`, `backlog`, `knowledge`,
  * `merge-lanes`, `assert-clean`, `project`. Восемь ядерных, без `inject`:
  * `plugins`, `package`, `config`, `up`, `down`, `update`, `widgets`, `data`, `render`, `init` — они читают
@@ -70,6 +71,7 @@ export const COMMAND_ROWS: readonly CommandRow[] = [
   lint,
   status,
   logs,
+  optimize,
   config,
   schema,
   plugins,
