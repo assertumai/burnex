@@ -69,5 +69,8 @@ Jira через MCP), а человек может запустить разбо
   `at`, `requestId`, `parent` у записей Claude.
 - Формат пайплайна: поле `optimize` в `src/parts/pipeline/document/{schema,expand,model,lock}.ts`;
   снятие в `forStepHash`; `schema/pipeline.schema.json`.
+- Диагностика схемы: `src/kernel/schema-failure.ts` — при полном равенстве
+  вариантов объединения побеждает назвавший лишний ключ (иначе опечатка в
+  блоке `optimize` объяснялась бы «ожидался boolean»).
 - Исполнение: вызов разбора в `src/parts/pipeline/run/exec/agentStep.ts`.
 - Документация: `docs/pipeline-format.md`, `docs/run-layout.md`.

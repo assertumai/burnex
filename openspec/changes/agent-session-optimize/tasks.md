@@ -14,21 +14,21 @@
 
 ## 3. Команда burnex optimize
 
-- [ ] 3.1 `src/parts/pipeline/commands/optimize.ts` (`[run] [job/step]`, `resolveRun`, поиск каталога шага, переход по `reused_from`), регистрация в `src/parts/cli/rows.ts`
-- [ ] 3.2 Тесты команды на журнале поддельного прогона; прошлые прогоны не меняются; эталон справки CLI
+- [x] 3.1 `src/parts/pipeline/commands/optimize.ts` (`[run] [job/step]`, `resolveRun`, поиск каталога шага, переход по `reused_from`), регистрация в `src/parts/cli/rows.ts`
+- [x] 3.2 Тесты команды на журнале поддельного прогона; прошлые прогоны не меняются; эталон справки CLI
 
 ## 4. Настройка шага optimize
 
-- [ ] 4.1 Схема и разбор поля (шаг, работа, корень; `true`/`false`/блок `when`/`history`; `optimize: ['agent']` в `BUILTIN_STEP_KIND_KEY_OWNERS`) в `document/{schema,expand,model}.ts`; генерация `schema/pipeline.schema.json`
-- [ ] 4.2 Замок: действующее значение только в записи агентского шага; снятие в `forStepHash`; тест «включение не меняет ключи шагов»
-- [ ] 4.3 Исполнение: синхронный разбор после последней попытки в `run/exec/agentStep.ts` с `when`; перехват ошибки; переиспользованный шаг не разбирается
-- [ ] 4.4 Тесты исполнения на бэкенде `fake`: `when: success` при отказе, отказ разбора не меняет исход
+- [x] 4.1 Схема и разбор поля (шаг, работа, корень; `true`/`false`/блок `when`/`history`; `optimize: ['agent']` в `BUILTIN_STEP_KIND_KEY_OWNERS`) в `document/{schema,expand,model}.ts`; генерация `schema/pipeline.schema.json`
+- [x] 4.2 Замок: действующее значение только в записи агентского шага; снятие в `forStepHash`; тест «включение не меняет ключи шагов»
+- [x] 4.3 Исполнение: синхронный разбор после последней попытки в `run/exec/agentStep.ts` с `when`; перехват ошибки; переиспользованный шаг не разбирается
+- [x] 4.4 Тесты исполнения на бэкенде `fake`: `when: success` при отказе, отказ разбора не меняет исход
 
 ## 5. Документация и проверка
 
-- [ ] 5.1 `docs/pipeline-format.md`: раздел `optimize`; `docs/run-layout.md`: каталог `optimize/`, команда `burnex optimize`
-- [ ] 5.2 `npm run check` и `openspec validate agent-session-optimize --strict`
-- [ ] 5.3 Живая проверка: `burnex optimize` по реальным прогонам `~/.burnex/runs` (Claude и Codex) — кандидаты осмысленны, `coverage` нераспознанных низкая
+- [x] 5.1 `docs/pipeline-format.md`: раздел `optimize`; `docs/run-layout.md`: каталог `optimize/`, команда `burnex optimize`
+- [x] 5.2 `npm run check` и `openspec validate agent-session-optimize --strict`
+- [x] 5.3 Живая проверка: `burnex optimize` по реальным прогонам `~/.burnex/runs` (Claude и Codex) — кандидаты осмысленны, `coverage` нераспознанных низкая
 
 ## 6. Замер (после слияния)
 
