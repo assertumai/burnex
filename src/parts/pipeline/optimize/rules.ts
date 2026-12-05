@@ -193,24 +193,38 @@ interface ReaderOptions {
 
 const HEAD_OPTIONS: ReaderOptions = { counts: ['-n', '-c'], inline: /^-n?\d+$/ };
 
-const READERS: Readonly<Record<string, ReaderOptions>> = {
-  cat: { flags: ['-n'] },
-  head: HEAD_OPTIONS,
-  tail: HEAD_OPTIONS,
-  nl: {},
-  wc: { flags: ['-l', '-c', '-w', '-m'] },
-  ls: { cluster: 'laA1hRtrSdF' },
-  grep: {
-    flags: ['-n', '-i', '-l', '-L', '-c', '-w', '-x', '-F', '-E', '-r', '-R', '-H', '-h', '-o', '-v', '-s', '-q'],
-    counts: ['-A', '-B', '-C'],
-    values: ['-e'],
-  },
-  rg: {
-    flags: ['-n', '-i', '-l', '-c', '-w', '-F', '-H', '-o', '-v', '-S', '--no-heading', '--hidden'],
-    counts: ['-A', '-B', '-C'],
-    values: ['-g', '-t', '-e'],
-  },
-};
+/**
+ * `Map`, а не объект: имя программы приходит из команды, и у объекта
+ * `constructor`, `toString` и `__proto__` нашлись бы в прототипе.
+ * `cluster` — буквы коротких опций без значения, которые можно писать слитно
+ * (`grep -rn`); опции со значением (`-A`, `-g`) в кластер не входят.
+ */
+const READERS: ReadonlyMap<string, ReaderOptions> = new Map<string, ReaderOptions>([
+  ['cat', { flags: ['-n'], cluster: 'n' }],
+  ['head', HEAD_OPTIONS],
+  ['tail', HEAD_OPTIONS],
+  ['nl', {}],
+  ['wc', { flags: ['-l', '-c', '-w', '-m'], cluster: 'lcwm' }],
+  ['ls', { cluster: 'laA1hRtrSdF' }],
+  [
+    'grep',
+    {
+      flags: ['-n', '-i', '-l', '-L', '-c', '-w', '-x', '-F', '-E', '-r', '-R', '-H', '-h', '-o', '-v', '-s', '-q'],
+      cluster: 'nilLcwxFErRHhovsq',
+      counts: ['-A', '-B', '-C'],
+      values: ['-e'],
+    },
+  ],
+  [
+    'rg',
+    {
+      flags: ['-n', '-i', '-l', '-c', '-w', '-F', '-H', '-o', '-v', '-S', '--no-heading', '--hidden'],
+      cluster: 'nilcwFHovS',
+      counts: ['-A', '-B', '-C'],
+      values: ['-g', '-t', '-e'],
+    },
+  ],
+]);
 
 /** Скрипт `sed -n`: только печать диапазонов строк — `1,200p`, `5p;10,20p`. */
 const SED_PRINT = /^\d+(,\d+)?p(;\d+(,\d+)?p)*$/;
@@ -223,7 +237,7 @@ function plainReaderArgs(program: string, args: readonly string[]): boolean {
     return flag === '-n' && script !== undefined && SED_PRINT.test(script) && files.every((file) => !file.startsWith('-'));
   }
 
-  const options = READERS[program];
+  const options = READERS.get(program);
   if (options === undefined) return false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] as string;

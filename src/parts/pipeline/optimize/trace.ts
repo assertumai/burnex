@@ -39,8 +39,10 @@ export interface TraceCall {
   readonly sourceDigest: string | null;
   /**
    * Полная команда вызова оболочки (`Bash`, `command_execution`) после
-   * нормализации путей и без обёртки запуска; у прочих вызовов — `null`.
-   * Берётся из потока шага, то есть уже маскированной: секрет в ней — `***`.
+   * нормализации путей; у прочих вызовов — `null`. У `Bash` — как записана. У
+   * Codex обёртка запуска снимается только строгим декодированием
+   * (`decodeShellWrapper`); иначе команда остаётся сырой. Берётся из потока
+   * шага, то есть уже маскированной: секрет в ней — `***`.
    */
   readonly command: string | null;
   /** Размер результата в байтах; `null` — вызов остался без результата. */
@@ -262,10 +264,26 @@ function sourceDigestOf(name: string, input: unknown): string | null {
   return typeof path === 'string' && path.trim() !== '' ? digest(path) : null;
 }
 
+/**
+ * Строгое снятие обёртки запуска Codex: всё выражение — ровно
+ * `<путь к sh|bash|zsh> -c|-lc '<тело>'`, тело в одинарных кавычках только с
+ * экранированием `'\''`, после закрывающей кавычки ничего. Двойные кавычки,
+ * хвост и незакрытая кавычка не декодируются (`undefined`): в отличие от
+ * `unwrapShell`, который нужен лишь для показа, по этой команде решают,
+ * чтение ли она, и приблизительное снятие превратило бы
+ * `sh -c 'cat f'; touch 'm'` в «чтение».
+ */
+export function decodeShellWrapper(command: string): string | undefined {
+  const match = /^(?:[^\s'"]*\/)?(?:sh|bash|zsh) -l?c '((?:[^']|'\\'')*)'$/.exec(command);
+  return match === null ? undefined : (match[1] as string).split(`'\\''`).join("'");
+}
+
 function commandOf(name: string, input: unknown): string | null {
   if (!SHELL_CALLS.has(name)) return null;
   const command = asRecord(input)?.command;
-  return typeof command === 'string' ? unwrapShell(command) : null;
+  if (typeof command !== 'string') return null;
+  // `Bash` у Claude обёртки не имеет: команда — как решила модель, без догадок.
+  return name === 'command_execution' ? (decodeShellWrapper(command) ?? command) : command;
 }
 
 function bytesOf(content: unknown): number {

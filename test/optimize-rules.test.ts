@@ -368,6 +368,41 @@ describe('session-optimize: идентичность источника в prefe
     assert.deepEqual(result.rejected_candidates.filter((item) => item.class === 'prefetch'), []);
   });
 
+  // Обёртка запуска снимается только строгим декодированием: приблизительное
+  // снятие превращало запрещённое в «чтение».
+  const WRAPPER_BYPASSES = [
+    `/bin/sh -c 'cat f'; touch 'marker'`,
+    `/bin/sh -c "cat '$(touch marker)'"`,
+    `/bin/sh -c 'cat f`,
+  ];
+  for (const command of WRAPPER_BYPASSES) {
+    it(`обёртка оболочки не делает чтением: ${command}`, () => {
+      const viaBash = three(claude([bash(command)]), () => claude([bash(command)]));
+      assert.deepEqual(prefetchOf(viaBash), []);
+
+      const viaCodex = three(codex([command]), () => codex([command]));
+      assert.deepEqual(prefetchOf(viaCodex), []);
+      assert.equal(codex([command]).calls[0]?.command, command);
+    });
+  }
+
+  it('Bash: обёртка не снимается вовсе — команда остаётся как записана', () => {
+    const command = `/bin/zsh -lc 'cat f'`;
+    assert.equal(claude([bash(command)]).calls[0]?.command, command);
+    assert.deepEqual(prefetchOf(three(claude([bash(command)]), () => claude([bash(command)]))), []);
+  });
+
+  it('Codex: строго декодированная обёртка с простым чтением в трёх прогонах — prefetch', () => {
+    const command = `/bin/zsh -lc 'sed -n '\\''1,200p'\\'' SKILL.md'`;
+    const session = (): Trace => codex([command]);
+    assert.equal(session().calls[0]?.command, "sed -n '1,200p' SKILL.md");
+
+    const result = three(session(), session);
+    assert.deepEqual(prefetchOf(result).map((candidate) => [candidate.target, candidate.items, candidate.round_trips, candidate.calls]), [
+      ['file', ["sed -n '1,200p' SKILL.md"], null, 1],
+    ]);
+  });
+
   it('префикс cd входит в идентичность команды', () => {
     const result = three(claude([bash('cd a && cat notes.md')]), () => claude([bash('cd b && cat notes.md')]));
 
@@ -401,6 +436,13 @@ describe('session-optimize: распознаватель простого чте
     'tail -c 100 f',
     'nl f',
     'wc -l -c f',
+    'wc -lc f',
+    'cat -nn f',
+    'grep -rn foo src',
+    'grep -rniE -A 2 foo src',
+    'rg -ni foo',
+    'rg -nS --hidden foo src',
+    'cat -- -',
     'ls',
     'ls -laR src',
     'ls -1 -- -странное-имя',
@@ -455,6 +497,21 @@ describe('session-optimize: распознаватель простого чте
     'cat -',
     'cat -v f',
     'cat --number f',
+    'grep -nA 3 p f',
+    'grep -An 3 p f',
+    'grep -rnz p f',
+    'grep -ne p f',
+    'rg -ng x p',
+    'rg -nz p f',
+    'wc -lL f',
+    'head -nc 5 f',
+    'tail -fn 5 f',
+    'nl -n f',
+    'constructor f',
+    'toString',
+    '__proto__ f',
+    'hasOwnProperty f',
+    'valueOf',
     'head -n x f',
     'head -n',
     'tail -f log',

@@ -40,6 +40,8 @@
 - [x] 6.6 Граница попытки рвёт серии `chain` и `polling`
 - [x] 6.7 Тексты design.md, спеки и документации; `npm run check`, `openspec validate agent-session-optimize --strict`
 
+- [x] 6.8 Контрольное ревью: строгое декодирование обёртки оболочки для `command`, таблица утилит без прототипа, кластеры коротких опций у `cat`/`wc`/`grep`/`rg`
+
 ## 7. Замер (после слияния)
 
 - [ ] 7.1 Обучающие прогоны `android-reference.yml` с `optimize: true`, разброс базовой линии

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { buildStepTrace, traceFromStreams, unwrapShell } from '../src/parts/pipeline/optimize/trace.js';
+import { buildStepTrace, decodeShellWrapper, traceFromStreams, unwrapShell } from '../src/parts/pipeline/optimize/trace.js';
 import { tempDir } from './tmp.js';
 
 /**
@@ -299,6 +299,24 @@ describe('session-optimize: трейс потока Codex', () => {
     assert.equal(trace.calls[3]?.name, 'mcp__jira__get_issue');
     assert.deepEqual(trace.usage, { inputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 0, outputTokens: 5 });
     assert.equal(trace.coverage.unrecognized, 0);
+  });
+
+  it('строгое декодирование обёртки: только одинарные кавычки с экранированием и без хвоста', () => {
+    assert.equal(decodeShellWrapper(`/bin/zsh -lc 'echo '\\''a b'\\'''`), "echo 'a b'");
+    assert.equal(decodeShellWrapper(`/bin/sh -c 'ls'`), 'ls');
+    assert.equal(decodeShellWrapper(`bash -c 'ls'`), 'ls');
+    for (const refused of [
+      `/bin/sh -c 'cat f'; touch 'marker'`,
+      `/bin/sh -c "cat f"`,
+      `/bin/sh -c 'cat f`,
+      `/bin/sh -c 'cat f' x`,
+      `/bin/sh -c 'a'b'`,
+      `/bin/fish -c 'ls'`,
+      `/bin/sh -x -c 'ls'`,
+      'ls -la',
+    ]) {
+      assert.equal(decodeShellWrapper(refused), undefined, refused);
+    }
   });
 
   it('обёртка оболочки снимается и при кавычках внутри команды', () => {
