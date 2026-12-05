@@ -1,4 +1,4 @@
-import { createElement, type ComponentType, type ReactElement } from 'react';
+import { createElement, type ComponentType, type ReactElement, type ReactNode } from 'react';
 
 import type { BacklogOverview, Overview, ProposalsStreamEvent, RunSnapshot, WidgetsOverview } from './api';
 import type { RouteDefinition, RouteTarget } from '../../src/parts/ui/routes.ts';
@@ -67,9 +67,31 @@ export interface NavItemProps {
    * `data-nav-tip`.
    */
   readonly compact?: boolean;
+  /**
+   * Счётчик пункта — отрисованный вклад слота `NAV_BADGE` цели этого маршрута
+   * либо ничего. Свой вид пункта ставит его после подписи; число и его
+   * словесную подпись несёт сам счётчик.
+   */
+  readonly badge?: ReactNode;
 }
 
 export const NAV = slot<NavItemProps, 'keyed'>('nav', 'keyed');
+
+/**
+ * Счётчик на пункте меню — «здесь тебя ждут» — вкладом по ключу цели маршрута
+ * (`target.id`: для экрана — его `id`). Каркас не знает ни одного экрана и
+ * потому не знает, чей пункт что считает: считает экран, а каркас раздаёт
+ * ему те же живые данные, что и самому экрану, и ставит вклад в пункт каждого
+ * маршрута, ведущего к этой цели. Вкладчик рисует `CountBadge` из `@burnex/ui`
+ * (ноль не рисуется) и ничего сверх него.
+ */
+export interface NavBadgeProps {
+  readonly overview: Overview | undefined;
+  readonly proposals: ProposalsStreamEvent | undefined;
+  readonly backlog: BacklogOverview | undefined;
+}
+
+export const NAV_BADGE = slot<NavBadgeProps, 'keyed'>('nav.badge', 'keyed');
 
 /**
  * Действия подвала бокового меню — значки-кнопки рядом с кнопкой узкой

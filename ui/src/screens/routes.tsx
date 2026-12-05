@@ -6,6 +6,7 @@ import { HOME_ROUTES_FILE, RoutesNotice } from '../pages/Routes';
 import { RoutesEditor } from '../pages/RoutesEditor';
 import { useRoutes } from '../router';
 import { ROUTES_LISTING_KEY, SCREEN } from '@burnex/slots';
+import { Icon } from '@burnex/ui';
 
 /**
  * Экран «Маршруты» — своя строка состава, своя половина (`ui-routes`,
@@ -23,15 +24,33 @@ function RoutesListingScreen(): JSX.Element {
   const { table } = useRoutes();
   return (
     <div className="routes-listing">
-      {/* Причина отказа сборки не дублируется: её называет сам редактор
-          ответом `GET /api/routes` и полоса каркаса над содержимым. */}
+      {/* Шапка экрана — причина: «Page not found»; перечень с правкой идёт
+          под ней свёрнутым: фокус страницы — причина и путь домой, а таблица
+          маршрутов нужна тому, кто их правит. Причина отказа сборки не
+          дублируется: её называет сам редактор ответом `GET /api/routes` и
+          полоса каркаса. */}
+      <h1 className="sr-only">Page not found</h1>
       <RoutesNotice pathname={window.location.pathname} table={table} layerFile={HOME_ROUTES_FILE} />
-      <RoutesEditor />
+      {table.length === 0 ? (
+        <RoutesEditor embedded />
+      ) : (
+        <details className="routes-listing-all">
+          <summary>
+            <Icon name="chevron-right" className="routes-listing-chevron" />
+            All addresses ({table.length})
+          </summary>
+          <RoutesEditor embedded />
+        </details>
+      )}
     </div>
   );
 }
 
+function RoutesScreen(): JSX.Element {
+  return <RoutesEditor />;
+}
+
 export default function routes(ctx: Context): void {
-  ctx.slots.contribute(SCREEN, { component: RoutesEditor, key: declaration.id });
+  ctx.slots.contribute(SCREEN, { component: RoutesScreen, key: declaration.id });
   ctx.slots.contribute(SCREEN, { component: RoutesListingScreen, key: ROUTES_LISTING_KEY });
 }

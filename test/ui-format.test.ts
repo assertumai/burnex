@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { costTitle, fmtBytes, fmtCost, fmtDuration, fmtMoney, fmtSpan, fmtTokens, pluralRuns } from '../src/parts/ui/format.js';
+import {
+  costTitle,
+  fmtBytes,
+  fmtCost,
+  fmtDuration,
+  fmtMoney,
+  fmtRelative,
+  fmtSpan,
+  fmtTokens,
+  pluralRuns,
+} from '../src/parts/ui/format.js';
 
 describe('ui-format: длительность', () => {
   it('не показывает разрядов, которых на часах не бывает', () => {
@@ -104,10 +114,44 @@ describe('ui-format: цена с пометкой источника', () => {
   });
 
   it('подсказка называет источник и дату, а для сообщённой цены её нет', () => {
-    assert.equal(costTitle('catalog', '2026-10-01'), 'оценка по каталогу цен от 2026-10-01');
-    assert.match(costTitle('mixed', '2026-10-01') ?? '', /смешанная.*от 2026-10-01/);
-    assert.equal(costTitle('catalog'), 'оценка по каталогу цен');
+    assert.equal(costTitle('catalog', '2026-10-01'), 'Estimated from the price catalog as of 2026-10-01');
+    assert.match(costTitle('mixed', '2026-10-01') ?? '', /^Mixed: .* as of 2026-10-01$/);
+    assert.equal(costTitle('catalog'), 'Estimated from the price catalog');
     assert.equal(costTitle('reported', '2026-10-01'), undefined);
     assert.equal(costTitle(undefined), undefined);
+  });
+});
+
+describe('ui-format: момент относительно текущего', () => {
+  const NOW = new Date('2026-11-20T12:00:00Z').getTime();
+  const ago = (ms: number): string => new Date(NOW - ms).toISOString();
+
+  it('меньше 45 секунд — «just now», в обе стороны', () => {
+    assert.equal(fmtRelative(ago(0), NOW), 'just now');
+    assert.equal(fmtRelative(ago(44_000), NOW), 'just now');
+    assert.equal(fmtRelative(ago(-30_000), NOW), 'just now');
+  });
+
+  it('минуты, часы и дни округляются вниз: час не наступает раньше срока', () => {
+    assert.equal(fmtRelative(ago(50_000), NOW), '1m ago');
+    assert.equal(fmtRelative(ago(5 * 60_000 + 59_000), NOW), '5m ago');
+    assert.equal(fmtRelative(ago(59 * 60_000 + 59_000), NOW), '59m ago');
+    assert.equal(fmtRelative(ago(60 * 60_000), NOW), '1h ago');
+    assert.equal(fmtRelative(ago(23 * 3_600_000 + 59 * 60_000), NOW), '23h ago');
+    assert.equal(fmtRelative(ago(3 * 86_400_000), NOW), '3d ago');
+  });
+
+  it('будущий момент — «in …»: срок решения ещё впереди', () => {
+    assert.equal(fmtRelative(ago(-5 * 60_000), NOW), 'in 5m');
+    assert.equal(fmtRelative(ago(-2 * 3_600_000), NOW), 'in 2h');
+  });
+
+  it('старше месяца — датой, а не числом дней', () => {
+    assert.match(fmtRelative('2026-09-01T10:00:00Z', NOW), /^1 Sept? 2026$/);
+  });
+
+  it('нет момента или он не разобран — прочерк', () => {
+    assert.equal(fmtRelative(undefined, NOW), '—');
+    assert.equal(fmtRelative('не дата', NOW), '—');
   });
 });

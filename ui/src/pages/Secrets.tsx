@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type JSX } from 'react';
+import type { JSX } from 'react';
 
 import {
   fetchSecrets,
@@ -13,12 +13,26 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
   EmptyState,
+  ErrorState,
+  Icon,
+  LoadingState,
+  Page,
   PageHeader,
-  type BadgeVariant,
+  Section,
+  StatusBadge,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Truncate,
+  type StatusKind,
 } from '@burnex/ui';
+import { failureDetails, failurePlace, groupFailures } from '../failureGroups';
+import { useResource } from '../useResource';
 import './secrets.css';
 
 /**
@@ -30,20 +44,22 @@ import './secrets.css';
  */
 
 const PAGE_TITLE = 'Secrets';
-const PAGE_DESCRIPTION =
-  'Names, providers and whether each secret resolves right now. Values are never shown.';
+const PAGE_DESCRIPTION = 'Which secrets your pipelines need and whether each one resolves right now. Values are never shown.';
+
+/** Владелец встроенного провайдера — так реестр демона называет вклад самого движка (`BUILTIN_OWNER`, `src/kernel/kernel.ts`). */
+const BUILTIN_OWNER = 'встроенный';
 
 export const STATUS_TITLE: Readonly<Record<SecretStatus, string>> = {
-  resolved: 'resolved',
-  'not-found': 'not found',
-  'provider-unavailable': 'provider unavailable',
+  resolved: 'Resolves',
+  'not-found': 'Not found',
+  'provider-unavailable': 'Provider unavailable',
 };
 
-/** Нашёлся — успех; не нашёлся — отказ запуска; провайдер недоступен — отдельный тон. */
-const STATUS_VARIANT: Readonly<Record<SecretStatus, BadgeVariant>> = {
+/** Нашёлся — успех; не нашёлся — отказ запуска; провайдер недоступен — дальше не пускает. */
+const STATUS_KIND: Readonly<Record<SecretStatus, StatusKind>> = {
   resolved: 'success',
-  'not-found': 'destructive',
-  'provider-unavailable': 'secondary',
+  'not-found': 'failed',
+  'provider-unavailable': 'blocked',
 };
 
 function formatParams(params: Readonly<Record<string, unknown>>): string {
@@ -52,42 +68,49 @@ function formatParams(params: Readonly<Record<string, unknown>>): string {
     .join(' ');
 }
 
+/** Последняя папка пути — имя проекта, каким его называют остальные экраны. */
+function projectFolder(path: string): string {
+  return path.split(/[\\/]+/).filter((part) => part.length > 0).at(-1) ?? path;
+}
+
 function StatusCell({ entry }: { readonly entry: SecretView | CredentialView }): JSX.Element {
   return (
-    <>
-      <td>
-        <Badge variant={STATUS_VARIANT[entry.status]}>{STATUS_TITLE[entry.status]}</Badge>
-      </td>
-      <td className="secrets-reason">
-        {entry.reason === undefined ? (
-          <span className="dim">—</span>
-        ) : (
-          <>
-            <span>{entry.reason}</span>
-            {entry.reasonHint === undefined ? null : <span className="dim secrets-hint">{entry.reasonHint}</span>}
-          </>
-        )}
-      </td>
-    </>
+    <TableCell data-label="Status" className="secrets-status">
+      <StatusBadge kind={STATUS_KIND[entry.status]} label={STATUS_TITLE[entry.status]} size="sm" />
+      {entry.reason === undefined ? null : (
+        <div className="secrets-reason">
+          {entry.reason}
+          {entry.reasonHint === undefined ? null : <span className="secrets-hint">{entry.reasonHint}</span>}
+        </div>
+      )}
+    </TableCell>
+  );
+}
+
+function ProviderCell({ provider, params }: { readonly provider: string; readonly params: Readonly<Record<string, unknown>> }): JSX.Element {
+  const text = formatParams(params);
+  return (
+    <TableCell data-label="Provider">
+      <span className="mono">{provider}</span>
+      {text === '' ? null : <div className="secrets-sub mono">{text}</div>}
+    </TableCell>
   );
 }
 
 function SecretRow({ secret }: { readonly secret: SecretView }): JSX.Element {
   return (
-    <tr>
-      <td className="mono">
-        {secret.name}
-        {secret.unused ? (
-          <>
-            {' '}
-            <Badge variant="outline">not used</Badge>
-          </>
-        ) : null}
-      </td>
-      <td className="mono">{secret.env}</td>
-      <td className="mono">{secret.provider}</td>
-      <td className="mono small">{formatParams(secret.params)}</td>
-      <td className="small">
+    <TableRow>
+      <TableCell>
+        <div className="secrets-name">
+          <span className="mono">{secret.name}</span>
+          {secret.unused ? <span className="secrets-unused">not used</span> : null}
+        </div>
+        <div className="secrets-sub">
+          as <span className="mono">{secret.env}</span>
+        </div>
+      </TableCell>
+      <ProviderCell provider={secret.provider} params={secret.params} />
+      <TableCell data-label="Used by">
         {secret.usedBy.length === 0 ? (
           <span className="dim">—</span>
         ) : (
@@ -100,45 +123,39 @@ function SecretRow({ secret }: { readonly secret: SecretView }): JSX.Element {
             ))}
           </ul>
         )}
-      </td>
+      </TableCell>
       <StatusCell entry={secret} />
-    </tr>
+    </TableRow>
   );
 }
 
 function CredentialRow({ credential }: { readonly credential: CredentialView }): JSX.Element {
   return (
-    <tr>
-      <td className="mono">
-        {credential.at}
-        {credential.inUse ? null : (
-          <>
-            {' '}
-            <Badge variant="outline">backend not used</Badge>
-          </>
-        )}
-      </td>
-      <td className="mono">{credential.variable}</td>
-      <td className="mono">{credential.provider}</td>
-      <td className="mono small">{formatParams(credential.params)}</td>
-      <td className="small mono">{credential.backend}</td>
+    <TableRow>
+      <TableCell>
+        <div className="secrets-name">
+          <span className="mono">{credential.backend}</span>
+          {credential.inUse ? null : <span className="secrets-unused">backend not used</span>}
+        </div>
+        <div className="secrets-sub">
+          as <span className="mono">{credential.variable}</span> · <Truncate text={credential.at} mono className="secrets-at" />
+        </div>
+      </TableCell>
+      <ProviderCell provider={credential.provider} params={credential.params} />
       <StatusCell entry={credential} />
-    </tr>
+    </TableRow>
   );
 }
 
-const HEAD = ['Name', 'Env', 'Provider', 'Params', 'Used by', 'Status', 'Reason'] as const;
-const CREDENTIAL_HEAD = ['Record', 'Env', 'Provider', 'Params', 'Backend', 'Status', 'Reason'] as const;
-
 function Head({ columns }: { readonly columns: readonly string[] }): JSX.Element {
   return (
-    <thead>
-      <tr>
+    <TableHeader>
+      <TableRow>
         {columns.map((column) => (
-          <th key={column}>{column}</th>
+          <TableHead key={column}>{column}</TableHead>
         ))}
-      </tr>
-    </thead>
+      </TableRow>
+    </TableHeader>
   );
 }
 
@@ -165,69 +182,73 @@ function FailureDetails({ failure }: { readonly failure: FailureFields }): JSX.E
   );
 }
 
-function ProjectSection({ project }: { readonly project: ProjectSecretsView }): JSX.Element {
+function Providers({ providers }: { readonly providers: ProjectSecretsView['providers'] }): JSX.Element {
   return (
-    <section className="secrets-project">
-      <h2 className="project">{project.projectPath}</h2>
-
-      {project.error !== undefined ? (
-        <Alert variant="destructive">
-          <AlertTitle>Project configuration cannot be read</AlertTitle>
-          <AlertDescription>{project.error}</AlertDescription>
-          <FailureDetails failure={project} />
-        </Alert>
-      ) : (
-        <>
-          <p className="secrets-providers small">
-            <span className="dim">Providers: </span>
-            {project.providers.map((provider) => (
-              <span key={provider.name} className="secrets-provider">
-                <span className="mono">{provider.name}</span>
-                <span className="dim"> ({provider.owner})</span>
-              </span>
-            ))}
-          </p>
-
-          {project.secrets.length === 0 ? (
-            <p className="dim small">No pipeline in this project declares secrets.</p>
-          ) : (
-            <table className="secrets-table">
-              <Head columns={HEAD} />
-              <tbody>
-                {project.secrets.map((secret) => (
-                  <SecretRow key={`${secret.name}:${secret.provider}:${secret.env}:${formatParams(secret.params)}`} secret={secret} />
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          {project.credentials.length === 0 ? null : (
-            <>
-              <h3 className="secrets-subhead">Backend credentials</h3>
-              <table className="secrets-table">
-                <Head columns={CREDENTIAL_HEAD} />
-                <tbody>
-                  {project.credentials.map((credential) => (
-                    <CredentialRow key={credential.at} credential={credential} />
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-
-          {project.pipelineErrors.map((failure) => (
-            <Alert key={failure.pipeline} variant="destructive" className="secrets-pipeline-error">
-              <AlertTitle>
-                <span className="mono">{failure.pipeline}</span> could not be read
-              </AlertTitle>
-              <AlertDescription>{failure.error}</AlertDescription>
-              <FailureDetails failure={failure} />
-            </Alert>
-          ))}
-        </>
-      )}
-    </section>
+    <span className="secrets-providers">
+      Providers:{' '}
+      {providers.map((provider, index) => (
+        <span key={provider.name}>
+          {index === 0 ? null : ', '}
+          <span className="mono">{provider.name}</span>
+          {provider.owner === BUILTIN_OWNER ? null : <span>{` (${provider.owner})`}</span>}
+        </span>
+      ))}
+    </span>
   );
+}
+
+function ProjectSection({ project }: { readonly project: ProjectSecretsView }): JSX.Element {
+  const secrets = project.secrets.length;
+  return (
+    <Section
+      className="secrets-project"
+      title={projectFolder(project.projectPath)}
+      description={<Providers providers={project.providers} />}
+      {...(secrets === 0 ? {} : { count: secrets })}
+    >
+      <div className="secrets-body">
+        {project.pipelineErrors.map((failure) => (
+          <Alert key={failure.pipeline} variant="destructive" className="secrets-pipeline-error">
+            <AlertTitle>
+              <span className="mono">{failure.pipeline}</span> could not be read
+            </AlertTitle>
+            <AlertDescription>{failure.error}</AlertDescription>
+            <FailureDetails failure={failure} />
+          </Alert>
+        ))}
+
+        {secrets === 0 ? null : (
+          <Table sticky stack className="secrets-table">
+            <Head columns={['Secret', 'Provider', 'Used by', 'Status']} />
+            <TableBody>
+              {project.secrets.map((secret) => (
+                <SecretRow key={`${secret.name}:${secret.provider}:${secret.env}:${formatParams(secret.params)}`} secret={secret} />
+              ))}
+            </TableBody>
+          </Table>
+        )}
+
+        {project.credentials.length === 0 ? null : (
+          <div className="secrets-credentials">
+            <h3 className="secrets-subhead">Backend credentials</h3>
+            <Table sticky stack className="secrets-table">
+              <Head columns={['Backend', 'Provider', 'Status']} />
+              <TableBody>
+                {project.credentials.map((credential) => (
+                  <CredentialRow key={credential.at} credential={credential} />
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/** Проекту есть что показать: секреты, ключи бэкендов или пайплайн с отказом. */
+function hasContent(project: ProjectSecretsView): boolean {
+  return project.secrets.length > 0 || project.credentials.length > 0 || project.pipelineErrors.length > 0;
 }
 
 /** Разметка по готовому ответу — отдельно от загрузки, чтобы проверяться статическим рендером. */
@@ -235,62 +256,109 @@ export function SecretsList({ overview }: { readonly overview: SecretsOverview }
   if (overview.projects.length === 0) {
     return (
       <EmptyState
+        icon="key-round"
         title="No projects"
-        description="The daemon lists secrets of the projects whose runs it can see."
+        description={
+          <>
+            The daemon lists the secrets of the projects whose runs it can see. Add a project on the Projects screen or
+            run <code>burnex run</code> in one.
+          </>
+        }
       />
     );
   }
+  // Одна беда на экран — одной записью; проекты без секретов — одной строкой,
+  // а не пустым разделом у каждого (`ui-dashboard`, «Единая анатомия экрана»).
+  const broken = groupFailures(
+    overview.projects.filter((project) => project.error !== undefined),
+    (project) => project,
+  );
+  const shown = overview.projects.filter((project) => project.error === undefined && hasContent(project));
+  const quiet = overview.projects.filter((project) => project.error === undefined && !hasContent(project)).length;
   return (
     <>
-      {overview.projects.map((project) => (
-        <ProjectSection key={project.projectKey} project={project} />
-      ))}
+      {broken.map((group) => {
+        const place = failurePlace(group.failure);
+        return (
+          <ErrorState
+            key={`${group.failure.error}:${place ?? ''}`}
+            size="compact"
+            className="secrets-broken"
+            title={
+              group.items.length === 1
+                ? `Secrets of ${projectFolder(group.items[0]?.projectPath ?? '')} can’t be read`
+                : `Secrets of ${group.items.length} projects can’t be read`
+            }
+            description={
+              <>
+                The configuration does not load
+                {place === undefined ? '.' : <>: <span className="mono">{place}</span></>}
+              </>
+            }
+            details={<pre className="secrets-broken-details">{failureDetails(group.failure)}</pre>}
+          />
+        );
+      })}
+      {shown.length === 0 && broken.length === 0 ? (
+        <EmptyState
+          icon="key-round"
+          title="No secrets declared"
+          description={
+            <>
+              No pipeline declares secrets yet. Declare them once by name under the top-level <code>secrets:</code> key;
+              a step that names one gets it as an environment variable. Reference: <code>docs/pipeline-format.md</code>.
+            </>
+          }
+        />
+      ) : (
+        <>
+          {shown.map((project) => (
+            <ProjectSection key={project.projectKey} project={project} />
+          ))}
+          {quiet === 0 ? null : (
+            <p className="secrets-quiet">
+              {quiet === 1 ? '1 project declares no secrets.' : `${quiet} projects declare no secrets.`}
+            </p>
+          )}
+        </>
+      )}
     </>
   );
 }
 
 export function Secrets(): JSX.Element {
-  const [overview, setOverview] = useState<SecretsOverview | undefined>(undefined);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-
-  const load = useCallback((): void => {
-    setLoading(true);
-    // Пробы провайдеров ходят в связку ключей и сеть; ответ может идти
-    // секундами, и индикатор загрузки честнее пустой таблицы.
-    fetchSecrets()
-      .then((data) => {
-        setOverview(data);
-        setError(undefined);
-      })
-      .catch((failure: Error) => setError(failure.message))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(load, [load]);
+  // Пробы провайдеров ходят в связку ключей и сеть; ответ может идти
+  // секундами — прежняя таблица на это время остаётся, приглушённая.
+  const resource = useResource(fetchSecrets);
+  const checking = resource.loading || resource.reloading;
 
   const actions = (
-    <Button variant="outline" size="sm" disabled={loading} onClick={load}>
-      {loading ? 'Checking…' : 'Check again'}
+    <Button variant="secondary" disabled={checking} onClick={resource.reload}>
+      <Icon name="refresh-cw" />
+      {checking ? 'Checking…' : 'Check again'}
     </Button>
   );
 
   return (
-    <>
+    <Page width="wide">
       <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} actions={actions} />
-      {error !== undefined ? (
-        <Alert variant="destructive">
-          <AlertTitle>Could not load secrets</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {overview === undefined ? (
-        error === undefined ? <EmptyState title="Loading…" /> : null
+      {resource.data !== undefined ? (
+        <>
+          {resource.error === undefined ? null : (
+            <Alert variant="destructive">
+              <AlertTitle>Could not check the secrets again</AlertTitle>
+              <AlertDescription>{resource.error}</AlertDescription>
+            </Alert>
+          )}
+          <div className={resource.reloading ? 'secrets-stale' : undefined} aria-busy={resource.reloading}>
+            <SecretsList overview={resource.data} />
+          </div>
+        </>
+      ) : resource.error !== undefined ? (
+        <ErrorState title="Couldn't load secrets" description={resource.error} onRetry={resource.reload} retrying={resource.reloading} />
       ) : (
-        <div className={loading ? 'secrets-stale' : undefined} aria-busy={loading}>
-          <SecretsList overview={overview} />
-        </div>
+        <LoadingState label="Checking secrets…" />
       )}
-    </>
+    </Page>
   );
 }

@@ -1,0 +1,89 @@
+/*
+ * Граф работ: фокус с клавиатуры и значок состояния узла. Основной вид узла —
+ * в `styles.css`; здесь то, что добавляет доступность. Граф прокручивается в
+ * своей полосе и страницу шире экрана не делает.
+ */
+.graph { max-width: 100%; }
+.graph .node:focus { outline: none; }
+/* Фокус виден и на выбранном узле: кольцо снаружи рамки, а не вместо неё. */
+.graph .node:focus-visible .node-box { stroke: var(--ring); stroke-width: 3; }
+.graph .node.selected .node-box { stroke-width: 2; }
+
+/* Ждёт человека — не «идёт»: свой тон рамки. */
+.graph .node.tone-waiting .node-box { stroke: var(--status-waiting); }
+/* Вырез залитого значка — цвет узла, а не страницы. */
+.graph .node .sc-status-icon { --sc-status-knockout: var(--card); }
+
+/* Экземпляры одной матрицы — тихая пунктирная рамка вокруг узлов, без заливки. */
+.graph .matrix-group { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 5 4; }
+
+/*
+ * Граф на узком окне — список уровней сверху вниз (`JobList`). Уровень —
+ * тихая рамка с работами строками; между уровнями — короткая связка под
+ * значком, как ребро графа. Выбранная работа — подложка и полоса слева.
+ */
+.graph-list {
+  --graph-list-pad: .75rem;
+  list-style: none;
+  margin: 0;
+  padding: .4rem 0 .2rem;
+  display: grid;
+  gap: .9rem;
+  min-width: 0;
+}
+.graph-list-level { position: relative; min-width: 0; }
+.graph-list-level + .graph-list-level::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--graph-list-pad) + 6px);
+  top: -.9rem;
+  height: .9rem;
+  border-left: 1.5px solid var(--border);
+}
+.graph-list-level > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--card);
+}
+.graph-list-level > ul > li + li { border-top: 1px solid var(--border); }
+.graph-list-item {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: .45rem var(--graph-list-pad);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.graph-list-item { cursor: pointer; }
+button.graph-list-item:hover { background: color-mix(in srgb, var(--muted) 60%, transparent); }
+button.graph-list-item:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.graph-list-item[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+.graph-list-glyph { flex: none; width: 14px; display: inline-flex; justify-content: center; }
+.graph-list-glyph .sc-status-icon { --sc-status-knockout: var(--card); }
+.graph-list-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--muted-foreground); }
+.graph-list-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.graph-list-id { font-size: var(--text-sm); font-weight: 500; overflow-wrap: anywhere; }
+.graph-list-title { font-size: var(--text-xs); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.graph-list-sub {
+  flex: 0 1 auto;
+  max-width: 50%;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.graph-list-sub:empty { display: none; }

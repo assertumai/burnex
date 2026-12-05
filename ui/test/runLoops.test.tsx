@@ -138,7 +138,7 @@ describe('ui-run-graph-loops: карточка участника', () => {
     assert.match(html, /Loop refine: pass 3 of 5/);
     assert.match(html, />pass 1</);
     assert.match(html, />pass 2</);
-    assert.match(html, /class="[^"]*active[^"]*"[^>]*disabled=""[^>]*>pass 3</);
+    assert.match(html, /aria-pressed="true"[^>]*>pass 3</);
   });
 
   it('при одном проходе переключателя нет', () => {
@@ -146,15 +146,15 @@ describe('ui-run-graph-loops: карточка участника', () => {
     const html = render([job('build', loop)], [node('build', loop)]);
 
     assert.match(html, /Loop refine/);
-    assert.doesNotMatch(html, /class="passes"/);
+    assert.doesNotMatch(html, /aria-label="Loop pass"/);
   });
 
   it('вывод шага с его переключателем попыток остаётся в карточке', () => {
     const loop = loopOf();
     const html = render([job('build', loop)], [node('build', loop)]);
 
-    assert.match(html, /step output/);
-    assert.match(html, /attempts: 2/);
+    assert.match(html, /class="step-output"/);
+    assert.match(html, /2 attempts/);
   });
 
   it('пока выбран последний проход, шаги не получают pass; прошлый уходит им номером', () => {

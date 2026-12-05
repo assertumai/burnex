@@ -41,6 +41,8 @@ async function run(
     /** Заранее известный корень прогонов — нужен тесту, читающему журнал по ходу исполнения. */
     readonly runsRoot?: string;
     readonly priceCatalog?: PriceCatalog;
+    /** Расписание пауз после отказа бэкенда: настоящие паузы длятся минуты. */
+    readonly backoff?: RunOptions['backoff'];
   } = {},
 ): Promise<RunResult> {
   const runsRoot = options.runsRoot ?? tempDir('runs-');
@@ -56,6 +58,7 @@ async function run(
     ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
     ...(options.priceCatalog === undefined ? {} : { priceCatalog: options.priceCatalog }),
+    ...(options.backoff === undefined ? {} : { backoff: options.backoff }),
     adapterFor: (name) => {
       const backend = backends[name];
       assert.ok(backend !== undefined, `нет поддельного бэкенда для «${name}»`);
@@ -755,14 +758,23 @@ describe('budget-wait-on-exceed: аккумулятор', () => {
   });
 
   it('elapsedMs() вычитает время сна', async () => {
+    // Граница — из порядка моментов, а не из угаданной длительности: под
+    // нагрузкой паузы удлиняются, но учтённое время всё равно обязано
+    // уложиться в замер теста за вычетом записанного сна.
+    const before = Date.now();
     const usage = new UsageAccumulator(() => 1);
     await sleep(20);
     const waitStart = Date.now();
     await sleep(60);
-    usage.recordWait(waitStart, Date.now());
+    const waitEnd = Date.now();
+    usage.recordWait(waitStart, waitEnd);
     await sleep(10);
     const elapsed = usage.elapsedMs();
-    assert.ok(elapsed < 60, `сон должен быть вычтен из elapsedMs: ${elapsed}мс`);
+    const measured = Date.now() - before;
+    assert.ok(
+      elapsed <= measured - (waitEnd - waitStart),
+      `сон должен быть вычтен из elapsedMs: ${elapsed} мс из ${measured} мс, из них сна ${waitEnd - waitStart} мс`,
+    );
   });
 
   it('область, начавшаяся после сна, не вычитает его из своей длительности', async () => {
@@ -1046,9 +1058,43 @@ jobs:
     const result = await run(project, { fake });
 
     assert.equal(result.status, 'budget_exceeded');
+    // Превышение измерено прогоном: паузы наугад нет, шаг не переисполняется.
+    assert.equal(fake.invocations.length, 1);
     const status = readStatus(result.journal.paths);
     const reason = status.jobs.find((job) => job.id === 'build')?.reason ?? '';
     assert.match(reason, /момент сброса/);
+    assert.equal(readEvents(result.journal.paths).some((event) => event.kind === 'backend.waiting'), false);
+  });
+
+  it('момент сброса в прошлом: пауза по расписанию вместо переисполнения без сна', async () => {
+    const project = makeProject({ 'burnex.yml': WAIT_PIPELINE });
+    const fake = createFakeBackend({
+      hangMs: 1_000,
+      lines: [
+        initLine(),
+        resultLine({
+          text: 'упёрлись в лимит, сброс уже прошёл',
+          tokensIn: 10,
+          tokensOut: 0,
+          rateLimits: { five_hour: { usedPct: 80, resetsAt: Date.now() - 60_000 } },
+        }),
+      ],
+    });
+
+    // Прежде прошедший момент сброса давал переисполнение без сна и без
+    // предела. Теперь — пауза по расписанию и не больше `retries` ожиданий.
+    const result = await run(project, { fake }, { backoff: { window: { baseMs: 20, maxMs: 20, retries: 1 } } });
+
+    assert.equal(result.status, 'budget_exceeded');
+    assert.equal(fake.invocations.length, 2, 'после паузы шаг переисполнен один раз');
+    const status = readStatus(result.journal.paths);
+    const reason = status.jobs.find((job) => job.id === 'build')?.reason ?? '';
+    assert.match(reason, /момент сброса окна лимита уже прошёл/);
+    assert.match(reason, /не освободилось за 1 ожиданий подряд/);
+
+    const waits = readEvents(result.journal.paths).filter((event) => event.kind === 'backend.waiting');
+    assert.equal(waits.length, 1);
+    assert.equal(waits[0]?.kind === 'backend.waiting' ? waits[0].class : undefined, 'rate_limit');
   });
 
   it('сброс дальше объявленного предела ожидания даёт budget_exceeded с причиной о пределе', async () => {
@@ -1130,13 +1176,17 @@ jobs:
 
     assert.equal(result.status, 'success');
 
-    // Сравнение внутри одного прогона: сколько бы система ни притормаживала
-    // сам тестовый процесс, разница между реальным и учтённым временем не
-    // зависит от этого — она равна вычтенному сну (~1.5с), а не нулю.
+    // Сравнение внутри одного прогона: учтённое время не больше реального за
+    // вычетом сна, который прогон сам записал в журнал. Длина сна под
+    // нагрузкой плавает (момент сброса ближе, чем был при запуске процесса),
+    // но граница плавает вместе с ней.
     const status = readStatus(result.journal.paths);
+    const resumed = readEvents(result.journal.paths).find((event) => event.kind === 'budget.resumed');
+    const sleptMs = resumed?.kind === 'budget.resumed' ? resumed.actual_ms : 0;
+    assert.ok(sleptMs > 0, 'прогон обязан был уснуть до сброса окна');
     assert.ok(
-      status.budget.wallclock_ms < elapsedReal - 800,
-      `учтённое время (${status.budget.wallclock_ms}мс) должно быть заметно меньше реального (${elapsedReal}мс) — сон обязан быть вычтен`,
+      status.budget.wallclock_ms <= elapsedReal - sleptMs,
+      `учтённое время (${status.budget.wallclock_ms}мс) должно быть меньше реального (${elapsedReal}мс) на сон (${sleptMs}мс)`,
     );
   });
 
@@ -1262,6 +1312,20 @@ jobs:
 });
 
 describe('backend-refusal: упор в лимит подписки бэкенда и отказ аутентификации', () => {
+  /**
+   * Момент сброса через секунду — от запуска процесса бэкенда, а не от начала
+   * теста: строки потока строятся при запуске, и подготовка прогона под
+   * нагрузкой не съедает окно до сброса.
+   */
+  const resetsSoon = (): string => `resets ${new Date(Date.now() + 1_000).toISOString()}`;
+
+  /**
+   * Если сброс всё же прошёл, пока процесс разбирался (машина занята), движок
+   * ждёт окно вслепую по расписанию `window` — по умолчанию минуту. Короткое
+   * расписание сводит этот путь к тому же исходу: ожидание и переисполнение.
+   */
+  const SHORT_WINDOW: RunOptions['backoff'] = { window: { baseMs: 20, maxMs: 40, retries: 5 } };
+
   const WAIT_REFUSAL_PIPELINE = `
 version: 1
 kind: pipeline
@@ -1296,12 +1360,14 @@ jobs:
 
   it('усыпляет прогон и переисполняет шаг, когда объявлен on_exceed: wait', async () => {
     const project = makeProject({ 'burnex.yml': WAIT_REFUSAL_PIPELINE });
-    const resetAt = Date.now() + 3_000;
+    // Сброс отсчитан от запуска процесса (строки строятся при запуске): с
+    // запасом на секунду зависания и разбор потока он остаётся впереди, и
+    // ожидание идёт по сообщённому моменту, а не вслепую.
     const fake = createFakeBackend({
       hangMs: 1_000,
       lines: (index) =>
         index === 0
-          ? [initLine(), rateLimitRefusalLine({ resetText: `resets ${new Date(resetAt).toISOString()}` })]
+          ? [initLine(), rateLimitRefusalLine({ resetText: `resets ${new Date(Date.now() + 3_000).toISOString()}` })]
           : [initLine(), resultLine({ text: 'план готов' })],
     });
 
@@ -1321,22 +1387,17 @@ jobs:
     // переисполнением вторая попытка легла бы под тем же ключом, и разностный
     // учёт вычел бы из потолков расход прерванной попытки.
     const project = makeProject({ 'burnex.yml': WAIT_REFUSAL_PIPELINE });
-    const resetAt = Date.now() + 1_000;
     const fake = createFakeBackend({
       lines: (index) =>
         index === 0
           ? [
               initLine(),
-              rateLimitRefusalLine({
-                resetText: `resets ${new Date(resetAt).toISOString()}`,
-                tokensIn: 700,
-                tokensOut: 0,
-              }),
+              rateLimitRefusalLine({ resetText: resetsSoon(), tokensIn: 700, tokensOut: 0 }),
             ]
           : [initLine(), resultLine({ text: 'план готов', tokensIn: 300, tokensOut: 0 })],
     });
 
-    const result = await run(project, { fake }, { configOverride: { maxWaitMs: 60_000 } });
+    const result = await run(project, { fake }, { configOverride: { maxWaitMs: 60_000 }, backoff: SHORT_WINDOW });
     assert.equal(result.status, 'success');
 
     const usage = readUsage(result.journal.paths);
@@ -1367,15 +1428,14 @@ jobs:
           - exit_code: 0
 `,
     });
-    const resetAt = Date.now() + 1_000;
     const fake = createFakeBackend({
       lines: (index) =>
         index === 0
-          ? [initLine(), rateLimitRefusalLine({ resetText: `resets ${new Date(resetAt).toISOString()}` })]
+          ? [initLine(), rateLimitRefusalLine({ resetText: resetsSoon() })]
           : [initLine(), resultLine({ text: 'план готов' })],
     });
 
-    const result = await run(project, { fake }, { configOverride: { maxWaitMs: 60_000 } });
+    const result = await run(project, { fake }, { configOverride: { maxWaitMs: 60_000 }, backoff: SHORT_WINDOW });
 
     assert.equal(result.status, 'success');
     assert.equal(fake.invocations.length, 2, 'шаг должен быть переисполнен после ожидания');
@@ -1394,16 +1454,43 @@ jobs:
     assert.equal(build?.cause, 'backend_rate_limited');
   });
 
-  it('нераспознанный момент сброса останавливает прогон, даже когда объявлен wait', async () => {
+  it('нераспознанный момент сброса при wait: ограниченное число пауз, затем остановка с причиной', async () => {
     const project = makeProject({ 'burnex.yml': WAIT_REFUSAL_PIPELINE });
     const fake = createFakeBackend({ lines: [rateLimitRefusalLine({ resetText: 'скоро' })] });
 
-    const result = await run(project, { fake });
+    const result = await run(project, { fake }, { backoff: { window: { baseMs: 20, maxMs: 40, retries: 2 } } });
 
     assert.equal(result.status, 'budget_exceeded');
+    assert.equal(fake.invocations.length, 3, 'две паузы — два переисполнения, третьего ожидания нет');
     const status = readStatus(result.journal.paths);
-    const reason = status.jobs.find((job) => job.id === 'build')?.reason ?? '';
-    assert.match(reason, /момент сброса/);
+    const build = status.jobs.find((job) => job.id === 'build');
+    assert.equal(build?.cause, 'backend_rate_limited');
+    assert.match(build?.reason ?? '', /момент сброса/);
+    assert.match(build?.reason ?? '', /не освободилось за 2 ожиданий подряд/);
+
+    const waits = readEvents(result.journal.paths).filter((event) => event.kind === 'backend.waiting');
+    assert.deepEqual(
+      waits.map((event) => (event.kind === 'backend.waiting' ? [event.class, event.retry, event.max_retries] : [])),
+      [['rate_limit', 1, 2], ['rate_limit', 2, 2]],
+    );
+    // Пауза — не сообщённое окно: `budget.waiting` с выдуманным `resets_at` не пишется.
+    assert.equal(readEvents(result.journal.paths).some((event) => event.kind === 'budget.waiting'), false);
+  });
+
+  it('пауза без известного момента сброса упирается в max_wait сразу', async () => {
+    const project = makeProject({ 'burnex.yml': WAIT_REFUSAL_PIPELINE });
+    const fake = createFakeBackend({ lines: [rateLimitRefusalLine({ resetText: 'скоро' })] });
+
+    const result = await run(
+      project,
+      { fake },
+      { configOverride: { maxWaitMs: 100 }, backoff: { window: { baseMs: 60_000, maxMs: 60_000, retries: 5 } } },
+    );
+
+    assert.equal(result.status, 'budget_exceeded');
+    assert.equal(fake.invocations.length, 1);
+    const reason = readStatus(result.journal.paths).jobs.find((job) => job.id === 'build')?.reason ?? '';
+    assert.match(reason, /предел ожидания/);
   });
 
   it('момент сброса дальше предела ожидания останавливает прогон', async () => {

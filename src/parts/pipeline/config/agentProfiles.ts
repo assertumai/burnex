@@ -106,11 +106,43 @@ export function buildAgentProfiles(
   return out;
 }
 
-/** Текст подсказки отказа на неизвестном имени: профили и бэкенды раздельно. */
+/**
+ * Бэкенды, поставляемые в пакете плагином и потому выключенные, пока строка
+ * плагина не объявлена: имя бэкенда → строка для ключа `plugins`. Перечень
+ * повторяет каталог `src/parts/backends/bundled.ts` — тот импортирует сами
+ * адаптеры, а конфигурации импортировать их нельзя (плагины читают
+ * конфигурацию, не наоборот); равенство двух перечней держит тест.
+ */
+export const BUNDLED_BACKEND_PLUGINS: Readonly<Record<string, string>> = {
+  codex: 'burnex/backends/codex',
+  'cursor-agent': 'burnex/backends/cursor',
+  copilot: 'burnex/backends/copilot',
+  antigravity: 'burnex/backends/antigravity',
+};
+
+/**
+ * Как включить бэкенд, которого нет среди настроенных, если он поставляется
+ * в пакете: что и в какой файл дописать. Для имени вне каталога — ничего.
+ */
+export function describeBundledBackend(name: string): string | undefined {
+  const specifier = BUNDLED_BACKEND_PLUGINS[name];
+  if (specifier === undefined) return undefined;
+  return `Бэкенд ${name} поставляется с burnex плагином и не включён: добавьте строку «plugins: [${specifier}]» в .burnex/config.yml проекта либо в ~/.burnex/config.yml`;
+}
+
+/**
+ * Текст подсказки отказа на неизвестном имени: профили и бэкенды раздельно.
+ * `unknown` — само неизвестное имя: если это бэкенд из пакета, подсказка
+ * начинается с того, как его включить, — перечень настроенного на этот вопрос
+ * не отвечает.
+ */
 export function describeKnownAgents(
   profiles: Readonly<Record<string, AgentProfile>>,
   backends: readonly string[],
+  unknown?: string,
 ): string {
   const names = [DEFAULT_PROFILE, ...Object.keys(profiles).sort()];
-  return `Профили: ${names.join(', ')}. Бэкенды: ${[...new Set(backends)].sort().join(', ')}`;
+  const known = `Профили: ${names.join(', ')}. Бэкенды: ${[...new Set(backends)].sort().join(', ')}`;
+  const bundled = unknown === undefined ? undefined : describeBundledBackend(unknown);
+  return bundled === undefined ? known : `${bundled}. ${known}`;
 }

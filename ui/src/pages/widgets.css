@@ -1,23 +1,56 @@
-.widget-section { margin-bottom: 1.6rem; }
-.widget-section-title {
-  font-size: .78rem;
-  font-weight: 600;
-  letter-spacing: .06em;
-  text-transform: uppercase;
+/*
+ * Экран «Widgets»: установленные виджеты проектов и каталог поставки сеткой
+ * карточек. Превью — на нейтральной подложке страницы, чтобы виджет читался
+ * одинаково в обеих темах и не сливался с карточкой; действие «добавить» —
+ * тихой строкой внизу карточки.
+ */
+.widget-catalog,
+.widget-projects { display: grid; gap: var(--space-3); }
+.widget-catalog { grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); }
+
+.widget-catalog-card,
+.widget-project { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
+.widget-catalog-head { display: grid; gap: .2rem; }
+.widget-catalog-title,
+.widget-project-title { margin: 0; font-size: var(--text-base); font-weight: 600; }
+.widget-catalog-title { font-family: var(--mono); }
+.widget-catalog-description {
+  margin: 0;
   color: var(--muted-foreground);
-  margin: 0 0 .6rem;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
-.widget-catalog {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
-  gap: .8rem;
+
+.widget-preview {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  overflow: auto;
 }
-.widget-catalog-card { margin-bottom: 0; }
-.widget-preview { margin-top: 0; }
-.widget-install { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-top: .7rem; }
-.widget-install-project { min-width: 10rem; }
-.widget-install-error, .widget-migrate-error { margin: .6rem 0 0; }
-.widget-project { margin-bottom: .8rem; }
-.widget-frame-head { display: flex; gap: .5rem; align-items: center; margin-bottom: .4rem; }
-.widget-migrate { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .6rem; }
-.widget-deprecated { margin: 0 0 .5rem; }
+
+.widget-install { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-top: auto; }
+.widget-install-project { min-width: 9rem; }
+.widget-install-note { color: var(--muted-foreground); font-size: var(--text-sm); }
+.widget-install-note b { color: var(--foreground); font-weight: 600; }
+.widget-install-done { display: inline-flex; align-items: center; gap: .3rem; color: var(--status-success); font-size: var(--text-sm); }
+.widget-install-error,
+.widget-migrate-error { margin: 0; }
+
+.widget-project-head { display: grid; gap: .1rem; min-width: 0; }
+.widget-project-path { color: var(--muted-foreground); font-size: var(--text-xs); }
+.widget-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: var(--space-3); }
+.widget-installed { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.widget-installed-head { display: flex; gap: var(--space-2); align-items: center; }
+.widget-installed-title { font-family: var(--mono); font-size: var(--text-sm); color: var(--muted-foreground); }
+.widget-deprecated { margin: 0; }
+.widget-migrate { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
+.widget-migrate .small { font-size: var(--text-sm); }
+/* Подсказка с полным путём не шире экрана: длинный путь переносится. */
+.widget-project-head .sc-tooltip .sc-tooltip-bubble { left: 0; transform: none; max-width: min(28rem, calc(100vw - 2rem)); word-break: break-all; }

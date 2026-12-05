@@ -29,15 +29,48 @@ There are exactly three effects, and the set is closed:
 
 `deadline` is the time limit from when waiting starts; `on_expire` is the outcome once it passes (not `restart`: a run that restarts itself without a human would loop forever). The step's output — `outcome`, `effect`, `by`, `reason` — is available to jobs further down the graph.
 
+## What the human sees
+
+No need to decide blind: `show` puts what is being approved above the outcomes — screenshots, a document, a live HTML build, a link, a summary of what changed in the tree.
+
+```yaml
+    show:
+      - image: shots/*.png
+      - file: design/concept.md
+      - link: ${jobs.preview.output.url}
+        title: Open the build
+      - diff: true
+```
+
+Evidence is copied when the wait opens; a missing file is listed as "not found" instead of failing the step. In the web UI images open as a gallery, an HTML file is a live preview with Phone, Tablet and Desktop sizes, a document is rendered in place, the diff is collapsed, and a link — for example a [job service](/burnex/en/reference/pipeline-format/#сервисы-services) that stays up while the run waits — opens in a new tab. More in [Review gates with evidence](/burnex/en/guides/review-gates/).
+
+## Picking one of several
+
+When agents upstream produced several candidates — three game concepts, two visual directions — `choices` lets the human pick the one the run continues with. It is a static list or a reference to a list from an upstream job:
+
+```yaml
+- id: ask
+  decision:
+    prompt: Which concept do we build?
+    choices: ${jobs.ideas.output.concepts}   # [{ id, label?, description? }] or strings
+    outcomes:
+      build: continue
+      stop: { effect: reject }
+```
+
+The offered list is recorded when the wait opens. A `continue` outcome is accepted only together with one of the offered ids, and downstream jobs read the pick as `${jobs.pick.output.choice}` and the whole item as `${jobs.pick.output.choice_item.*}`. In the web UI the options are a compact list above the outcomes.
+
 ## How to respond
 
 ```bash
-burnex decide <run> approve
+burnex decide <run> --show                   # question, outcomes, deadline and evidence
+burnex decide <run> approve --reason "ok"    # a comment goes with any outcome
 burnex decide <run> deny --reason "too early"
 burnex decide <run> redo --from check/inspect
+burnex decide <run> build --choice moss       # pick an option for a continue outcome
 ```
 
-or on the "Decisions" screen of the web UI (`burnex up`). The wait shows up in `burnex status`, survives a restart of the web UI daemon, and the run status stays `running`.
+or with the same card in the web UI (`burnex up`): on the run page, next to the waiting step, and on the Decisions screen, which lists every waiting run. A comment can go with any outcome; it reaches downstream jobs as `output.reason`, which is how a human sends "what to change" back into a loop. From the second round on, the card shows what was answered before. The wait shows up in `burnex status`, survives a restart of the web UI daemon, and the run status stays `running`.
 
 ## Where to place it
 

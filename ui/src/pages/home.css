@@ -1,65 +1,176 @@
 /*
- * Стартовая страница: вводный текст, полоса состояния плитками, карта
- * разделов карточками, команды терминала. Всё — ссылки на цели маршрутов
- * (`TargetLink`): плитка и карточка без действующего маршрута остаются на
- * месте и называют причину, как и всюду на витрине.
+ * Стартовая страница — обзор происходящего: плитки сводки, затем три списка в
+ * порядке срочности (ждёт тебя, идёт, отказало). Тому, у кого прогонов нет, —
+ * первые шаги с командами. Ссылки — цели маршрутов: цель без действующего
+ * маршрута остаётся на месте и называет причину, как и всюду на витрине.
  */
-.home { max-width: 64rem; }
+.home { max-width: 68rem; }
 
-.home-intro { max-width: 46rem; margin-bottom: 1.6rem; }
-.home-intro p { margin: 0 0 .6rem; color: var(--muted-foreground); font-size: .95rem; }
-.home-intro code { font-family: var(--mono); color: var(--foreground); }
-
-.home-section { margin-bottom: 1.6rem; }
-.home-section-title {
-  font-size: .72rem;
-  font-weight: 600;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--muted-foreground);
-  margin: 0 0 .6rem;
+/* Плитки сводки: одна строка, на узком окне — по две и по одной. */
+.home-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
 }
-
-/* Полоса состояния: плитки одной высоты, переносятся на узком окне. */
-.home-stats { display: flex; flex-wrap: wrap; gap: .6rem; }
-.home-stat {
+.home-tile {
   display: flex;
   flex-direction: column;
   gap: .1rem;
-  min-width: 8.5rem;
-  padding: .7rem .9rem;
-  background: var(--card);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 4px);
-  transition: border-color .1s;
+  background: var(--card);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
-a.home-stat:hover { border-color: var(--primary); }
-.home-stat-value { font-size: 1.4rem; font-weight: 650; font-family: var(--mono); line-height: 1.2; }
-.home-stat-label { font-size: .78rem; color: var(--muted-foreground); }
-/* Ненулевое число, которое ждёт человека, — цветом акцента: внимание сюда. */
-.home-stat.attention .home-stat-value { color: var(--primary); }
+a.home-tile:hover { border-color: var(--input); box-shadow: var(--shadow-1); }
+.home-tile-label { color: var(--muted-foreground); font-size: var(--text-sm); font-weight: 500; }
+.home-tile-value {
+  font-size: 1.75rem;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.home-tile-note { color: var(--muted-foreground); font-size: var(--text-xs); }
+/* Янтарь — только у числа, которое ждёт человека; отказ — своим цветом. */
+.home-tile--attention { border-color: color-mix(in srgb, var(--status-waiting) 55%, transparent); background: var(--status-waiting-bg); }
+.home-tile--attention .home-tile-value,
+.home-tile--attention .home-tile-label { color: var(--status-waiting); }
+.home-tile--danger .home-tile-value { color: var(--status-failed); }
 
-/* Карта разделов: карточки сеткой, вся карточка — ссылка. */
-.home-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .6rem; }
-.home-card {
+.home-section { margin-bottom: var(--space-6); }
+.home-section-head {
   display: flex;
-  flex-direction: column;
-  gap: .25rem;
-  padding: .8rem 1rem;
-  background: var(--card);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-2);
+}
+.home-section-title { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-md); font-weight: 650; }
+.home-section-count {
+  min-width: 1.25rem;
+  padding: 0 .35rem;
+  border-radius: 99px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.home-more { display: inline-flex; align-items: center; gap: .25rem; color: var(--accent-foreground); font-size: var(--text-sm); font-weight: 500; }
+.home-more:hover { text-decoration: underline; text-underline-offset: 2px; }
+.home-quiet {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  color: var(--muted-foreground);
+  font-size: var(--text-base);
+}
+
+/* Список обзора: строки в одной рамке, вся суть строки — ссылка на прогон. */
+.home-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 4px);
-  transition: border-color .1s;
+  background: var(--card);
+  overflow: hidden;
 }
-a.home-card:hover { border-color: var(--primary); }
-.home-card-title { font-weight: 650; }
-.home-card-description { font-size: .85rem; color: var(--muted-foreground); }
-
-.home-commands { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1.2rem; align-items: baseline; }
-.home-commands dt code { font-family: var(--mono); font-size: .88rem; }
-.home-commands dd { margin: 0; font-size: .9rem; color: var(--muted-foreground); }
-
-@media (max-width: 44rem) {
-  .home-commands { grid-template-columns: 1fr; gap: .1rem; }
-  .home-commands dd { margin-bottom: .5rem; }
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
 }
+.home-row:last-child { border-bottom: 0; }
+.home-row > .sc-status-icon,
+.home-row-icon { flex: none; }
+.home-row-icon { color: var(--muted-foreground); }
+.home-row--attention { box-shadow: inset 3px 0 0 var(--status-waiting-solid); }
+.home-row-main { flex: 1; min-width: 0; }
+.home-row-link { font-weight: 600; overflow-wrap: anywhere; }
+a.home-row-link:hover { color: var(--accent-foreground); text-decoration: underline; text-underline-offset: 2px; }
+.home-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem .75rem;
+  margin-top: .15rem;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+.home-row-meta .mono { font-size: var(--text-xs); align-self: center; }
+.home-reason { color: var(--foreground); overflow-wrap: anywhere; }
+.home-row-figures { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; }
+.home-figure { font-family: var(--mono); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-row-action { flex: none; }
+
+/* Расход идущих прогонов против их потолков. */
+.home-cap { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted-foreground); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.home-cap-bar { width: 5rem; height: .375rem; border-radius: 99px; background: var(--secondary); overflow: hidden; }
+.home-cap-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+
+/* Первые шаги: три команды по порядку. */
+.home-onboarding {
+  max-width: 44rem;
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 6px);
+  background: var(--card);
+}
+.home-onboarding-title { margin: 0; font-size: var(--text-lg); font-weight: 650; }
+.home-onboarding-lead { margin: var(--space-2) 0 var(--space-5); color: var(--muted-foreground); font-size: var(--text-base); }
+.home-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-4); }
+.home-step { display: flex; gap: var(--space-3); }
+.home-step-number {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  border-radius: 99px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+.home-step-body { flex: 1; min-width: 0; }
+.home-step-title { margin: .15rem 0 var(--space-2); font-size: var(--text-base); font-weight: 600; }
+.home-step-detail { margin: var(--space-2) 0 0; color: var(--muted-foreground); font-size: var(--text-sm); }
+.home-command {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: .3rem .3rem .3rem var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+}
+.home-command code { min-width: 0; overflow-x: auto; font-family: var(--mono); font-size: var(--text-base); white-space: nowrap; }
+.home-onboarding-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.home-docs-link { display: inline-flex; align-items: center; gap: .3rem; color: var(--accent-foreground); font-size: var(--text-base); font-weight: 500; }
+.home-docs-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+@media (max-width: 48rem) {
+  .home-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  /* Четыре плитки — две пары. */
+  .home-tile-value { font-size: 1.5rem; }
+  .home-row { flex-wrap: wrap; padding: var(--space-3); }
+  .home-row-main { flex-basis: calc(100% - 2.5rem); }
+  .home-row-figures { flex-direction: row; gap: var(--space-3); margin-left: 1.9rem; }
+  .home-row-action { margin-left: 1.9rem; }
+  .home-onboarding { padding: var(--space-4); }
+}
+.home-tile.missing-link { display: flex; }

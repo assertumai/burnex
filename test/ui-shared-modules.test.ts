@@ -297,6 +297,10 @@ describe('ui-shared-modules: версия таблицы сведена с пе�
     3: '897a93940fa1d426b199390a19e1aea6b99941aff5a43281b0dada6829acb477',
     // Версия 4 (меню витрины): добавлены слот NAV_ACTIONS и значки — Icon, IconValue, ICON_NAMES, IMAGE_ICON_PREFIX, TEXT_ICON_PREFIX, iconGlyphs, isIconName.
     4: 'd9d674ea5413e82c06be53928eb3e539c42a3af198937aefea1599b82a7c3ee4',
+    // Версия 5 (язык состояния и сигналы внимания): добавлены слот NAV_BADGE и примитивы — StatusBadge, StatusIcon, STATUS_KINDS, STATUS_LABEL, statusKind, statusLabel, Toaster, toast, dismissToast, ConfirmDialog, Tooltip, Kbd, CountBadge.
+    5: '0cade934d4a7498b41bcd240c8ad7e1ba7fc827c997fec221ce54a1a27ec186e',
+    // Версия 6 (единая анатомия экрана): добавлены примитивы — ErrorState, Truncate, Page, Section, DescriptionList, Skeleton, LoadingState, Field, Textarea, Checkbox, SaveBar, SelectGroup, SelectLabel.
+    6: '728f39ace50ef5edaab5ac949591adff87bcf1e193c62730304737bc4ee01aa3',
   };
 
   it('перечень имён при действующей версии совпадает с зафиксированным отпечатком', () => {

@@ -1,32 +1,71 @@
-.proposals-screen { display: flex; flex-direction: column; gap: .8rem; }
-.proposals-project-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; flex-wrap: wrap; }
-.proposals-empty { margin: .6rem 0 0; }
-.proposal-group { margin-top: .6rem; }
-.proposal-group-head { color: var(--muted-foreground); margin-bottom: .3rem; }
+/*
+ * Экран предложений: раздел на проект, в нём вкладки «Pending» и «Resolved».
+ * Открытая запись — спокойная карточка: цель файла первой, вид правки и
+ * время приглушённо, диф в своей рамке, решение — кнопками справа внизу.
+ */
+.proposals-path { display: block; max-width: 40rem; font-size: var(--text-xs); }
+.proposals-invalid { margin-bottom: var(--space-3); }
+
+.proposal-group { margin-top: var(--space-4); }
+.proposal-group-head { margin-bottom: var(--space-2); font-size: var(--text-sm); color: var(--muted-foreground); }
+
 .proposal-card {
   border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--card);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  margin-bottom: var(--space-3);
+  box-shadow: var(--shadow-1);
+}
+.proposal-head { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; min-width: 0; }
+.proposal-icon { flex: none; color: var(--muted-foreground); }
+.proposal-target { font-family: var(--mono); font-size: var(--text-sm); font-weight: 600; overflow-wrap: anywhere; }
+.proposal-time { margin-left: auto; font-size: var(--text-xs); color: var(--muted-foreground); }
+.proposal-reason { margin: var(--space-2) 0 0; font-size: var(--text-sm); color: var(--muted-foreground); max-width: 60rem; }
+
+.proposal-diff {
+  margin: var(--space-3) 0 0;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: .6rem .8rem;
-  margin-bottom: .6rem;
+  overflow: hidden;
   background: var(--background);
 }
-.proposal-head { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-.proposal-head code { font-family: var(--mono); font-weight: 600; }
-.proposal-reason { margin: .4rem 0 0; font-size: .88rem; }
-.proposal-diff {
-  margin-top: .5rem;
+.proposal-diff-stat {
+  display: flex;
+  gap: var(--space-2);
+  padding: .3rem .6rem;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+.proposal-diff-plus { color: var(--status-success); }
+.proposal-diff-minus { color: var(--status-failed); }
+.proposal-diff-body {
+  margin: 0;
   max-height: 24rem;
   overflow: auto;
-  font-size: .78rem;
-  line-height: 1.45;
-  padding: .4rem 0;
+  overscroll-behavior: contain;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  padding: .35rem 0;
 }
-.diff-line { display: flex; gap: .5rem; padding: 0 .5rem; white-space: pre; }
+.diff-line { display: flex; gap: .5rem; padding: 0 .6rem; white-space: pre; min-width: max-content; }
 .diff-marker { width: 1ch; flex: none; color: var(--muted-foreground); user-select: none; }
 .diff-added { background: color-mix(in srgb, var(--status-success) 14%, transparent); }
 .diff-removed { background: color-mix(in srgb, var(--status-failed) 14%, transparent); }
 .diff-added .diff-marker { color: var(--status-success); }
 .diff-removed .diff-marker { color: var(--status-failed); }
-.proposal-actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-top: .6rem; }
-.proposal-error { margin: .4rem 0 0; flex-basis: 100%; }
-.proposals-resolved { margin-top: .6rem; }
+
+.proposal-actions { display: flex; gap: var(--space-2); align-items: center; justify-content: flex-end; flex-wrap: wrap; margin-top: var(--space-3); }
+.proposal-error { margin: 0; flex-basis: 100%; }
+
+.proposals-resolved { margin-top: var(--space-2); }
+.proposals-quiet { font-size: var(--text-sm); color: var(--muted-foreground); }
+
+@media (max-width: 48rem) {
+  .proposal-card { padding: var(--space-3); }
+  .proposal-time { margin-left: 0; flex-basis: 100%; }
+  .proposal-actions > .sc-button { flex: 1 1 0; }
+}
+

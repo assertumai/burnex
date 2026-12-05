@@ -1,6 +1,7 @@
 import type { BackendConfig } from '../config/resolve.js';
 import type { McpServers, Permissions } from '../document/model.js';
 import type { CostSource, Usage } from '../run/journal/schema.js';
+import { describeMissingBinary } from './binary.js';
 
 /**
  * Контракт адаптера агентского бэкенда.
@@ -133,11 +134,29 @@ export interface LaunchSpec {
 }
 
 /**
- * Неустранимый отказ бэкенда: упор в окно лимита подписки или отказ
- * аутентификации. Классов ровно два — большего перечень намеренно не несёт,
- * потому что остальное движок обрабатывает как обычный отказ шага.
+ * Классы отказа бэкенда — то, что движок обрабатывает иначе, чем обычный
+ * отказ шага. Перечень закрыт: каждому классу отвечает своя политика, и
+ * расширять его — решение того же веса, что смена кодов возврата.
+ *
+ * - `rate_limit` — упор в окно лимита подписки: ждать сброса либо остановить
+ *   прогон (`on_exceed`);
+ * - `unauthenticated` — отказ аутентификации: остановка с указанием, что
+ *   чинить;
+ * - `transient` — временный сбой на стороне бэкенда или сети (перегрузка,
+ *   5xx, обрыв соединения, DNS): повтор с нарастающей паузой, без расхода
+ *   объявленных `attempts`;
+ * - `context_overflow` — запрос не помещается в окно контекста модели;
+ * - `invalid_request` — бэкенд отклонил запрос как некорректный.
+ *
+ * Последние два повтором с тем же входом не лечатся: попытки шага на них
+ * прекращаются. Всё остальное движок обрабатывает как обычный отказ шага.
  */
-export type BackendRefusalClass = 'rate_limit' | 'unauthenticated';
+export type BackendRefusalClass =
+  | 'rate_limit'
+  | 'unauthenticated'
+  | 'transient'
+  | 'context_overflow'
+  | 'invalid_request';
 
 export interface BackendRefusal {
   readonly class: BackendRefusalClass;
@@ -225,18 +244,60 @@ export interface PermissionDenial {
 export const BACKEND_REFUSAL_PREDICATE = 'backend_refusal';
 
 /**
+ * Имя предиката, которым попадает в результаты отказ запуска самого CLI
+ * бэкенда — шага или судьи: команды нет, она не исполняема либо процесс не
+ * завёлся. Повтором не лечится — попытки шага на нём прекращаются.
+ */
+export const BACKEND_UNAVAILABLE_PREDICATE = 'backend_unavailable';
+
+/** Коды ошибки запуска, означающие «команды нет либо она не исполняема». */
+const MISSING_BINARY_CODES = new Set(['ENOENT', 'EACCES', 'ENOEXEC']);
+
+/**
+ * Причина отказа запуска CLI бэкенда — что именно не запустилось, у какого
+ * бэкенда и чем это чинится. `error` — ошибка запуска, как её назвал процесс.
+ */
+export function describeSpawnFailure(
+  backend: string,
+  binary: string,
+  error: { readonly message: string; readonly code?: string } | undefined,
+): string {
+  const missing = describeMissingBinary(backend, binary);
+  if (error === undefined || (error.code !== undefined && MISSING_BINARY_CODES.has(error.code))) {
+    return `${missing.message}. ${missing.hint}`;
+  }
+  return `CLI бэкенда ${backend} не удалось запустить (${binary}): ${error.message}. Проверить окружение — burnex doctor`;
+}
+
+/** Есть ли среди результатов попытки отказ запуска CLI бэкенда. */
+export function hasBackendUnavailable(results: readonly { readonly predicate: string }[]): boolean {
+  return results.some((item) => item.predicate === BACKEND_UNAVAILABLE_PREDICATE);
+}
+
+/**
  * Человекочитаемая причина отказа — одна на все места, где отказ виден
  * пользователю: запись попытки, причина шага и работы, вывод `stepcast
  * status`. Способ починки живёт здесь же: иначе он доходит только до той
  * записи, где его написали, а до остальных — нет.
  */
 export function describeRefusal(refusal: BackendRefusal): string {
-  if (refusal.class === 'unauthenticated') {
-    return `отказ аутентификации бэкенда: ${refusal.message}. Обновите аутентификацию бэкенда и возобновите прогон командой burnex resume.`;
+  // Текст CLI нередко уже кончается точкой: вторая точка перед способом починки лишняя.
+  const said = refusal.message.replace(/[.\s]+$/, '');
+  switch (refusal.class) {
+    case 'unauthenticated':
+      return `отказ аутентификации бэкенда: ${said}. Обновите аутентификацию бэкенда и возобновите прогон командой burnex resume.`;
+    case 'transient':
+      return `временный сбой бэкенда: ${refusal.message}`;
+    case 'context_overflow':
+      return `запрос не помещается в окно контекста модели: ${said}. Повтор с тем же входом не поможет: сократите контекст шага (context, выходы прошлых работ) либо начните разговор заново (session: per_step).`;
+    case 'invalid_request':
+      return `бэкенд отклонил запрос как некорректный: ${said}. Повтор с тем же входом не поможет: проверьте модель и параметры шага.`;
+    case 'rate_limit': {
+      const resets =
+        refusal.resetAt === undefined ? '' : `; окно сбросится ${new Date(refusal.resetAt).toISOString()}`;
+      return `упор в окно лимита подписки бэкенда: ${refusal.message}${resets}`;
+    }
   }
-  const resets =
-    refusal.resetAt === undefined ? '' : `; окно сбросится ${new Date(refusal.resetAt).toISOString()}`;
-  return `упор в окно лимита подписки бэкенда: ${refusal.message}${resets}`;
 }
 
 /**
@@ -251,9 +312,29 @@ export function extractRefusal(
   return found?.actual as BackendRefusal | undefined;
 }
 
+/**
+ * Завершившийся отказом вызов CLI — то, по чему адаптер классифицирует отказ,
+ * не оставивший классификации в потоке (`BackendAdapter.classifyFailure`).
+ */
+export interface BackendFailure {
+  readonly exitCode: number | null;
+  /** Хвост stderr процесса: причина отказа CLI почти всегда в последних строках. */
+  readonly stderr: string;
+  /** Текст последней записи потока, которой бэкенд сообщил об ошибке, если такая была. */
+  readonly message?: string;
+}
+
 export interface BackendAdapter {
   readonly name: string;
   readonly capabilities: BackendCapabilities;
+  /**
+   * Исполняемый файл CLI, как он будет назван запуску: имя для поиска по
+   * `PATH` либо путь. По нему движок до первого шага проверяет, что CLI
+   * вообще запускается. Необязательное поле: адаптер, который его не назвал,
+   * предстартовой проверки не получает, и отсутствие CLI обнаружится на
+   * первом вызове.
+   */
+  readonly binary?: string;
   /** Собрать запуск. Здесь и только здесь живут флаги конкретного CLI. */
   launch(invocation: AgentInvocation): LaunchSpec;
   /**
@@ -263,6 +344,22 @@ export interface BackendAdapter {
    * тот же вызов, что получил launch.
    */
   parseLine(line: string, invocation?: AgentInvocation): BackendEvent;
+  /**
+   * Классифицировать отказ вызова, который завершился ненулевым кодом и не
+   * оставил классификации в потоке: CLI упал раньше, чем успел написать
+   * конверт результата (сеть, DNS), либо причину назвал только stderr.
+   * `undefined` — обычный отказ шага. Необязательный метод: без него такой
+   * отказ всегда обычный.
+   */
+  classifyFailure?(failure: BackendFailure): BackendRefusal | undefined;
+  /**
+   * Поля объявленных прав, которые адаптер примет и не применит. Движок
+   * называет их событием `backend.degraded` до первого шага: объявленная и
+   * молча не действующая граница хуже отсутствующей. Необязательный метод:
+   * адаптер, который отказывает на неподдерживаемом объявлении либо
+   * применяет его целиком, метода не заводит.
+   */
+  ignoredPermissions?(permissions: Permissions): readonly string[];
 }
 
 /** Один уровень effort, который CLI объявил для конкретной модели. */

@@ -1,0 +1,12 @@
+/* Текст движка под раскрытием: тихая строка той же высоты, что подпись. */
+.engine-message { font-size: var(--text-xs); color: var(--muted-foreground); }
+.engine-message summary {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  cursor: pointer; list-style: none; width: fit-content; border-radius: 4px;
+}
+.engine-message summary::-webkit-details-marker { display: none; }
+.engine-message summary:hover { color: var(--foreground); }
+.engine-message-chevron { transition: transform .15s ease; }
+.engine-message[open] .engine-message-chevron { transform: rotate(90deg); }
+.engine-message p { margin: var(--space-1) 0 0; font-family: var(--mono); line-height: 1.5; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .engine-message-chevron { transition: none; } }

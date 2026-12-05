@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "dir": { "type": "string" },
+    "base": { "type": "string" },
+    "langs": { "type": "array", "items": { "type": "string" } },
+    "keys": { "type": "integer" },
+    "failures": { "type": "integer" },
+    "warnings": { "type": "integer" },
+    "locales": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "lang": { "type": "string" },
+          "error": { "type": "string" },
+          "keys": { "type": "integer" },
+          "missing": { "type": "array", "items": { "type": "string" } },
+          "extra": { "type": "array", "items": { "type": "string" } },
+          "empty": { "type": "array", "items": { "type": "string" } },
+          "placeholders": { "type": "array" }
+        },
+        "required": ["lang"]
+      }
+    }
+  },
+  "required": ["dir", "base", "langs", "keys", "failures", "warnings", "locales"]
+}

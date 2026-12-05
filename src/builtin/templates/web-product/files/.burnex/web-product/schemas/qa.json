@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QA pass summary",
+  "type": "object",
+  "properties": {
+    "failures": { "type": "integer", "minimum": 0 },
+    "checks": { "type": "object", "additionalProperties": { "type": "integer" } },
+    "browser_skipped": { "type": "boolean" },
+    "screenshots": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["failures", "checks", "browser_skipped", "screenshots"]
+}

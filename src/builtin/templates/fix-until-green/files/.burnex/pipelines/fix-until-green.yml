@@ -1,0 +1,44 @@
+# Петля «правка до зелёной проверки». Агент правит код, а прошла ли
+# проверка, решает не он, а код возврата команды check, которую запускает
+# движок. Красная проверка отдаётся агенту на следующий заход вместе со своим
+# выводом (until): он видит, что именно упало, а не догадывается.
+#
+#   burnex run .burnex/pipelines/fix-until-green.yml --input task="почини падающие тесты парсера"
+#   burnex run .burnex/pipelines/fix-until-green.yml --input task="…" --input check="npm run build && npm test"
+#
+# Работа идёт прямо в каталоге запуска (workspace по умолчанию — cwd): так
+# проверке доступны node_modules и сборка. Нужна изоляция — объявите
+# workspace: { mode: worktree } и первым шагом поставьте зависимости.
+version: 1
+kind: pipeline
+name: fix-until-green
+
+inputs:
+  task: { type: string, required: true }
+  check: { type: string, default: "npm test" }
+  rounds: { type: int, default: 4 }
+
+# Потолок всего прогона: деньги и время работы шагов.
+budget:
+  cost: $10
+  wallclock: 1h
+
+jobs:
+  fix:
+    description: Правка и проверка, пока проверка не пройдёт
+    # Бюджет работы — на все заходы вместе; заход — шаг агента и проверка.
+    budget: { cost: $8, wallclock: 50m }
+    until:
+      max_iterations: ${inputs.rounds}
+      check:
+        - cmd: ${inputs.check}
+    steps:
+      - id: change
+        # Агент не назван — берётся defaults.agent конфигурации. Словарь
+        # permissions.mode бэкендовый: acceptEdits у Claude Code, у Codex —
+        # workspace-write.
+        model_tier: balance
+        prompt: file:../prompts/fix-until-green.md
+        permissions: { mode: acceptEdits }
+        timeout: 30m
+        budget: { tokens: 3M }

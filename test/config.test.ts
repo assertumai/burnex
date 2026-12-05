@@ -167,6 +167,15 @@ describe('stepcast-configuration', () => {
     assert.equal(overridden.config.defaults.maxWaitMs, 30 * 60 * 1000);
   });
 
+  it('stall_action по умолчанию notify, переопределяется слоем и отклоняет незнакомое значение', () => {
+    assert.equal(resolveIn(sandbox({})).config.defaults.stallAction, 'notify');
+    assert.equal(
+      resolveIn(sandbox({ project: 'defaults:\n  stall_action: kill\n' })).config.defaults.stallAction,
+      'kill',
+    );
+    assert.throws(() => resolveIn(sandbox({ project: 'defaults:\n  stall_action: restart\n' })), BurnexError);
+  });
+
   // Сценарий: «Путь к бэкенду в проектном конфиге»
   it('отклоняет backends.*.command в проектном конфиге', () => {
     const box = sandbox({ project: 'backends:\n  claude:\n    command: /opt/claude\n' });
@@ -926,7 +935,7 @@ describe('stepcast-configuration: объектная форма project.nested_r
       (error: unknown) => {
         assert.ok(error instanceof BurnexError);
         assert.match(error.at ?? '', /check/);
-        assert.match(error.message, /Too small/);
+        assert.match(error.message, /длина строки должна быть не меньше 1/);
         return true;
       },
     );

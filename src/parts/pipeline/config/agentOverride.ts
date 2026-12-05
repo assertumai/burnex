@@ -50,7 +50,7 @@ export function resolveConfigWithAgent(options: {
   const backends = Object.keys(config.backends);
   if (options.agent !== DEFAULT_PROFILE && !backends.includes(options.agent) && !Object.hasOwn(config.agents, options.agent)) {
     throw new BurnexError(`Неизвестный агент ${options.agent}: --agent принимает имя профиля или бэкенда`, {
-      hint: describeKnownAgents(config.agents, backends),
+      hint: describeKnownAgents(config.agents, backends, options.agent),
     });
   }
   return config;

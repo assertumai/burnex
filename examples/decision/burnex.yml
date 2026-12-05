@@ -5,15 +5,26 @@
 #   burnex lint examples/decision/burnex.yml
 #   burnex run  examples/decision/burnex.yml
 #
-# Прогон доходит до работы gate и останавливается. Дальше решает человек:
+# Прогон доходит до работы gate и останавливается. Работа check оставляет в
+# каталоге .burnex-demo/ материалы — план, картинку и HTML-предпросмотр, — и
+# ожидание показывает их человеку (decision.show): на странице прогона и на
+# экране «Решения» витрины, а в терминале — путями:
 #
-#   burnex decide <run> approve                    # продолжить к apply
+#   burnex decide <run>                            # вопрос, исходы и материалы
+#
+# Дальше решает человек; комментарий можно приложить к любому исходу:
+#
+#   burnex decide <run> approve --reason "ок"      # продолжить к apply
 #   burnex decide <run> deny --reason "рано"        # отклонить, прогон отменён
 #   burnex decide <run> redo --from check/inspect   # начать заново с проверки
 
 version: 1
 kind: pipeline
 name: decision-gate
+
+# Модель здесь не вызывается, но потолок объявлен: время ожидания решения в
+# wallclock не входит, считается только работа шагов.
+budget: { wallclock: 10m }
 
 workspace:
   mode: cwd
@@ -23,7 +34,15 @@ jobs:
     description: Подготовить план применения
     steps:
       - id: inspect
-        run: [sh, -c, 'echo "план применения готов"']
+        run:
+          - sh
+          - -c
+          - |
+            mkdir -p .burnex-demo
+            printf '# План применения\n\n- обновить конфигурацию\n- перезапустить службу\n' > .burnex-demo/plan.md
+            printf '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#2563eb"/><text x="24" y="100" font-size="28" fill="#fff">preview</text></svg>\n' > .burnex-demo/preview.svg
+            printf '<!doctype html><meta name="viewport" content="width=device-width"><h1>Сборка</h1><p>Предпросмотр результата.</p>\n' > .burnex-demo/index.html
+            echo "план применения готов"
         expect: [{ exit_code: 0 }]
 
   gate:
@@ -39,6 +58,14 @@ jobs:
             redo: { effect: restart, label: "Проверить заново" }
           deadline: 1h
           on_expire: deny
+          # Что человек видит до решения: пути — относительно рабочего дерева
+          # работы, глобы раскрываются в момент открытия ожидания.
+          show:
+            - image: .burnex-demo/*.svg
+            - file: .burnex-demo/index.html
+              title: Предпросмотр
+            - file: .burnex-demo/plan.md
+            - diff: true
 
   apply:
     description: Применить согласованный план

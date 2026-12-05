@@ -6,7 +6,8 @@ import { z } from 'zod';
 
 import { resolveConfig } from '../../../pipeline/config/resolve.js';
 import { runPaths, type RunPaths } from '../../../pipeline/run/journal/paths.js';
-import { findStepDir, isRunAlive } from '../../../pipeline/run/journal/reader.js';
+import { findStepDir, isRunAlive, readStatusSoft } from '../../../pipeline/run/journal/reader.js';
+import { cancelRun } from '../../../pipeline/run/cancel.js';
 import { shownProjects } from '../../projects.js';
 import { DESIGN_FORMATS, isDesignFormat, mermaidBundlePath, parseDesignDocument, renderDesign } from '../../../pipeline/render/designDoc.js';
 import { planResume, readSourceRun } from '../../../pipeline/run/resumePlan.js';
@@ -18,8 +19,11 @@ import { isSafeSegment } from '../../routes.js';
 import { readDiscussFeed } from '../../discussFeed.js';
 import { readReviewFeed } from '../../reviewFeed.js';
 import { readStepOutput } from '../../stepOutput.js';
+import type { SpawnedRunner } from '../../runLaunch.js';
+import { awaitLaunchedRun, exitedMessage, knownRuns } from '../../runLaunch/launched.js';
 import { screenRow, type ApiHandler } from '../registry.js';
 import { declaration } from './declaration.js';
+import { handleRawFile } from './raw.js';
 
 const handleSnapshot: ApiHandler = (req, res, env) => {
   const url = new URL(req.url ?? '/', 'http://internal');
@@ -274,7 +278,8 @@ const ResumeBodySchema = z.object({ run: z.string().min(1), from: z.string().min
  * запрос до порождения — отказ должен оказаться на кнопке, а `202` приходит
  * раньше исполнения, — но файлов прогона не пишет: новый прогон с
  * `resumed_from` создаёт порождённый `burnex resume`, который перепроверит
- * запрос по свежему состоянию.
+ * запрос по свежему состоянию. Ответ называет новый прогон (`runId`), если
+ * его манифест появился за время ожидания.
  */
 const handleResume: ApiHandler = async (req, res, env) => {
   let body: string;
@@ -334,8 +339,117 @@ const handleResume: ApiHandler = async (req, res, env) => {
     return;
   }
 
-  env.launchResume({ cwd: project.path, run: address.runId, from: parsed.data.from });
-  sendJson(res, 202, { ok: true });
+  // Новый прогон называется в ответе тем же приёмом, что у `POST /api/run`:
+  // кнопка возобновления ведёт на его страницу, а не оставляет человека
+  // искать его в списке.
+  const known = knownRuns(env.runsRoot, address.key);
+  const spawned: { child?: SpawnedRunner } = {};
+  env.launchResume({
+    cwd: project.path,
+    run: address.runId,
+    from: parsed.data.from,
+    onSpawn: (child) => {
+      spawned.child = child;
+    },
+  });
+  const launched =
+    spawned.child === undefined
+      ? ({ kind: 'pending' } as const)
+      : await awaitLaunchedRun({ runsRoot: env.runsRoot, projectKey: address.key, known, child: spawned.child });
+  if (launched.kind === 'exited') {
+    sendJson(res, 422, {
+      error: exitedMessage(`burnex resume ${address.runId} --from ${parsed.data.from}`, launched.exitCode),
+    });
+    return;
+  }
+  sendJson(res, 202, { ok: true, ...(launched.kind === 'run' ? { runId: launched.runId } : {}) });
+};
+
+const CancelBodySchema = z.object({ run: z.string().min(1), force: z.boolean().optional() }).strict();
+
+/** Сколько маршрут ждёт записанного исхода, прежде чем ответить «останавливается». */
+const CANCEL_ROUTE_WAIT_MS = 10_000;
+
+/**
+ * `POST /api/run/cancel`: остановить идущий прогон — тем же кодом, что
+ * `burnex cancel` (`run/cancel.ts`): владельцу, подтверждённому записью
+ * манифеста, посылается сигнал Ctrl-C, и прогон сам останавливает шаги и
+ * сервисы и записывает `canceled`. Маршрут ждёт исхода недолго: `200` —
+ * исход записан, `202` — сигнал принят, прогон ещё останавливается
+ * (витрина увидит исход по снимку). Отказы — `409` с английским `error`.
+ */
+const handleCancel: ApiHandler = async (req, res, env) => {
+  let body: string;
+  try {
+    body = await readBody(req);
+  } catch {
+    sendJson(res, 413, { error: 'Request body is too large' });
+    return;
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body === '' ? '{}' : body) as unknown;
+  } catch {
+    sendJson(res, 400, { error: 'Request body is not valid JSON' });
+    return;
+  }
+
+  const parsed = CancelBodySchema.safeParse(raw);
+  if (!parsed.success) {
+    sendJson(res, 400, { error: 'Request body does not match the format: run and, optionally, force' });
+    return;
+  }
+
+  const address = parseRunAddress(parsed.data.run);
+  if (address === undefined) {
+    sendJson(res, 400, { error: 'run must look like <project>/<run>' });
+    return;
+  }
+
+  const paths = runPaths(env.runsRoot, address.key, address.runId);
+  if (!existsSync(paths.manifest)) {
+    sendJson(res, 404, { error: `Run ${address.runId} not found` });
+    return;
+  }
+
+  const result = await cancelRun(paths, {
+    ...(parsed.data.force === true ? { force: true } : {}),
+    waitMs: CANCEL_ROUTE_WAIT_MS,
+  });
+  const status = readStatusSoft(paths).status?.status ?? null;
+  switch (result.kind) {
+    case 'stopped':
+      sendJson(res, 200, { ok: true, result: result.status === 'canceled' ? 'canceled' : 'stopped', status });
+      return;
+    case 'interrupted':
+      sendJson(res, 200, { ok: true, result: 'interrupted', status });
+      return;
+    case 'pending':
+      sendJson(res, 202, { ok: true, result: 'pending', status });
+      return;
+    case 'finished':
+      sendJson(res, 409, { error: `The run has already finished (${result.status ?? 'unknown state'})`, status });
+      return;
+    case 'foreign':
+      sendJson(res, 409, {
+        error: `The run is owned by another user's process (pid ${result.pid}): stop it as that user`,
+        status,
+      });
+      return;
+    case 'unverified':
+      sendJson(res, 409, {
+        error: "The run's owner process cannot be verified, so it is not signalled: stop it from its terminal (Ctrl-C)",
+        status,
+      });
+      return;
+    case 'unsupported':
+      sendJson(res, 409, {
+        error: 'Cancelling a run from outside is not supported on Windows: stop it from its terminal (Ctrl-C)',
+        status,
+      });
+      return;
+  }
 };
 
 /**
@@ -363,9 +477,11 @@ const handleMermaidBundle: ApiHandler = (_req, res) => {
 
 export const row = screenRow(declaration.id, ['screens', 'api'], (ctx) => {
   ctx.api.register('POST', '/api/run/resume', handleResume);
+  ctx.api.register('POST', '/api/run/cancel', handleCancel);
   ctx.screens.register(declaration);
   ctx.api.register('GET', '/api/run', handleSnapshot);
   ctx.api.register('GET', '/api/file', handleFile);
+  ctx.api.register('GET', '/api/run/raw', handleRawFile);
   ctx.api.register('GET', '/api/step-output', handleStepOutput);
   ctx.api.register('GET', '/api/review-feed', handleReviewFeed);
   ctx.api.register('GET', '/api/discuss-feed', handleDiscussFeed);

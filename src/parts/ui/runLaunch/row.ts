@@ -9,6 +9,12 @@ import { listPipelineEntries } from '../../pipeline/domain/project/pipelines.js'
 import { readBody, sendJson } from '../daemon/http.js';
 import { screenRow, type ApiHandler } from '../screens/registry.js';
 import { homeRoot } from '../../../kernel/dirs.js';
+import type { SpawnedRunner } from '../runLaunch.js';
+import { awaitLaunchedRun, exitedMessage, knownRuns } from './launched.js';
+import { inputErrors, inputFieldsOf, type InputFieldView } from './inputCheck.js';
+import { readInputDeclarations } from '../../pipeline/document/inputFiles.js';
+import { resolvePipelineTarget } from '../../pipeline/domain/package-schema.js';
+import type { RawParam } from '../../pipeline/document/schema.js';
 
 /**
  * Строка состава без экрана: `POST /api/run` (`ui-daemon`, design.md Решение
@@ -28,16 +34,19 @@ import { homeRoot } from '../../../kernel/dirs.js';
  * «Мигрировать» (`ui-widgets`) нечего было бы запускать.
  */
 
+/** Потолок значения входа: развёрнутое задание агенту помещается, argv не раздувается. */
+const MAX_INPUT_LENGTH = 20_000;
+
 /**
- * Имя входа — то же, чем его объявляет документ пайплайна; значение
- * однострочно, как и всё, что доезжает ключом командной строки. Перевод
- * строки в значении отвергается здесь, а не рассекается дочерним процессом:
- * `--input` принимает одну пару `имя=значение`, и вторая строка стала бы
- * невесть чем.
+ * Имя входа — то же, чем его объявляет документ пайплайна. Значение уходит
+ * одним элементом argv (`--input имя=значение`), оболочки между ними нет, и
+ * перевод строки в нём остаётся частью значения: многострочен вход
+ * `type: text`. Однострочность прочих типов проверяет сверка с объявлением
+ * (`inputCheck.ts`) — там отказ называет поле формы.
  */
 const InputsSchema = z.record(
   z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]*$/, 'input name: letters, digits, hyphen and underscore'),
-  z.string().max(500).refine((value) => !/[\n\r]/.test(value), 'input value must fit on a single line'),
+  z.string().max(MAX_INPUT_LENGTH, `input value: at most ${MAX_INPUT_LENGTH} characters`),
 );
 
 const EnvSchema = z.record(
@@ -135,21 +144,87 @@ const handlePost: ApiHandler = async (req, res, env) => {
     }
   }
 
+  // Входы сверяются с объявлениями до порождения: отказ называет поля формы,
+  // а не приходит кодом выхода дочернего процесса после 202. Объявлений,
+  // которых не прочесть, сверка не выдумывает — документ разберёт сам
+  // `burnex run`.
+  let inputs = parsed.data.inputs;
+  const declared = declaredInputs(project.path, parsed.data.pipeline, env.home);
+  if (declared !== undefined) {
+    const fields = inputFieldsOf(declared);
+    const errors = inputErrors(fields, inputs ?? {});
+    if (Object.keys(errors).length > 0) {
+      sendJson(res, 400, { error: invalidInputsMessage(errors), fields: errors });
+      return;
+    }
+    inputs = inputs === undefined ? undefined : escapeTextInputs(fields, inputs);
+  }
+
+  // Перечень прогонов снимается до порождения: новый каталог — тот, которого
+  // в нём нет, и манифесты прежних прогонов ради ответа не перечитываются.
+  const known = knownRuns(env.runsRoot, parsed.data.project);
+  const spawned: { child?: SpawnedRunner } = {};
   env.launchRun({
     cwd: project.path,
     runsRoot: env.runsRoot,
     projectKey: parsed.data.project,
     pipeline: parsed.data.pipeline,
-    ...(parsed.data.inputs === undefined ? {} : { inputs: parsed.data.inputs }),
+    ...(inputs === undefined ? {} : { inputs }),
     ...(parsed.data.env === undefined ? {} : { env: parsed.data.env }),
     ...(parsed.data.shadow === true ? { shadow: true } : {}),
     ...(parsed.data.agent === undefined ? {} : { agent: parsed.data.agent }),
+    onSpawn: (child) => {
+      spawned.child = child;
+    },
   });
-  // 202: подтверждение запуска, не обещание идентификатора прогона — он
-  // появится в обзоре обычным тактом наблюдателя, когда дочерний процесс
-  // напишет журнал (`ui-daemon`, Решение 13).
-  sendJson(res, 202, { ok: true });
+  // 202 — подтверждение запуска. Идентификатор прогона выбирает дочерний
+  // процесс, поэтому маршрут недолго ждёт его манифест и называет прогон в
+  // ответе: форма запуска ведёт человека прямо на страницу прогона. Не
+  // дождавшись, отвечает без идентификатора — прогон появится в обзоре
+  // обычным тактом наблюдателя (`ui-daemon`, Решение 13). Runner, вышедший до
+  // манифеста, прогона не начал: это отказ, и он доезжает до формы.
+  const launched =
+    spawned.child === undefined
+      ? ({ kind: 'pending' } as const)
+      : await awaitLaunchedRun({ runsRoot: env.runsRoot, projectKey: parsed.data.project, known, child: spawned.child });
+  if (launched.kind === 'exited') {
+    sendJson(res, 422, { error: exitedMessage(`burnex run ${parsed.data.pipeline}`, launched.exitCode) });
+    return;
+  }
+  sendJson(res, 202, { ok: true, ...(launched.kind === 'run' ? { runId: launched.runId } : {}) });
 };
+
+function declaredInputs(projectPath: string, pipeline: string, home: string | undefined): Record<string, RawParam> | undefined {
+  try {
+    const { pipelinePath } = resolvePipelineTarget(projectPath, pipeline, { globalConfigDir: homeRoot(home ?? homedir()) });
+    return readInputDeclarations(pipelinePath);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Одна фраза над полями: сколько полей и каких — сами отказы стоят у полей. */
+function invalidInputsMessage(errors: Readonly<Record<string, string>>): string {
+  const names = Object.keys(errors);
+  return `Check the input${names.length === 1 ? '' : 's'}: ${names.join(', ')}`;
+}
+
+/**
+ * Значение текстового входа, начинающееся с `@`, `burnex run` прочёл бы как
+ * путь к файлу (`--input имя=@файл`). Набранное в форме — текст, а не путь:
+ * ведущий `@` удваивается, и runner получает его литералом.
+ */
+function escapeTextInputs(
+  fields: readonly InputFieldView[],
+  inputs: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(inputs)) {
+    const text = fields.find((field) => field.name === name)?.type === 'text';
+    out[name] = text && value.startsWith('@') ? `@${value}` : value;
+  }
+  return out;
+}
 
 export const row = screenRow('ui-run-launch', ['api'], (ctx) => {
   ctx.api.register('POST', '/api/run', handlePost);

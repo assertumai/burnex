@@ -253,6 +253,8 @@ describe('usage-store: хранилище расхода', () => {
     seedRun(runsRoot, projectRoot, {
       runId: 'stuck',
       status: 'running',
+      // Владельца нет: прогон застрял, а не идёт.
+      manifest: { started_at: '2026-08-01T00:00:00.000Z' },
       usage: usageOf('stuck', { total: { tokens_in: 0, tokens_out: 0, cache_read: 0, cache_write: 0, billable_tokens: 3, wallclock_ms: 3 } }),
     });
 

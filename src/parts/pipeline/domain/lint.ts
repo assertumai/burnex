@@ -2,12 +2,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 
 import type { BackendConfig, Config } from '../config/resolve.js';
-import { describeKnownAgents } from '../config/agentProfiles.js';
+import { describeBundledBackend, describeKnownAgents } from '../config/agentProfiles.js';
+import { docsUrl } from '../document/docs.js';
+import { closestName } from '../document/suggest.js';
+import { ENGINE_FIELDS as DISCUSS_ENGINE_FIELDS } from '../steps/discuss/discuss.js';
 import type { BackendAdapter } from '../backend/types.js';
 import { PERMISSIVE_MODES } from '../../backends/claude/adapter.js';
 import { effectivePermissions } from '../backend/permissions.js';
-import { parseExpression, references } from './expr/parse.js';
-import { buildGraph } from './graph.js';
+import { parseExpression, references, type Expr } from './expr/parse.js';
+import { buildGraph, skipCascade } from './graph.js';
 import { isBurnexError } from '../../../kernel/errors.js';
 import { describeBroken, describeResourceConflict, describeScriptUnresolved } from '../document/expand.js';
 import { describeStrategyUnresolved } from '../document/reviewStrategy.js';
@@ -29,6 +32,9 @@ import {
   workspacePathNeedsCopy,
 } from '../run/workspace.js';
 import { checkScheduleEntry } from './trigger/entry.js';
+import { checkServices } from './serviceLint.js';
+import { checkLoopSubstitutions, loopReferenceProblem } from './loopLint.js';
+import { checkShellInjection } from './shellLint.js';
 import { formatDuration, formatMoney, formatTokens } from '../../../kernel/units.js';
 import type {
   ContextEntry,
@@ -60,6 +66,12 @@ export interface Diagnostic {
   readonly message: string;
   readonly file?: string;
   readonly at?: string;
+  /**
+   * Строка и колонка в `file`, если место известно точнее пути `at`. Без них
+   * позицию находит печать диагностики — по пути в тексте файла.
+   */
+  readonly line?: number;
+  readonly column?: number;
   readonly hint?: string;
 }
 
@@ -647,14 +659,22 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
   for (const problem of problems) {
     const at = `jobs.${problem.job}.needs`;
     switch (problem.kind) {
-      case 'unknown_dependency':
+      case 'unknown_dependency': {
+        const similar = problem.detail
+          .map((missing) => closestName(missing, graph.byId.keys()))
+          .filter((name) => name !== undefined);
         push({
           severity: 'error',
           message: `Работа ${problem.job} зависит от несуществующих работ: ${problem.detail.join(', ')}`,
           file: pipeline.file,
           at,
+          hint:
+            similar.length > 0
+              ? `Возможно, имелось в виду «${[...new Set(similar)].join('», «')}»`
+              : `Объявлены: ${[...graph.byId.keys()].sort().join(', ')}`,
         });
         break;
+      }
       case 'cycle':
         push({
           severity: 'error',
@@ -677,13 +697,17 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
           message: `Работа ${problem.job} перечисляет транзитивные зависимости: ${problem.detail.join(', ')}`,
           file: pipeline.file,
           at,
-          hint: 'Достаточно прямых зависимостей — транзитивные подразумеваются',
+          hint: 'Достаточно прямых зависимостей — транзитивные подразумеваются. Перечислять транзитивную стоит, только когда прямая может быть пропущена (if, on: failure, skip_exit_code): тогда запись осмысленна, и этого замечания о ней нет',
         });
         break;
     }
   }
 
-  const declaredInputs = new Set(Object.keys(pipeline.inputs));
+  checkSkipCascades(pipeline, graph, push);
+  checkOutputFields(pipeline, substitutions, graph, options.registry, push);
+  checkStepOutputSubstitutions(pipeline, substitutions, graph.byId, options.registry, push);
+  checkListReferences(pipeline, graph, options.registry, push);
+
   const envDenyMatchers = pipeline.envDeny.map(compileNameGlob);
 
   // Рабочая директория на этапе линта ещё не подготовлена, но её содержимое
@@ -705,6 +729,9 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
   checkPipelineSubstitutions(substitutions, graph.byId, pipeline.file, push);
   checkSessionGroups(pipeline, graph, push);
   checkLoops(pipeline, graph, push);
+  checkServices(expanded, push);
+  checkLoopSubstitutions(expanded, push);
+  checkShellInjection(expanded, push);
 
   // Считается один раз: обе стороны правила «работа дорожки не адресует
   // чужую» (needs, context_upstream, подстановки, условие if) смотрят в один
@@ -769,7 +796,7 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
     }
 
     const upstreamOf = graph.upstream.get(job.id) ?? new Set();
-    checkCondition(job, upstreamOf, declaredInputs, graph.byId, pipeline.concurrency, pipeline.file, laneOf, push);
+    checkCondition(job, upstreamOf, pipeline, graph.byId, laneOf, push);
     checkJobSubstitutions(job, upstreamOf, substitutions, graph.byId, pipeline.file, push);
     checkJobDataSubstitutions(job, substitutions, graph.byId, pipeline.file, push);
     checkJobOutputs(job, graph, pipeline, push);
@@ -949,6 +976,8 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
     }
   }
 
+  checkMatrixTrees(pipeline, push);
+
   if (pipeline.workspace.mode === 'cwd' && pipeline.concurrency > 1) {
     push({
       severity: 'warning',
@@ -962,17 +991,48 @@ export function lintPipeline(expanded: ExpandedPipeline, given: LintOptions): Di
   return diagnostics;
 }
 
+/**
+ * Экземпляры матрицы, оставленные в общем дереве. Дерево — ресурс
+ * планировщика: в нём одновременно идёт одна работа, и экземпляры исполняются
+ * по очереди, каждый поверх правок предыдущего, сколько бы ни разрешал
+ * `concurrency`. При `concurrency: 1` это и так ожидаемо, и замечания нет;
+ * при большем — автор, скорее всего, ждал параллельности.
+ */
+function checkMatrixTrees(pipeline: Pipeline, push: (diagnostic: Diagnostic) => void): void {
+  if (pipeline.concurrency <= 1) return;
+  const groups = new Map<string, Job[]>();
+  for (const job of pipeline.jobs) {
+    if (job.matrix !== undefined) groups.set(job.matrix.of, [...(groups.get(job.matrix.of) ?? []), job]);
+  }
+  for (const [name, instances] of groups) {
+    const [first] = instances;
+    if (first === undefined || instances.length < 2) continue;
+    const keys = new Set(instances.map(treeKey));
+    if (keys.size !== 1) continue;
+    const tree = jobTree(first);
+    // Режим cwd называет общее замечание пайплайна: каталог там один на всех.
+    if (tree.kind !== 'shared') continue;
+    push({
+      severity: 'warning',
+      message: `Экземпляры матрицы ${name} (${instances.length}) делят дерево ${tree.name} и исполняются по очереди, хотя concurrency: ${pipeline.concurrency}`,
+      file: pipeline.file,
+      at: `jobs.${name}.matrix`,
+      hint:
+        `Чтобы экземпляры шли параллельно, дайте работе workspace: { tree: own } — у каждого экземпляра будет своё дерево от одного источника — или объявите workspace.scope: job. Деревья не сливаются сами: файлы экземпляров приносит в своё дерево следующая работа шагом merge_trees: { from: [${name}] }`,
+    });
+  }
+}
+
 function checkCondition(
   job: Job,
   upstream: ReadonlySet<string>,
-  declaredInputs: ReadonlySet<string>,
+  pipeline: Pipeline,
   byId: ReadonlyMap<string, Job>,
-  concurrency: number,
-  file: string,
   laneOf: LaneDictionary['laneOf'],
   push: (diagnostic: Diagnostic) => void,
 ): void {
   if (job.if === undefined) return;
+  const { inputs, concurrency, file } = pipeline;
   const at = `jobs.${job.id}.if`;
   const lanes = new Set(laneOf.values());
 
@@ -990,28 +1050,45 @@ function checkCondition(
     return;
   }
 
+  checkExpressionTypes(expression, inputs, `Условие работы ${job.id}`, file, at, push);
+
   for (const path of references(expression)) {
     const namespace = path[0] as string;
+    // Проход цикла виден условию участника: `if` решается в начале прохода.
+    if (namespace === 'loop') {
+      const problem = loopReferenceProblem(
+        pipeline.loops,
+        job.id,
+        path.slice(1),
+        `Условие работы ${job.id} читает`,
+        path.join('.'),
+      );
+      if (problem !== undefined) push({ severity: 'error', message: problem.message, file, at, hint: problem.hint });
+      continue;
+    }
     if (!STATIC_NAMESPACES.has(namespace)) {
       push({
         severity: 'error',
         message: `Неизвестное пространство ${namespace} в условии работы ${job.id}`,
         file,
         at,
-        hint: `Доступны: ${[...STATIC_NAMESPACES].sort().join(', ')}`,
+        hint:
+          namespace === 'matrix'
+            ? `Значение оси матрицы подставляется в условие текстом, в кавычках: if: "'${'${'}${path.join('.')}${'}'}' != 'ru'"`
+            : `Доступны: ${[...STATIC_NAMESPACES].sort().join(', ')}`,
       });
       continue;
     }
 
     if (namespace === 'inputs') {
       const name = path[1];
-      if (name === undefined || !declaredInputs.has(name)) {
+      if (name === undefined || !Object.hasOwn(inputs, name)) {
         push({
           severity: 'error',
           message: `Условие работы ${job.id} обращается к необъявленному входу ${name ?? ''}`,
           file,
           at,
-          hint: `Объявлены: ${[...declaredInputs].sort().join(', ') || 'нет'}`,
+          hint: `Объявлены: ${Object.keys(inputs).sort().join(', ') || 'нет'}`,
         });
       }
       continue;
@@ -1029,7 +1106,7 @@ function checkCondition(
           message: `Условие работы ${job.id} обращается к несуществующей работе ${other}`,
           file,
           at,
-          hint: similarJobsHint(other, byId.keys()),
+          hint: similarJobsHint(other, byId),
         });
         continue;
       }
@@ -1119,6 +1196,594 @@ function checkCondition(
   }
 }
 
+/** Тип значения выражения, известный до запуска; `unknown` — узнается только в прогоне. */
+type ExpressionType = 'string' | 'number' | 'boolean' | 'list' | 'unknown';
+
+const EXPRESSION_TYPE_NAMES: Readonly<Record<Exclude<ExpressionType, 'unknown'>, string>> = {
+  string: 'строка',
+  number: 'число',
+  boolean: 'логическое значение',
+  list: 'список',
+};
+
+/** Выражение текстом — для сообщения: имя поля, литерал или вызов. */
+function describeExpression(expr: Expr): string {
+  switch (expr.kind) {
+    case 'literal':
+      return typeof expr.value === 'string' ? `'${expr.value}'` : String(expr.value);
+    case 'ref':
+      return expr.path.join('.');
+    case 'call':
+      return `${expr.name}(${expr.args.map(describeExpression).join(', ')})`;
+    case 'not':
+      return `not ${describeExpression(expr.operand)}`;
+    case 'binary':
+      return `${describeExpression(expr.left)} ${expr.op} ${describeExpression(expr.right)}`;
+  }
+}
+
+/**
+ * Типовые промахи `len`, `in` и `contains`, видимые до запуска: длина числа и
+ * принадлежность числу или логическому значению. Во время исполнения такое
+ * выражение не падает — длина неопределена, принадлежность ложна, — и условие
+ * тихо пропускает работу, поэтому промах называется здесь, ошибкой.
+ *
+ * Тип известен у литералов, входов пайплайна (по раскрытому значению, то есть
+ * по объявленному `type`), `jobs.<работа>.status` и `jobs.<работа>.data.*`
+ * (строки), `loop.iteration` и `loop.max_iterations` (числа) и у самих
+ * `len` (число) и `in`/`contains` (логическое). Выход работы типа до запуска
+ * не имеет — о нём линт молчит.
+ */
+function checkExpressionTypes(
+  expression: Expr,
+  inputs: Readonly<Record<string, unknown>>,
+  subject: string,
+  file: string,
+  at: string,
+  push: (diagnostic: Diagnostic) => void,
+): void {
+  const typeOf = (expr: Expr): ExpressionType => {
+    switch (expr.kind) {
+      case 'literal':
+        return typeof expr.value === 'string' ? 'string' : typeof expr.value === 'number' ? 'number' : 'boolean';
+      case 'not':
+        return 'boolean';
+      case 'call':
+        return expr.name === 'len' ? 'number' : 'boolean';
+      case 'binary':
+        return expr.op === 'and' || expr.op === 'or' ? 'unknown' : 'boolean';
+      case 'ref': {
+        const [namespace, name, field] = expr.path;
+        if (namespace === 'inputs' && name !== undefined && Object.hasOwn(inputs, name) && expr.path.length === 2) {
+          const value = inputs[name];
+          if (typeof value === 'string') return 'string';
+          if (typeof value === 'number') return 'number';
+          if (typeof value === 'boolean') return 'boolean';
+          return 'unknown';
+        }
+        if (namespace === 'jobs' && (field === 'status' ? expr.path.length === 3 : field === 'data' && expr.path.length === 4)) {
+          return 'string';
+        }
+        if (namespace === 'loop' && (name === 'iteration' || name === 'max_iterations')) return 'number';
+        return 'unknown';
+      }
+    }
+  };
+
+  const collection = (operand: Expr, operation: string): void => {
+    const type = typeOf(operand);
+    if (type !== 'number' && type !== 'boolean') return;
+    push({
+      severity: 'error',
+      message: `${subject}: ${operation} — ${describeExpression(operand)} — ${EXPRESSION_TYPE_NAMES[type]}, а нужна строка или список`,
+      file,
+      at,
+      hint: 'len, in и contains работают со строкой (длина, подстрока) и со списком (длина, элемент); у числа и логического значения их нет, и условие молча оказалось бы ложным',
+    });
+  };
+
+  const walk = (expr: Expr): void => {
+    switch (expr.kind) {
+      case 'call':
+        expr.args.forEach(walk);
+        collection(expr.args[0] as Expr, describeExpression(expr));
+        return;
+      case 'binary':
+        walk(expr.left);
+        walk(expr.right);
+        if (expr.op === 'in') collection(expr.right, describeExpression(expr));
+        return;
+      case 'not':
+        walk(expr.operand);
+        return;
+      default:
+        return;
+    }
+  };
+  walk(expression);
+}
+
+/**
+ * Каскад пропуска, съедающий всё ниже условия: работа с `if` пропущена, и
+ * вслед за ней пропускается каждая работа ниже по графу — у каждой пропущены
+ * все зависимости. Прогон при этом завершается успехом, не сделав ничего из
+ * объявленного после условия: так необязательное согласование
+ * (`if: not inputs.skip_gate`) тихо отключает всю остальную часть пайплайна.
+ *
+ * Замечание молчит, когда ниже условия остаётся хоть одна исполняемая работа
+ * (сведение дорожек с `on: always`, работа со второй, непропущенной
+ * зависимостью): тогда пропуск ветви — обычное устройство графа, а не дыра.
+ * Ставится оно на первую жертву — прямую зависимую условной работы: остальные
+ * пропускаются уже вслед за ней, и чинится запись её `needs`. Работа с
+ * собственным `if` жертвой не считается: её пропуск записан в документе явно.
+ * Повторив условие на первой работе ниже, автор записал пропуск всей цепочки,
+ * и работа с тем же условием, что у условной работы выше неё, развилкой уже
+ * не считается — иначе замечание пришлось бы гасить на каждом звене.
+ */
+function checkSkipCascades(pipeline: Pipeline, graph: Graph, push: (diagnostic: Diagnostic) => void): void {
+  const reported = new Set<string>();
+  for (const gate of graph.main) {
+    if (gate.if === undefined) continue;
+    const above = graph.upstream.get(gate.id);
+    if (graph.main.some((other) => above?.has(other.id) === true && other.if === gate.if)) continue;
+    const below = graph.main.filter((job) => graph.upstream.get(job.id)?.has(gate.id) === true);
+    const skipped = skipCascade(graph, gate.id);
+    if (below.length === 0 || below.some((job) => !skipped.has(job.id))) continue;
+
+    const victim = (graph.dependents.get(gate.id) ?? [])
+      .map((id) => graph.byId.get(id))
+      .find((job) => job !== undefined && job.if === undefined && !reported.has(job.id));
+    if (victim === undefined) continue;
+    reported.add(victim.id);
+
+    const direct = graph.dependencies.get(victim.id) ?? [];
+    const others = below.length - 1;
+    // Работа, исполняемая и без условной: ближайшая к ней сверху, не входящая в каскад.
+    const anchor = [...(graph.dependencies.get(gate.id) ?? [])].reverse().find((id) => !skipped.has(id));
+    push({
+      severity: 'warning',
+      message:
+        `Когда условие if работы ${gate.id} ложно, прогон завершится успехом, не исполнив ничего ниже неё: ` +
+        `работа ${victim.id}${others > 0 ? ` и ещё ${others} за ней` : ''} будет молча пропущена`,
+      file: pipeline.file,
+      at: `jobs.${victim.id}.needs`,
+      hint:
+        `Работа, у которой пропущены все зависимости (${direct.join(', ')}), пропускается сама. ` +
+        `Чтобы ${victim.id} исполнялась и без ${gate.id}, добавьте в needs работу, исполняемую всегда` +
+        (anchor === undefined ? '' : ` (например, needs: [${[anchor, ...direct].join(', ')}])`) +
+        `, либо объявите on: always; если пропуск задуман — запишите его явно собственным if работы ${victim.id}`,
+    });
+  }
+}
+
+/** Что известно о выходе работы-производителя до прогона. */
+type ProducerOutput =
+  /** Работа не объявляет `output` — выхода у неё не будет ни при каком ходе прогона. */
+  | { readonly kind: 'none' }
+  /** Схема выхода прочитана: `extra` — поля, которые движок добавляет сверх неё. */
+  | { readonly kind: 'schema'; readonly schema: unknown; readonly extra: readonly string[]; readonly source: string }
+  /** Выход есть, но его схему статически не узнать (скрипт без схемы, путь с подстановкой). */
+  | { readonly kind: 'opaque' };
+
+function readJsonSchema(path: string): unknown {
+  if (path.includes('${') || !existsSync(path)) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Схема, которой будет соответствовать выход работы: объявленная самой
+ * работой (`output.schema`) либо шагом, чей вывод становится выходом, — тем,
+ * что назван `output.from`, а без него последним шагом со структурированным
+ * выводом, как и выбирает исполнение.
+ */
+function producerOutput(job: Job, registry: Registry): ProducerOutput {
+  if (job.output === undefined) return { kind: 'none' };
+
+  const structured = (step: Step): boolean =>
+    step.kind === 'agent' || step.kind === 'run' ? step.outputSchemaPath !== undefined : true;
+  const step =
+    job.output.from === undefined
+      ? [...job.steps].reverse().find(structured)
+      : job.steps.find((candidate) => candidate.id === job.output?.from);
+  // Поля движка (`agreed`, `unresolved`…) шаг discuss домешивает в итог сам.
+  const extra = step?.kind === 'discuss' ? DISCUSS_ENGINE_FIELDS : [];
+
+  const declared = job.output.schemaPath ?? (step === undefined || step.kind === 'plugin' ? undefined : step.outputSchemaPath);
+  if (declared !== undefined) {
+    const schema = readJsonSchema(declared);
+    return schema === undefined ? { kind: 'opaque' } : { kind: 'schema', schema, extra, source: declared };
+  }
+  if (step?.kind === 'plugin') {
+    const contribution = registry.steps.get(step.name);
+    const schema = contribution !== undefined && hasStepExecutor(contribution) ? contribution.output : undefined;
+    if (schema !== undefined) return { kind: 'schema', schema, extra, source: `вид шага ${step.name}` };
+  }
+  return { kind: 'opaque' };
+}
+
+interface UndeclaredField {
+  readonly field: string;
+  /** Схема закрыта (`additionalProperties: false`): поля в выходе не будет вовсе. */
+  readonly closed: boolean;
+  readonly declared: readonly string[];
+}
+
+/**
+ * Первое поле пути, которого схема выхода не объявляет. Спуск идёт только по
+ * тому, что схема говорит однозначно (`properties`, `items`, локальный
+ * `$ref`); на комбинаторах, `patternProperties` и схеме-значении
+ * `additionalProperties` он останавливается молча — там поле может быть.
+ */
+function undeclaredField(root: unknown, segments: readonly string[], extra: readonly string[]): UndeclaredField | undefined {
+  let node = root;
+  for (const [index, segment] of segments.entries()) {
+    for (let hops = 0; hops < 8; hops += 1) {
+      const ref = (node as { $ref?: unknown } | null)?.$ref;
+      if (typeof ref !== 'string') break;
+      if (!ref.startsWith('#/')) return undefined;
+      node = ref
+        .slice(2)
+        .split('/')
+        .reduce<unknown>((current, part) => (current as Record<string, unknown> | undefined)?.[part], root);
+    }
+    if (typeof node !== 'object' || node === null) return undefined;
+    const schema = node as Record<string, unknown>;
+    if ('oneOf' in schema || 'anyOf' in schema || 'allOf' in schema || 'patternProperties' in schema) return undefined;
+
+    const properties = schema.properties as Record<string, unknown> | undefined;
+    if (properties !== undefined) {
+      if (Object.hasOwn(properties, segment)) {
+        node = properties[segment];
+        continue;
+      }
+      if (index === 0 && extra.includes(segment)) return undefined;
+      if (typeof schema.additionalProperties === 'object' && schema.additionalProperties !== null) return undefined;
+      return { field: segment, closed: schema.additionalProperties === false, declared: Object.keys(properties) };
+    }
+    if (schema.items !== undefined && /^\d+$/.test(segment)) {
+      node = schema.items;
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Обращения к выходу работы, которых её схема не обещает: подстановки
+ * `${jobs.<работа>.output.<поле>}`, условия `if` и `while` циклов.
+ *
+ * Без проверки опечатка в имени поля видна только отказом позднего раскрытия —
+ * после того, как работа-производитель уже исполнена и оплачена; в условии её
+ * не видно вовсе: отсутствующее поле ложно, и работа тихо пропускается.
+ * Закрытая схема (`additionalProperties: false`) делает промах достоверным —
+ * это ошибка; открытая поля не запрещает, поэтому там предупреждение.
+ */
+function checkOutputFields(
+  pipeline: Pipeline,
+  substitutions: ExpandedPipeline['substitutions'],
+  graph: Graph,
+  registry: Registry,
+  push: (diagnostic: Diagnostic) => void,
+): void {
+  const outputs = new Map<string, ProducerOutput>();
+  const outputOf = (job: Job): ProducerOutput => {
+    const known = outputs.get(job.id);
+    if (known !== undefined) return known;
+    const found = producerOutput(job, registry);
+    outputs.set(job.id, found);
+    return found;
+  };
+
+  const reported = new Set<string>();
+  const check = (
+    path: readonly string[],
+    subject: string,
+    location: { readonly file: string; readonly at: string },
+  ): void => {
+    const [producerId, space, ...fields] = path;
+    if (producerId === undefined || space !== 'output') return;
+    const producer = graph.byId.get(producerId);
+    if (producer === undefined) return;
+
+    const mark = `${location.file}\u0000${location.at}\u0000${path.join('.')}`;
+    if (reported.has(mark)) return;
+    const output = outputOf(producer);
+
+    if (output.kind === 'none') {
+      reported.add(mark);
+      push({
+        severity: 'error',
+        message: `${subject} jobs.${path.join('.')}, а работа ${producerId} выхода не объявляет`,
+        ...location,
+        hint: `Выход публикует только работа с ключом output: добавьте в работу ${producerId} output: { from: <шаг> }; шагу agent или run нужен ещё output_schema`,
+      });
+      return;
+    }
+    if (output.kind !== 'schema') return;
+
+    const missing = undeclaredField(output.schema, fields, output.extra);
+    if (missing === undefined) return;
+    reported.add(mark);
+    const closest = closestName(missing.field, missing.declared);
+    push({
+      severity: missing.closed ? 'error' : 'warning',
+      message: `${subject} jobs.${path.join('.')} — схема выхода работы ${producerId} не объявляет поле «${missing.field}»`,
+      ...location,
+      hint: [
+        closest === undefined ? undefined : `Возможно, имелось в виду «${closest}»`,
+        `Объявлены: ${missing.declared.join(', ') || 'нет'} (${output.source})`,
+        missing.closed
+          ? 'Схема закрыта (additionalProperties: false): такого поля в выходе не будет'
+          : 'Схема поля не запрещает, но и не обещает: без него подстановка откажет посреди прогона, а условие молча окажется ложным',
+      ]
+        .filter((part) => part !== undefined)
+        .join('. '),
+    });
+  };
+
+  for (const [key, list] of substitutions) {
+    const [space, ownerId, field] = key.split('.');
+    const owner = space === 'jobs' ? ownerId : undefined;
+    // Подпись живёт по своим правилам (`checkDisplaySubstitutions`): выход ей недоступен вовсе.
+    if (owner !== undefined && field === 'display') continue;
+    for (const item of list) {
+      if (item.namespace !== 'jobs') continue;
+      const path = item.path.split('.');
+      // Ссылку работы на саму себя разбирает `checkJobSubstitutions`.
+      if (path[0] === owner) continue;
+      check(
+        path,
+        `${owner === undefined ? 'Пайплайн' : `Работа ${owner}`} подставляет`,
+        substitutionLocation(item, key, pipeline.file),
+      );
+    }
+  }
+
+  const condition = (text: string, subject: string, at: string): void => {
+    let expression;
+    try {
+      expression = parseExpression(text, at);
+    } catch {
+      // Неразборчивое выражение называет своя проверка (`checkCondition`, `checkLoopWhile`).
+      return;
+    }
+    for (const path of references(expression)) {
+      if (path[0] === 'jobs') check(path.slice(1), subject, { file: pipeline.file, at });
+    }
+  };
+  for (const job of pipeline.jobs) {
+    if (job.if !== undefined) condition(job.if, `Условие работы ${job.id} читает`, `jobs.${job.id}.if`);
+  }
+  for (const loop of pipeline.loops) {
+    if (loop.while !== undefined) condition(loop.while, `Условие while цикла ${loop.id} читает`, `loops.${loop.id}.while`);
+  }
+}
+
+/** Путь подстановки внутри шага: `jobs.<работа>.steps.<номер>…`. */
+const STEP_FIELD_KEY = /^jobs\.([^.]+)\.steps\.(\d+)(?:\.|$)/;
+
+/**
+ * Подстановки `${steps.<шаг>.output.<поле>}` — выход предыдущего шага той же
+ * работы. Раскрываются перед самим шагом, поэтому допустимы только в полях
+ * шага и только от шага выше по работе; шаг-производитель обязан давать
+ * структурированный выход, а поле — быть объявлено его схемой (то же правило,
+ * что у `${jobs.<работа>.output.<поле>}`, `checkOutputFields`). Иначе промах
+ * виден лишь отказом посреди работы — после того, как шаги выше уже оплачены.
+ */
+function checkStepOutputSubstitutions(
+  pipeline: Pipeline,
+  substitutions: ExpandedPipeline['substitutions'],
+  byId: ReadonlyMap<string, Job>,
+  registry: Registry,
+  push: (diagnostic: Diagnostic) => void,
+): void {
+  const reported = new Set<string>();
+  for (const [key, list] of substitutions) {
+    for (const item of list) {
+      if (item.namespace !== 'steps') continue;
+      const location = substitutionLocation(item, key, pipeline.file);
+      const mark = `${location.file}\u0000${location.at}\u0000${item.expression}`;
+      if (reported.has(mark)) continue;
+      const report = (message: string, hint: string, severity: Diagnostic['severity'] = 'error'): void => {
+        reported.add(mark);
+        push({ severity, message, ...location, hint });
+      };
+
+      // Подпись разбирает `checkDisplaySubstitutions`: у неё свой перечень.
+      if (/^jobs\.[^.]+\.display\./.test(key)) continue;
+      const owner = STEP_FIELD_KEY.exec(key);
+      const job = owner === null ? undefined : byId.get(owner[1] as string);
+      if (owner === null || job === undefined) {
+        report(
+          `${key.startsWith('jobs.') ? `Работа ${key.split('.')[1]}` : 'Пайплайн'} подставляет ${item.expression} вне шага`,
+          'Выход шага раскрывается перед следующим шагом той же работы и доступен только в полях шага: prompt, run, env, input, with, expect',
+        );
+        continue;
+      }
+
+      const index = Number(owner[2]);
+      const reader = job.steps[index];
+      const [producerId, space, ...fields] = item.path.split('.');
+      const subject = `Шаг ${job.id}/${reader?.id ?? index} подставляет ${item.expression}`;
+      const stepIds = job.steps.map((step) => step.id);
+      const position = job.steps.findIndex((step) => step.id === producerId);
+      if (producerId === undefined || position === -1) {
+        const closest = producerId === undefined ? undefined : closestName(producerId, stepIds);
+        report(
+          `${subject} — шага ${producerId ?? '?'} в работе ${job.id} нет`,
+          [
+            closest === undefined ? undefined : `Возможно, имелось в виду «${closest}»`,
+            `Шаги работы: ${stepIds.join(', ')}. Выход шага другой работы читается подстановкой jobs.<работа>.output`,
+          ]
+            .filter((part) => part !== undefined)
+            .join('. '),
+        );
+        continue;
+      }
+      if (position >= index) {
+        report(
+          `${subject} — шаг ${producerId} идёт ${position === index ? 'этим же шагом' : 'ниже'}, его выхода к этому моменту нет`,
+          'Подстановка читает выход шага, исполненного раньше в той же работе',
+        );
+        continue;
+      }
+      if (space !== 'output') {
+        report(
+          `${subject} — у шага доступен только выход: steps.${producerId}.output.<поле>`,
+          `Статус и данные шага в подстановке не раскрываются; поле выхода — ${'${'}steps.${producerId}.output.<поле>${'}'}`,
+        );
+        continue;
+      }
+
+      const producer = job.steps[position] as Step;
+      if ((producer.kind === 'agent' || producer.kind === 'run') && producer.outputSchemaPath === undefined) {
+        report(
+          `${subject} — шаг ${producerId} структурированного выхода не даёт`,
+          `Объявите шагу ${producerId} output_schema: без схемы ${producer.kind === 'agent' ? 'агентский шаг' : 'шаг run'} выхода не публикует`,
+        );
+        continue;
+      }
+      const extra = producer.kind === 'discuss' ? DISCUSS_ENGINE_FIELDS : [];
+      const declared = producer.kind === 'plugin' ? undefined : producer.outputSchemaPath;
+      const contribution = producer.kind === 'plugin' ? registry.steps.get(producer.name) : undefined;
+      const schema =
+        declared !== undefined
+          ? readJsonSchema(declared)
+          : contribution !== undefined && hasStepExecutor(contribution)
+            ? contribution.output
+            : undefined;
+      if (schema === undefined) continue;
+      const missing = undeclaredField(schema, fields, extra);
+      if (missing === undefined) continue;
+      const closest = closestName(missing.field, missing.declared);
+      report(
+        `${subject} — схема выхода шага ${producerId} не объявляет поле «${missing.field}»`,
+        [
+          closest === undefined ? undefined : `Возможно, имелось в виду «${closest}»`,
+          `Объявлены: ${missing.declared.join(', ') || 'нет'} (${declared ?? `вид шага ${producer.kind === 'plugin' ? producer.name : producer.kind}`})`,
+          missing.closed
+            ? 'Схема закрыта (additionalProperties: false): такого поля в выходе не будет'
+            : 'Схема поля не запрещает, но и не обещает: без него подстановка откажет посреди работы',
+        ]
+          .filter((part) => part !== undefined)
+          .join('. '),
+        missing.closed ? 'error' : 'warning',
+      );
+    }
+  }
+}
+
+/** Поле вида шага, принимающее список либо целую ссылку `${…}` на список выше по графу. */
+const WHOLE_REFERENCE = /^\$\{\s*(jobs|steps)\.([A-Za-z0-9_.-]+)\s*\}$/;
+
+/**
+ * Принимает ли поле схемы вклада «список или ссылку на него»: `anyOf` с
+ * ветвью-массивом и ветвью-строкой целой подстановки (как `decision.choices`).
+ * Признак — форма схемы, а не имя вида: поле стороннего вида с той же формой
+ * проверяется тем же правилом.
+ */
+function acceptsListReference(schema: unknown): boolean {
+  const branches = (schema as { anyOf?: unknown } | null)?.anyOf;
+  if (!Array.isArray(branches)) return false;
+  const list = branches.some((branch) => (branch as { type?: unknown } | null)?.type === 'array');
+  const reference = branches.some((branch) => {
+    const pattern = (branch as { pattern?: unknown } | null)?.pattern;
+    return typeof pattern === 'string' && pattern.startsWith('^\\$\\{');
+  });
+  return list && reference;
+}
+
+/**
+ * Узел схемы по пути полей — только там, где схема говорит однозначно
+ * (`properties`, `items`, локальный `$ref`); иначе `undefined`, и проверять
+ * нечего.
+ */
+function schemaNodeAt(root: unknown, segments: readonly string[]): Record<string, unknown> | undefined {
+  let node = root;
+  const follow = (): void => {
+    for (let hops = 0; hops < 8; hops += 1) {
+      const ref = (node as { $ref?: unknown } | null)?.$ref;
+      if (typeof ref !== 'string' || !ref.startsWith('#/')) return;
+      node = ref
+        .slice(2)
+        .split('/')
+        .reduce<unknown>((current, part) => (current as Record<string, unknown> | undefined)?.[part], root);
+    }
+  };
+  for (const segment of segments) {
+    follow();
+    if (typeof node !== 'object' || node === null) return undefined;
+    const schema = node as Record<string, unknown>;
+    const properties = schema.properties as Record<string, unknown> | undefined;
+    if (properties !== undefined && Object.hasOwn(properties, segment)) node = properties[segment];
+    else if (schema.items !== undefined && /^\d+$/.test(segment)) node = schema.items;
+    else return undefined;
+  }
+  follow();
+  return typeof node === 'object' && node !== null ? (node as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Ссылка на список (`choices: ${jobs.ideas.output.concepts}`), чья схема
+ * выхода объявляет поле не списком: такая подстановка раскрылась бы строкой
+ * или объектом и отказала шаг уже после того, как работа-производитель
+ * исполнена и оплачена. Где схема молчит (нет схемы, комбинатор, тип не
+ * назван), проверять нечего — откажет исполнитель, назвав, что пришло.
+ */
+function checkListReferences(
+  pipeline: Pipeline,
+  graph: Graph,
+  registry: Registry,
+  push: (diagnostic: Diagnostic) => void,
+): void {
+  for (const job of pipeline.jobs) {
+    for (const [index, step] of job.steps.entries()) {
+      if (step.kind !== 'plugin' || typeof step.fields !== 'object' || step.fields === null) continue;
+      const contribution = registry.steps.get(step.name);
+      if (contribution === undefined || !hasStepExecutor(contribution)) continue;
+      const properties = (contribution.fields as { properties?: Record<string, unknown> }).properties ?? {};
+      for (const [field, value] of Object.entries(step.fields as Record<string, unknown>)) {
+        if (typeof value !== 'string' || !acceptsListReference(properties[field])) continue;
+        const match = WHOLE_REFERENCE.exec(value);
+        if (match === null) continue;
+        const [producerId, space, ...path] = (match[2] as string).split('.');
+        if (producerId === undefined || space !== 'output') continue;
+
+        let schema: unknown;
+        if (match[1] === 'jobs') {
+          const producer = graph.byId.get(producerId);
+          const output = producer === undefined ? undefined : producerOutput(producer, registry);
+          schema = output?.kind === 'schema' ? output.schema : undefined;
+        } else {
+          const producer = job.steps.find((candidate) => candidate.id === producerId);
+          if (producer?.kind === 'plugin') {
+            const kind = registry.steps.get(producer.name);
+            schema = kind !== undefined && hasStepExecutor(kind) ? kind.output : undefined;
+          } else if (producer !== undefined && 'outputSchemaPath' in producer && producer.outputSchemaPath !== undefined) {
+            schema = readJsonSchema(producer.outputSchemaPath);
+          }
+        }
+        const type = schemaNodeAt(schema, path)?.type;
+        const types = typeof type === 'string' ? [type] : Array.isArray(type) ? type : undefined;
+        if (types === undefined || types.includes('array')) continue;
+        const base = contribution.document !== undefined ? `jobs.${job.id}.steps.${index}` : `jobs.${job.id}.steps.${index}.${step.name}`;
+        push({
+          severity: 'error',
+          message: `${field} шага ${job.id}/${step.id} ссылается на ${value}, а схема выхода объявляет это поле типом ${types.join(' | ')}, не списком`,
+          file: job.source,
+          at: `${base}.${field}`,
+          hint: 'Ссылка должна называть список (type: array) — массив строк или объектов',
+        });
+      }
+    }
+  }
+}
+
 /**
  * Подстановки внутри блока `display`.
  *
@@ -1165,7 +1830,7 @@ function checkDisplaySubstitutions(
           severity: 'error',
           message: `display работы ${job.id} подставляет ${item.expression} — работы ${other ?? '?'} нет в пайплайне`,
           ...location,
-          hint: similarJobsHint(other ?? '', byId.keys()),
+          hint: similarJobsHint(other ?? '', byId),
         });
         continue;
       }
@@ -1206,8 +1871,12 @@ function checkDisplaySubstitutions(
  * промпта на пайплайне с дорожками, называющий работу без её суффикса
  * (`propose` вместо `propose-a`/`propose-b`).
  */
-function similarJobsHint(missing: string, ids: Iterable<string>): string {
-  const all = [...ids];
+function similarJobsHint(missing: string, byId: ReadonlyMap<string, Job>): string {
+  const instances = [...byId.values()].filter((job) => job.matrix?.of === missing).map((job) => job.id);
+  if (instances.length > 0) {
+    return `${missing} — матрица: её выход, статус и данные есть только у экземпляров (${instances.join(', ')}); сошлитесь на нужный экземпляр. Ждать все экземпляры можно и по имени матрицы — needs: [${missing}]`;
+  }
+  const all = [...byId.keys()];
   const prefix = missing.split('-')[0];
   const similar = all.filter((id) => id !== missing && id.split('-')[0] === prefix).sort();
   if (similar.length > 0) return `Похожие идентификаторы: ${similar.join(', ')}`;
@@ -1260,7 +1929,7 @@ function checkPipelineSubstitutions(
         severity: 'error',
         message: `Пайплайн подставляет ${item.expression} — работы ${other} нет в пайплайне`,
         ...substitutionLocation(item, key, pipelineFile),
-        hint: similarJobsHint(other, byId.keys()),
+        hint: similarJobsHint(other, byId),
       });
     }
   }
@@ -1327,7 +1996,7 @@ function checkJobSubstitutions(
           severity: 'error',
           message: `Работа ${job.id} подставляет ${item.expression} — работы ${other} нет в пайплайне`,
           ...location,
-          hint: similarJobsHint(other, byId.keys()),
+          hint: similarJobsHint(other, byId),
         });
         continue;
       }
@@ -1589,6 +2258,19 @@ function checkStep(
 
   checkEnv(step.env, envDenyMatchers, envDenyPatterns, job.source, `${at}.env`, push);
 
+  // Ключ принят форматом и записан в замок, но исполнителя у него нет: шаг,
+  // на чей разбор сбоя автор рассчитывает, просто упадёт без `analysis.md`.
+  // Молчать об этом значило бы обещать то, чего прогон не сделает.
+  if ((step.kind === 'run' || step.kind === 'script') && step.onFail !== undefined) {
+    push({
+      severity: 'warning',
+      message: `Шаг ${job.id}/${step.id} объявляет on_fail.analyze, но эта версия движка разбор сбоя не исполняет`,
+      file: job.source,
+      at: `${at}.on_fail`,
+      hint: 'Ключ принимается, а агент после отказа шага не вызывается и analysis.md не пишется. Разбор сбоя сегодня — отдельная работа с on: failure и агентским шагом',
+    });
+  }
+
   // Выход кодом пропуска разбирается до `expect` (`runStep.ts`), поэтому
   // ожидание того же кода недостижимо: шаг, вышедший им, станет пропуском, а не
   // пройдёт предикат. Значение предиката число уже здесь — подстановка,
@@ -1620,22 +2302,6 @@ function checkStep(
     });
   }
 
-  if (step.kind === 'run' && typeof step.command === 'string') {
-    // Вывод модели — это данные. В строковой форме они попадают в командную
-    // строку оболочки, и подстановка становится исполнением.
-    const applied = substitutions.get(`${at}.run`) ?? [];
-    const fromModel = applied.filter((item) => item.namespace === 'jobs');
-    if (fromModel.length > 0) {
-      push({
-        severity: 'error',
-        message: `Шаг ${job.id}/${step.id} подставляет вывод работы в строковую форму run`,
-        file: job.source,
-        at: `${at}.run`,
-        hint: `Используйте форму списком argv: подстановка ${fromModel[0]?.expression} в командную строку исполняема`,
-      });
-    }
-  }
-
   if (step.kind === 'review') checkReviewStep(job, step, at, options, push);
   if (step.kind === 'discuss') checkDiscussStep(job, step, at, options, push);
 
@@ -1652,7 +2318,7 @@ function checkStep(
         message: `Неизвестный бэкенд ${call.agent} у шага ${address}`,
         file: job.source,
         at: agentAt,
-        hint: describeKnownAgents(options.config.agents, Object.keys(options.config.backends)),
+        hint: describeKnownAgents(options.config.agents, Object.keys(options.config.backends), call.agent),
       });
     } else if (!backend.enabled) {
       push({
@@ -1763,7 +2429,9 @@ function checkStep(
         message: `Неизвестный бэкенд судьи ${backendName} у шага ${job.id}/${step.id}`,
         file: job.source,
         at: `${at}.expect.${index}.agent`,
-        hint: `Настроены: ${Object.keys(options.config.backends).sort().join(', ')}`,
+        hint: [describeBundledBackend(backendName), `Настроены: ${Object.keys(options.config.backends).sort().join(', ')}`]
+          .filter((part) => part !== undefined)
+          .join('. '),
       });
       continue;
     }
@@ -1788,7 +2456,7 @@ function checkStep(
         message: `Адаптер бэкенда судьи ${backendName} не предоставлен ни встроенно, ни плагином`,
         file: job.source,
         at: `${at}.expect.${index}.agent`,
-        hint: `Доступны: ${availableNames(registry, 'backends').join(', ')}. Плагин объявляется ключом plugins (docs/plugins.md)`,
+        hint: `Доступны: ${availableNames(registry, 'backends').join(', ')}. Плагин объявляется ключом plugins: ${docsUrl('plugins')}`,
       });
     }
   }
@@ -1807,7 +2475,12 @@ function checkStep(
     });
   }
 
-  if (step.expect.length === 1 && isChangedOnly(step.expect[0])) {
+  // Факт работы за шаг проверяет и условие сходимости работы: `until.check`
+  // вычисляется после шагов итерации, и шаг, не сделавший ничего, оставит его
+  // красным. Замечание при таком цикле было бы ложным — и не имело бы записи,
+  // на которой оно молчит.
+  const verifiedByLoop = job.until?.check.some((predicate) => !isChangedOnly(predicate)) === true;
+  if (step.expect.length === 1 && isChangedOnly(step.expect[0]) && !verifiedByLoop) {
     push({
       severity: 'warning',
       message: `У шага ${job.id}/${step.id} единственный предикат — changed_only`,
@@ -2557,7 +3230,7 @@ function checkLoops(
           message: `Цикл ${loop.id} называет участника ${id}, которого нет в jobs`,
           file,
           at,
-          hint: similarJobsHint(id, graph.byId.keys()),
+          hint: similarJobsHint(id, graph.byId),
         });
         continue;
       }
@@ -2685,6 +3358,8 @@ function checkLoopWhile(
     return;
   }
 
+  checkExpressionTypes(expression, {}, `Условие while цикла ${loop.id}`, file, at, push);
+
   for (const path of references(expression)) {
     const namespace = path[0] as string;
     if (!LOOP_WHILE_NAMESPACES.has(namespace)) {
@@ -2744,6 +3419,10 @@ function checkLimits(
   push: (diagnostic: Diagnostic) => void,
 ): void {
   const { limits } = config;
+  // Пайплайн и проектный конфиг потолок только ужесточают; поднять его —
+  // решение владельца машины, и подсказка называет, куда оно записывается.
+  const raiseHint = (key: 'tokens' | 'cost' | 'wallclock', value: string): string =>
+    `Потолок поднимает только домашний конфиг: limits.${key}: ${value.replace(/\.00$/, '')} в ~/.burnex/config.yml. Проект и пайплайн могут его лишь ужесточить; действующее значение и источник — burnex config`;
 
   if (pipeline.concurrency > limits.concurrency) {
     push({
@@ -2767,7 +3446,7 @@ function checkLimits(
         message: `budget.tokens ${formatTokens(budget.tokens)} превышает потолок limits.tokens ${formatTokens(limits.tokens)}`,
         file: pipeline.file,
         at: `${at}.tokens`,
-        hint: 'Потолок снизу можно ужесточить, но не поднять',
+        hint: raiseHint('tokens', formatTokens(budget.tokens)),
       });
     }
     if (budget.wallclockMs !== undefined && budget.wallclockMs > limits.wallclockMs) {
@@ -2776,6 +3455,7 @@ function checkLimits(
         message: `budget.wallclock ${formatDuration(budget.wallclockMs)} превышает потолок limits.wallclock ${formatDuration(limits.wallclockMs)}`,
         file: pipeline.file,
         at: `${at}.wallclock`,
+        hint: raiseHint('wallclock', formatDuration(budget.wallclockMs)),
       });
     }
   }
@@ -2787,7 +3467,7 @@ function checkLimits(
         message: `loops.${loop.id}.cost ${formatMoney(loop.costMicroUsd)} превышает потолок limits.cost ${formatMoney(limits.costMicroUsd)}`,
         file: pipeline.file,
         at: `loops.${loop.id}.cost`,
-        hint: 'Потолок снизу можно ужесточить, но не поднять',
+        hint: raiseHint('cost', formatMoney(loop.costMicroUsd)),
       });
     }
     if (loop.wallclockMs !== undefined && loop.wallclockMs > limits.wallclockMs) {
@@ -2796,6 +3476,7 @@ function checkLimits(
         message: `loops.${loop.id}.wallclock ${formatDuration(loop.wallclockMs)} превышает потолок limits.wallclock ${formatDuration(limits.wallclockMs)}`,
         file: pipeline.file,
         at: `loops.${loop.id}.wallclock`,
+        hint: raiseHint('wallclock', formatDuration(loop.wallclockMs)),
       });
     }
   }
@@ -2822,7 +3503,7 @@ function checkLimits(
         message: `budget.cost ${formatMoney(budget.costMicroUsd)} превышает потолок limits.cost ${formatMoney(limits.costMicroUsd)}`,
         file,
         at: `${at}.cost`,
-        hint: 'Потолок снизу можно ужесточить, но не поднять',
+        hint: raiseHint('cost', formatMoney(budget.costMicroUsd)),
       });
     }
   }
@@ -2839,6 +3520,18 @@ function checkLimits(
  */
 function checkTriggers(pipeline: ExpandedPipeline['pipeline'], push: (diagnostic: Diagnostic) => void): void {
   const schedule = pipeline.triggers?.schedule ?? [];
+
+  // По объявлению запускает сервис триггеров демона — и только он: без
+  // поднятого `burnex up` и включённого сервиса момент проходит молча.
+  if (schedule.length > 0) {
+    push({
+      severity: 'warning',
+      message: 'triggers.schedule объявлено: срабатывает только в демоне витрины (burnex up) при включённом сервисе триггеров',
+      file: pipeline.file,
+      at: 'triggers.schedule',
+      hint: 'Включить сервис: burnex schedule enable; записи и ближайшие моменты: burnex schedule. Без демона — внешним планировщиком (cron, launchd): burnex run <пайплайн> --scheduled <момент ISO 8601> --schedule-entry <номер записи>',
+    });
+  }
 
   for (const [index, entry] of schedule.entries()) {
     const checked = checkScheduleEntry(entry, index);

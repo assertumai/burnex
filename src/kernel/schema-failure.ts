@@ -7,6 +7,13 @@ export interface SchemaFailure {
   readonly message: string;
   /** Путь внутри документа, например `jobs.propose-a`. Пусто — корень. */
   readonly at: string | undefined;
+  /**
+   * Тот же путь сегментами — им место ищут в исходном тексте: идентификатор с
+   * точкой внутри строку `at` обратно на сегменты не разложит.
+   */
+  readonly path?: readonly (string | number)[];
+  /** Лишний ключ, названный замечанием: `path` — словарь, в котором он записан. */
+  readonly key?: string;
 }
 
 /**
@@ -96,7 +103,46 @@ export function describeSchemaFailure(error: z.ZodError): SchemaFailure {
     if (issue.code === 'invalid_key' && issue.issues.length > 0) {
       return explain(issue.issues, path);
     }
-    return { message: describeIssue(issue), at: path.length === 0 ? undefined : path.join('.') };
+    return { message: describeIssue(issue), at: path.length === 0 ? undefined : path.join('.'), path: [...path] };
   };
   return explain(error.issues, []);
+}
+
+function segments(path: readonly PropertyKey[]): (string | number)[] {
+  return path.map((segment) => (typeof segment === 'number' ? segment : String(segment)));
+}
+
+/**
+ * Все лишние ключи документа разом — по одному замечанию на ключ.
+ *
+ * Обход тот же, что у `describeSchemaFailure`: в объединении берётся вариант,
+ * ближайший к документу, а не первый попавшийся. Собираются только лишние
+ * ключи: они названы самим документом и друг от друга не зависят, тогда как
+ * «обязательный ключ отсутствует» рядом с ними — обычно след чужого варианта.
+ * Документ без единого лишнего ключа объясняется одним замечанием, как прежде.
+ */
+export function describeSchemaFailures(error: z.ZodError): readonly SchemaFailure[] {
+  const found: SchemaFailure[] = [];
+  const walk = (issues: readonly SchemaIssue[], prefix: readonly (string | number)[]): void => {
+    for (const issue of issues) {
+      const path = [...prefix, ...segments(issue.path)];
+      if (issue.code === 'unrecognized_keys') {
+        for (const key of issue.keys) {
+          found.push({
+            message: `неизвестный ключ ${key}`,
+            at: path.length === 0 ? undefined : path.join('.'),
+            path,
+            key,
+          });
+        }
+      } else if (issue.code === 'invalid_union') {
+        const branch = chooseBranch(issue.errors);
+        if (branch !== undefined) walk(branch, path);
+      } else if (issue.code === 'invalid_key') {
+        walk(issue.issues, path);
+      }
+    }
+  };
+  walk(error.issues, []);
+  return found.length > 0 ? found : [describeSchemaFailure(error)];
 }

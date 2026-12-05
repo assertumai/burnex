@@ -9,6 +9,8 @@ import {
   type UsageRecordSelectTraits,
 } from '../run/journal/usageStore.js';
 import { cleanupRun, listCandidates, selectOlderThan } from '../run/cleanup.js';
+import { isRunGuarded } from '../run/journal/reader.js';
+import { reconcileRun } from '../run/journal/recover.js';
 import { formatBytes, parseDuration } from '../../../kernel/units.js';
 import { ExitCode, BurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { formatColumns } from '../../../kernel/cli/output.js';
@@ -128,6 +130,15 @@ export function runGcCommand(
 
   const candidates = listCandidates(runsRoot, projectRoot);
   const olderThan = args.flags['older-than'] as string | undefined;
+  // Прогон, чей процесс исчез, не записав исхода, получает его здесь — после
+  // отбора: возраст такого прогона уже посчитан от его начала. Прогон с живым
+  // владельцем (или с владельцем, смерть которого не доказана) уборке не
+  // подлежит, сколько бы он ни шёл: снять каталоги из-под идущего прогона —
+  // потеря работы, а не уборка.
+  for (const candidate of candidates) reconcileRun(candidate.paths, Date.now(), write);
+  const guarded = new Set(
+    candidates.filter((candidate) => isRunGuarded(candidate.paths)).map((candidate) => candidate.runId),
+  );
 
   if (olderThan === undefined) {
     backfillUsageStore(runsRoot);
@@ -145,6 +156,7 @@ export function runGcCommand(
         `  ${shortRunId(candidate.runId)}`,
         candidate.endedAt,
         formatBytes(candidate.sizeBytes),
+        ...(guarded.has(candidate.runId) ? ['идёт — уборке не подлежит'] : []),
       ]);
       for (const line of formatColumns(rows)) write(line);
 
@@ -174,9 +186,15 @@ export function runGcCommand(
   }
 
   let freed = 0;
+  let removed = 0;
   for (const candidate of selected) {
+    if (guarded.has(candidate.runId)) {
+      write(`пропущен: ${shortRunId(candidate.runId)} — прогон ещё идёт`);
+      continue;
+    }
     const result = cleanupRun(candidate.paths);
     freed += candidate.sizeBytes;
+    removed += 1;
     write(`удалён: ${shortRunId(candidate.runId)} (${formatBytes(candidate.sizeBytes)})`);
     for (const item of result.unresolvedWorktrees) {
       write(`  не снята запись рабочего дерева: ${item}`);
@@ -185,7 +203,10 @@ export function runGcCommand(
       write(`  каталог сохранён ради продолжения прогоном ${shortRunId(item.adoptedBy)}: ${item.path}`);
     }
   }
-  write(`освобождено: ${formatBytes(freed)}, прогонов ${selected.length}`);
+  write(
+    `освобождено: ${formatBytes(freed)}, прогонов ${removed}` +
+      (removed === selected.length ? '' : `, пропущено идущих: ${selected.length - removed}`),
+  );
   return ExitCode.ok;
 }
 
@@ -213,6 +234,10 @@ export const row = commandRow(
           description: 'ограничить отбор ключом проекта — только вместе с --stats',
         },
       },
+      group: 'project',
+      order: 8,
+      summary: 'уборка прогонов и записей расхода; без флагов — только отчёт',
+      examples: ['burnex gc', 'burnex gc --older-than 30d'],
     },
     run: (args, io, env) => runGcCommand(args, io.out, env.cwd),
   },

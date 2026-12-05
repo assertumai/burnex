@@ -26,6 +26,11 @@ export interface ExitLogOptions {
   readonly write: (line: string) => void;
   readonly proc?: ExitLogProcess;
   readonly now?: () => Date;
+  /**
+   * Уборка за собой на выходе (снять запись `ui.pid`): зовётся и на сигнале
+   * остановки, и на выходе процесса — сигнал завершает процесс без события `exit`.
+   */
+  readonly onStop?: () => void;
 }
 
 function describeError(error: unknown): string {
@@ -45,11 +50,21 @@ export function installExitLog(options: ExitLogOptions): void {
     }
   };
 
+  const cleanup = (): void => {
+    try {
+      options.onStop?.();
+    } catch {
+      // Уборка не меняет того, как процесс завершается: запись мёртвого
+      // процесса следующий читатель сочтёт осиротевшей.
+    }
+  };
+
   note(`демон запущен, процесс ${proc.pid}`);
 
   for (const signal of STOP_SIGNALS) {
     proc.on(signal, () => {
       note(`демон остановлен сигналом ${signal}`);
+      cleanup();
       // Сигнал посылается себе повторно уже без обработчика: процесс
       // завершается так же, как завершился бы без этой записи.
       proc.removeAllListeners(signal);
@@ -66,6 +81,7 @@ export function installExitLog(options: ExitLogOptions): void {
   // Сюда попадает и тихий выход, когда процесс больше ничто не держит.
   proc.on('exit', ((code: number) => {
     note(`демон завершился с кодом ${code}`);
+    cleanup();
   }) as (...args: never[]) => void);
 }
 

@@ -1,0 +1,83 @@
+version: 1
+kind: step
+name: browser-check
+description: >-
+  Страница в настоящем браузере (Playwright проекта) по сочетаниям экран ×
+  язык: ошибки консоли и запросов, исключения, горизонтальная прокрутка,
+  снимок экрана на сочетание, необязательный сценарий нажатий.
+file: ./main.mjs
+params:
+  type: object
+  properties:
+    url:
+      type: string
+      description: Адрес страницы — например, адрес сервиса превью работы.
+    viewports:
+      type: array
+      description: >-
+        Экраны: { name, width, height, mobile, touch, scale }. По умолчанию
+        phone 390×844, phone-landscape 844×390, tablet 820×1180, desktop 1280×800.
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          width: { type: integer }
+          height: { type: integer }
+          mobile: { type: boolean }
+          touch: { type: boolean }
+          scale: { type: number }
+        required: [name, width, height]
+        additionalProperties: false
+    locales:
+      description: Языки списком или строкой через запятую; без них — одна проверка на экран.
+      anyOf:
+        - type: string
+        - type: array
+          items: { type: string }
+    locale_param:
+      type: string
+      default: lang
+      description: Параметр запроса, которым странице передаётся язык (?lang=ru); пустая строка — только язык браузера.
+    smoke:
+      type: array
+      description: >-
+        Сценарий после загрузки: { tap: селектор | [x, y] }, { click: … },
+        { press: клавиша }, { visible: селектор }, { wait: мс }.
+      items: { type: object }
+    ignore:
+      type: array
+      items: { type: string }
+      description: Регулярные выражения сообщений консоли и запросов, которые не считать ошибкой.
+    shots_dir:
+      type: string
+      default: .burnex-qa/shots
+      description: Каталог снимков в рабочем дереве — его можно показать в decision.show.
+    report:
+      type: string
+      description: Путь в рабочем дереве, куда положить сводку JSON.
+    browser:
+      type: string
+      enum: [chromium, webkit, firefox]
+      default: chromium
+    timeout_ms:
+      type: integer
+      default: 15000
+      description: Предел загрузки страницы и одного действия сценария.
+    settle_ms:
+      type: integer
+      default: 500
+      description: Пауза после загрузки перед снимком — на запуск скриптов и анимаций.
+    playwright_from:
+      type: string
+      description: Каталог, из которого разрешать пакет playwright, если он не в проекте.
+    skip:
+      type: boolean
+      default: false
+      description: Явно пропустить проверку; выход несёт skipped true.
+    fail_on_findings:
+      type: boolean
+      default: true
+      description: Завершать шаг отказом, если найдена хоть одна ошибка.
+  required: [url]
+  additionalProperties: false
+output_schema: ./output.schema.json

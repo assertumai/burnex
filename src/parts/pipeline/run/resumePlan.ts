@@ -10,9 +10,10 @@ import {
   type TreeAnchorer,
 } from '../domain/anchor/index.js';
 import type { Config } from '../config/resolve.js';
-import { BurnexError } from '../../../kernel/errors.js';
+import { BurnexError, isBurnexError } from '../../../kernel/errors.js';
 import { withTempDir } from '../../../kernel/fs/tempDir.js';
-import { stepDir, type RunPaths } from './journal/paths.js';
+import { shortRunId, stepDir, type RunPaths } from './journal/paths.js';
+import { holdsSharedConversation, stepRestartBlocker } from './restartPoint.js';
 import { findStepDir, readManifest, readStatus } from './journal/reader.js';
 import type { JobRecord, RunManifest, RunStatus, StepRecord } from './journal/schema.js';
 import { expandPipeline } from '../document/expand.js';
@@ -164,6 +165,17 @@ export function readSourceRun(paths: RunPaths): SourceRun {
 export interface ResumeFrom {
   readonly job: string;
   readonly step?: string;
+  /**
+   * Экземпляры матрицы, когда `job` — имя матрицы, а не работы: точкой
+   * становится каждый экземпляр, как если бы его назвали по отдельности.
+   * Заполняет `planResume`, разбор строки о матрицах не знает.
+   */
+  readonly instances?: readonly string[];
+}
+
+/** Работы, которые точка `--from` называет: сама работа либо все экземпляры матрицы. */
+function pointJobs(from: ResumeFrom): readonly string[] {
+  return from.instances ?? [from.job];
 }
 
 export function parseFrom(value: string): ResumeFrom {
@@ -196,12 +208,27 @@ export type ChangedSince = readonly string[] | 'all';
  * запуска работает хоть кто-то (у петли — `slots` и `finalize`), весь вывод
  * изолированных работ в таком сравнении выглядел бы удалённым пользователем.
  *
- * Если в каталоге запуска не работал никто, берётся последний якорь какой
- * угодно работы — прежнее поведение: у такого прогона других свидетельств о
- * дереве нет вовсе, а изолированное дерево заводится от того же HEAD, то есть
- * расходится с каталогом запуска лишь незакоммиченным.
+ * Если в каталоге запуска не работал никто, конечное состояние каталога
+ * запуска — его исходное: прогон его не трогал. Свидетель исходного
+ * состояния — дерево изолированной работы перед её первым шагом (`tree_before`
+ * работы, стартовавшей первой из заведённых от исходного состояния): оно
+ * заводится от того же HEAD и расходится с каталогом запуска лишь
+ * незакоммиченным. Конечный якорь изолированного дерева здесь не годится:
+ * всё, что произвели изолированные работы, выглядело бы в сравнении правкой
+ * пользователя — `--from` выбрасывал бы это из восстановления как чужую
+ * правку, а возобновление без `--from` объявляло бы результат тронутым и
+ * переисполняло бы всё.
+ *
+ * `bases` — основания шагов работ с циклом (`loopTreeBefore`): записи
+ * состояния — последнего прохода, и без подмены основание первого шага
+ * несло бы правки ранних проходов. Якорь берётся последний какой угодно
+ * работы, только если исходного не нашлось вовсе.
  */
-export function finalAnchorOf(status: RunStatus, fallback: AnchorKind): Anchor | undefined {
+export function finalAnchorOf(
+  status: RunStatus,
+  fallback: AnchorKind,
+  bases?: ReadonlyMap<StepRecord, string>,
+): Anchor | undefined {
   const inCwd = (job: JobRecord): boolean => (job.workspace?.mode ?? 'cwd') === 'cwd';
   const byFinish = [...status.jobs]
     .map((job, index) => ({ job, index }))
@@ -224,7 +251,39 @@ export function finalAnchorOf(status: RunStatus, fallback: AnchorKind): Anchor |
     return undefined;
   };
 
-  return lastAnchorOf(byFinish.filter(inCwd)) ?? lastAnchorOf(byFinish);
+  return lastAnchorOf(byFinish.filter(inCwd)) ?? initialAnchorOf(status, fallback, bases) ?? lastAnchorOf(byFinish);
+}
+
+/**
+ * Исходное состояние изолированного дерева прогона: основание первого шага
+ * работы, стартовавшей раньше прочих среди заведённых от исходного состояния
+ * (дерево по умолчанию и личное без источника). Засеянное другой работой
+ * дерево несёт её вывод и исходным состоянием не является.
+ */
+function initialAnchorOf(
+  status: RunStatus,
+  fallback: AnchorKind,
+  bases: ReadonlyMap<StepRecord, string> | undefined,
+): Anchor | undefined {
+  const fromInitial = (job: JobRecord): boolean => {
+    const from = job.workspace?.seed?.from;
+    return from === undefined || from === 'none';
+  };
+  const byStart = status.jobs
+    .map((job, index) => ({ job, index }))
+    .filter(({ job }) => job.workspace !== undefined && job.workspace.mode !== 'cwd' && fromInitial(job))
+    .sort((a, b) => {
+      const left = a.job.started_at ?? '';
+      const right = b.job.started_at ?? '';
+      return left === right ? a.index - b.index : left < right ? -1 : 1;
+    });
+  for (const { job } of byStart) {
+    for (const step of job.steps) {
+      const base = bases?.get(step) ?? step.tree_before;
+      if (base !== undefined) return { kind: step.anchor_kind ?? fallback, id: base };
+    }
+  }
+  return undefined;
 }
 
 /** Пути, изменившиеся между концом прошлого прогона и текущим деревом. */
@@ -348,7 +407,7 @@ export function buildResumePlan(requested: BuildPlanOptions): ResumePlan {
       (loopOf(pipeline.loops, job.id) !== undefined
         ? definitionUnchanged(source, job)
         : job.if !== undefined && sourceConditions.get(job.id) === job.if) &&
-      from?.job !== job.id
+      (from === undefined || !pointJobs(from).includes(job.id))
     ) {
       for (const step of job.steps) {
         steps.push({
@@ -387,7 +446,7 @@ export function buildResumePlan(requested: BuildPlanOptions): ResumePlan {
       }
 
       const isFromPoint =
-        from !== undefined && from.job === job.id && (from.step ?? step.id) === step.id;
+        from !== undefined && pointJobs(from).includes(job.id) && (from.step ?? step.id) === step.id;
       if (isFromPoint) reachedFrom = true;
       // Всё до точки `--from` в порядке исходного прогона — «верх графа»:
       // изменения дерева и каскад пересчёта его не касаются.
@@ -981,7 +1040,7 @@ function coarsenSharedSessions(
   ): void => {
     const jobId = job.id;
     const reason =
-      job.session === 'shared'
+      holdsSharedConversation(job)
         ? 'работа объявляет session: shared — единицей повтора является работа целиком'
         : 'работа объявляет attempts.max > 1 — шаги попытки опираются на дерево предыдущих шагов этой же попытки, единицей повтора является работа целиком';
     adopt = adopt.filter((item) => item.job !== jobId);
@@ -994,7 +1053,9 @@ function coarsenSharedSessions(
   };
 
   for (const job of jobs) {
-    if (job.session !== 'shared' && job.attempts.max <= 1) continue;
+    // Общая сессия без шага, говорящего с агентом, — умолчание, а не диалог:
+    // терять при частичном повторе нечего (`run/restartPoint.ts`).
+    if (!holdsSharedConversation(job) && job.attempts.max <= 1) continue;
 
     const indices = result
       .map((plan, index) => ({ plan, index }))
@@ -1335,6 +1396,31 @@ export interface ResumeRequest {
   readonly registry?: Registry;
 }
 
+/**
+ * Проверить точку `--from` по пайплайну. Неизвестное имя обязано быть
+ * отказом, а не пустой точкой: точка `--from` отключает суд над деревом для
+ * всего, что выше неё, и точка, которая никогда не наступает, отключает его
+ * для всего пайплайна разом. Прогон тогда переиспользует всё и не исполняет
+ * ничего — молча и с видом успеха.
+ *
+ * Имя матрицы называет все её экземпляры — так же, как в `needs`.
+ */
+function resolveFrom(pipeline: Pipeline, from: ResumeFrom): ResumeFrom {
+  const instances = pipeline.jobs.filter((item) => item.matrix?.of === from.job);
+  const target = pipeline.jobs.find((item) => item.id === from.job) ?? instances[0];
+  if (target === undefined) {
+    throw new BurnexError(`Работа ${from.job} в пайплайне не объявлена`, {
+      hint: `Доступны: ${pipeline.jobs.map((item) => item.id).join(', ')}`,
+    });
+  }
+  if (from.step !== undefined && !target.steps.some((item) => item.id === from.step)) {
+    throw new BurnexError(`Работа ${from.job} не объявляет шаг ${from.step}`, {
+      hint: `Шаги работы: ${target.steps.map((item) => item.id).join(', ')}`,
+    });
+  }
+  return target.id === from.job ? from : { ...from, instances: instances.map((item) => item.id) };
+}
+
 export interface ResumePlanResult {
   readonly expanded: ExpandedPipeline;
   readonly plan: ResumePlan;
@@ -1379,50 +1465,43 @@ export function planResume(request: ResumeRequest): ResumePlanResult {
     ...(source.manifest.pipeline_address === undefined ? {} : { projectRoot: source.manifest.project_root }),
   });
 
-  const from = request.from === undefined ? undefined : parseFrom(request.from);
-  if (from !== undefined) {
-    // Неизвестное имя обязано быть отказом, а не пустой точкой: точка `--from`
-    // отключает суд над деревом для всего, что выше неё, и точка, которая
-    // никогда не наступает, отключает его для всего пайплайна разом. Прогон
-    // тогда переиспользует всё и не исполняет ничего — молча и с видом успеха.
-    const target = expanded.pipeline.jobs.find((item) => item.id === from.job);
-    if (target === undefined) {
-      throw new BurnexError(`Работа ${from.job} в пайплайне не объявлена`, {
-        hint: `Доступны: ${expanded.pipeline.jobs.map((item) => item.id).join(', ')}`,
-      });
-    }
-    if (from.step !== undefined && !target.steps.some((item) => item.id === from.step)) {
-      throw new BurnexError(`Работа ${from.job} не объявляет шаг ${from.step}`, {
-        hint: `Шаги работы: ${target.steps.map((item) => item.id).join(', ')}`,
-      });
-    }
-  }
+  const from = request.from === undefined ? undefined : resolveFrom(expanded.pipeline, parseFrom(request.from));
   if (from !== undefined) {
     // Цикл — единица повтора: возобновление начинает его с первого прохода,
     // а точка внутри цикла описывала бы проход, которого в новом прогоне нет.
-    const loop = loopOf(expanded.pipeline.loops, from.job);
-    if (loop !== undefined) {
+    for (const jobId of pointJobs(from)) {
+      const loop = loopOf(expanded.pipeline.loops, jobId);
+      if (loop === undefined) continue;
       const entry = loopEntryPoints(buildGraph(expanded.pipeline).graph, loop)[0];
-      if (entry !== undefined && (entry.id !== from.job || from.step !== undefined)) {
+      if (entry !== undefined && (entry.id !== jobId || from.step !== undefined)) {
         throw new BurnexError(
-          `Работа ${from.job} состоит в цикле ${loop.id} — возобновление с участника цикла или его шага невозможно`,
+          `Работа ${jobId} состоит в цикле ${loop.id} — возобновление с участника цикла или его шага невозможно`,
           { hint: `Цикл переисполняется с первого прохода. Укажите --from ${entry.id}` },
         );
       }
     }
   }
   if (from?.step !== undefined) {
-    const job = expanded.pipeline.jobs.find((item) => item.id === from.job);
-    if (job !== undefined && job.session === 'shared') {
+    // Отказ, а не молчаливое расширение точки: `--from` называет место прямо,
+    // и подменить его началом работы значило бы переисполнить больше, чем
+    // попросили. Решение человека на шаге решения точку расширяет само
+    // (`run/restartPoint.ts`) — там человек выбирает из предложенного.
+    // Экземпляры матрицы делят определение: блокер у всех один.
+    const job = expanded.pipeline.jobs.find((item) => item.id === pointJobs(from)[0]);
+    const blocker = job === undefined ? undefined : stepRestartBlocker(expanded.pipeline, job);
+    const command = `burnex resume ${shortRunId(source.paths.runId)} --from ${from.job}`;
+    if (job !== undefined && blocker === 'shared_session') {
       throw new BurnexError(
-        `Работа ${job.id} объявляет session: shared — возобновление с отдельного шага невозможно`,
-        { hint: `Результат шага зависит от диалога, которого при частичном повторе нет. Укажите --from ${job.id}` },
+        `Работа ${job.id} ведёт общий диалог агента (session: shared) — возобновление с отдельного шага невозможно`,
+        {
+          hint: `Результат шага зависит от диалога, которого при частичном повторе нет. Повторите работу целиком: ${command} (или объявите работе session: per_step)`,
+        },
       );
     }
-    if (job !== undefined && job.attempts.max > 1) {
+    if (job !== undefined && blocker === 'attempts') {
       throw new BurnexError(
         `Работа ${job.id} объявляет attempts.max > 1 — возобновление с отдельного шага невозможно`,
-        { hint: `Шаги попытки опираются на дерево, собранное предыдущими шагами той же попытки. Укажите --from ${job.id}` },
+        { hint: `Шаги попытки опираются на дерево, собранное предыдущими шагами той же попытки. Повторите работу целиком: ${command}` },
       );
     }
   }
@@ -1440,7 +1519,7 @@ export function planResume(request: ResumeRequest): ResumePlanResult {
     declaredToday.every((relDir, index) => relDir === declaredBefore[index]);
 
   const anchorKind = detectAnchorKind(cwd, config.project.nestedRepos);
-  const plan = withTempDir('stepcast-plan-', (stateDir) => {
+  const plan = withPlanFailure(() => withTempDir('stepcast-plan-', (stateDir) => {
     const anchorer = createAnchorer({
       dir: cwd,
       stateDir,
@@ -1457,7 +1536,8 @@ export function planResume(request: ResumeRequest): ResumePlanResult {
       allReason = `состав вложенных репозиториев не совпадает: сегодня — ${describeComposition(declaredToday)}, в прошлом прогоне — ${describeComposition(declaredBefore)}`;
     } else {
       try {
-        changed = changedSince(anchorer, finalAnchorOf(source.status, anchorKind), anchorer.capture());
+        const bases = loopTreeBefore(source, expanded.pipeline);
+        changed = changedSince(anchorer, finalAnchorOf(source.status, anchorKind, bases), anchorer.capture());
       } catch {
         changed = 'all';
       }
@@ -1489,7 +1569,25 @@ export function planResume(request: ResumeRequest): ResumePlanResult {
     anchorer.dispose();
 
     return builtPlan;
-  });
+  }));
 
   return { expanded, plan };
+}
+
+/**
+ * Сбой git или файловой системы при построении плана — отказ команды с
+ * объяснением, а не стек вызовов «внутренней ошибки»: план читает якоря и
+ * каталоги, которые после прогона мог тронуть кто угодно.
+ */
+function withPlanFailure<T>(build: () => T): T {
+  try {
+    return build();
+  } catch (error) {
+    if (isBurnexError(error)) throw error;
+    const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+    throw new BurnexError(`Не удалось построить план возобновления: ${detail}`, {
+      hint: 'Якоря или каталоги исходного прогона недоступны. Возобновление без них невозможно — запустите пайплайн заново: burnex run',
+      cause: error,
+    });
+  }
 }

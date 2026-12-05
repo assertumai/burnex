@@ -93,11 +93,17 @@ export function fmtCost(usd: number | null | undefined, source?: string): string
   return text === DASH || (source !== 'catalog' && source !== 'mixed') ? text : `≈${text}`;
 }
 
-/** Подсказка к метке: источник и дата прейскуранта; для сообщённой цены её нет. */
+/**
+ * Подсказка к метке: источник и дата прейскуранта; для сообщённой цены её нет.
+ * Текст английский: его читает человек в браузере (`ui/src/components/Cost.tsx`).
+ */
 export function costTitle(source?: string, asOf?: string): string | undefined {
   if (source !== 'catalog' && source !== 'mixed') return undefined;
-  const what = source === 'catalog' ? 'оценка по каталогу цен' : 'смешанная: сообщённая цена и оценка по каталогу';
-  return asOf === undefined ? what : `${what} от ${asOf}`;
+  const what =
+    source === 'catalog'
+      ? 'Estimated from the price catalog'
+      : 'Mixed: reported price plus a price-catalog estimate';
+  return asOf === undefined ? what : `${what} as of ${asOf}`;
 }
 
 export function fmtBytes(bytes: number): string {
@@ -110,6 +116,40 @@ export function fmtTime(iso: string | undefined): string {
   if (iso === undefined) return DASH;
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? DASH : date.toLocaleString('en-GB');
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Момент относительно `now`: «just now», «5m ago», «3h ago», «2d ago», а
+ * будущий — «in 5m». Старше месяца — датой: «40d ago» уже не говорит, когда
+ * это было. Разряд округляется вниз: «59m ago» не превращается в «1h ago»
+ * раньше, чем час действительно прошёл.
+ *
+ * Относительное время — для взгляда; точный момент рядом с ним обязан
+ * оставаться доступным (`fmtTime` подсказкой и атрибутом `datetime`).
+ */
+export function fmtRelative(iso: string | undefined, now: number = Date.now()): string {
+  if (iso === undefined) return DASH;
+  const date = new Date(iso);
+  const at = date.getTime();
+  if (Number.isNaN(at)) return DASH;
+
+  const diff = now - at;
+  const span = Math.abs(diff);
+  if (span < 45_000) return 'just now';
+  if (span >= 30 * DAY_MS) {
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  const amount =
+    span < HOUR_MS
+      ? `${Math.max(1, Math.floor(span / MINUTE_MS))}m`
+      : span < DAY_MS
+        ? `${Math.floor(span / HOUR_MS)}h`
+        : `${Math.floor(span / DAY_MS)}d`;
+  return diff >= 0 ? `${amount} ago` : `in ${amount}`;
 }
 
 /**

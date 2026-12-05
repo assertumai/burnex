@@ -14,13 +14,13 @@ describe('Cost: метка источника цены', () => {
   it('оценка по каталогу: ≈ и подсказка с датой', () => {
     const html = renderToStaticMarkup(<Cost usd={1.5} source="catalog" asOf="2026-10-01" />);
     assert.match(html, />≈\$1\.50</);
-    assert.match(html, /title="оценка по каталогу цен от 2026-10-01"/);
+    assert.match(html, /title="Estimated from the price catalog as of 2026-10-01"/);
   });
 
   it('смешанная цена: ≈ и подсказка про смесь', () => {
     const html = renderToStaticMarkup(<Cost usd={0.25} source="mixed" asOf="2026-10-01" />);
     assert.match(html, />≈\$0\.2500</);
-    assert.match(html, /title="смешанная: сообщённая цена и оценка по каталогу от 2026-10-01"/);
+    assert.match(html, /title="Mixed: reported price plus a price-catalog estimate as of 2026-10-01"/);
   });
 
   it('сообщённая цена и прежняя форма: без метки и подсказки', () => {

@@ -43,6 +43,12 @@ export interface NavGroup {
   readonly title?: string;
   /** Порядок группы в меню; меньшее значение — выше. */
   readonly order?: number;
+  /**
+   * Группа свёрнута, пока человек сам её не раскрыл: меню показывает сразу
+   * ежедневные экраны, а настройку держит одной строкой заголовка. Это
+   * умолчание, а не состояние — выбор человека помнит браузер.
+   */
+  readonly collapsed?: boolean;
 }
 
 /**
@@ -354,6 +360,8 @@ export interface NavMenuGroup {
   readonly title: string;
   /** Группа объявлена секцией `nav_groups`, а не только названа пунктом. */
   readonly declared: boolean;
+  /** Объявлена свёрнутой по умолчанию (`NavGroup.collapsed`). */
+  readonly collapsed: boolean;
   readonly items: readonly RouteDefinition[];
 }
 
@@ -378,9 +386,14 @@ export function buildNavMenu(table: RouteTable, navGroups: readonly NavGroup[]):
       .sort((a, b) => (order(a.item) ?? Infinity) - (order(b.item) ?? Infinity) || a.index - b.index)
       .map(({ item }) => item);
 
-  const buckets = new Map<string, { title: string; declared: boolean; items: RouteDefinition[] }>();
+  const buckets = new Map<string, { title: string; declared: boolean; collapsed: boolean; items: RouteDefinition[] }>();
   for (const group of byOrder(navGroups, (candidate) => candidate.order)) {
-    buckets.set(group.id, { title: group.title ?? navGroupTitle(group.id), declared: true, items: [] });
+    buckets.set(group.id, {
+      title: group.title ?? navGroupTitle(group.id),
+      declared: true,
+      collapsed: group.collapsed === true,
+      items: [],
+    });
   }
 
   const ungrouped: RouteDefinition[] = [];
@@ -395,7 +408,7 @@ export function buildNavMenu(table: RouteTable, navGroups: readonly NavGroup[]):
     }
     let bucket = buckets.get(id);
     if (bucket === undefined) {
-      bucket = { title: navGroupTitle(id), declared: false, items: [] };
+      bucket = { title: navGroupTitle(id), declared: false, collapsed: false, items: [] };
       buckets.set(id, bucket);
     }
     bucket.items.push(route);

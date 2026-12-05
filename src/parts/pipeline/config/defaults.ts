@@ -21,6 +21,9 @@ export const BUILTIN_CONFIG: RawConfig = {
     fail_fast: true,
     step_timeout: '30m',
     stall_timeout: '5m',
+    // Молчание — не отказ: шаг может думать. Завершать молчащий агентский
+    // вызов движок берётся только по явной просьбе (`kill`).
+    stall_action: 'notify',
     // Сброс окна лимита подписки известен заранее, но неточно; шесть часов
     // покрывают и пятичасовое, и (частично) недельное окно, не превращая
     // зависший бэкенд в многодневный сон.
@@ -109,6 +112,18 @@ export const BUILTIN_CONFIG: RawConfig = {
   },
   ui: {
     port: 7717,
+    triggers: {
+      // Два часа — «проснулся утром, ночной прогон стартовал», но не «ночной
+      // прогон стартовал в обед» (`schedule-catchup-and-keep-awake`).
+      max_catchup_hours: 2,
+      keep_awake: false,
+    },
+  },
+  notify: {
+    // Без `command` и `webhook` хуков нет: перечень событий и срок ничего не
+    // включают сами по себе, а только сужают уже объявленный канал.
+    events: ['decision_waiting', 'run_failed', 'run_finished', 'budget_exceeded', 'schedule_skipped'],
+    timeout: '10s',
   },
   project: {
     // Умолчания есть только у величин. Ни `provider`, ни `dir`, ни `rules`

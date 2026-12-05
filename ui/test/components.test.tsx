@@ -270,3 +270,32 @@ describe('ui-components: ни один цвет не назван литерал
     assert.deepEqual(offenders, [], `цвет назван литералом мимо токенов: ${offenders.join('; ')}`);
   });
 });
+
+describe('ui-components: ни один комментарий в стилях не глотает правила', () => {
+  // Незакрытый `/*` молча превращает в комментарий всё до следующего `*/` —
+  // так однажды пропали правила таблицы прогонов (выравнивание чисел по
+  // правому краю), и ни сборка, ни линтер этого не заметили.
+  const ROOT_SRC = join(ROOT_UI, '..');
+
+  function cssFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return cssFiles(path);
+      return entry.name.endsWith('.css') ? [path] : [];
+    });
+  }
+
+  it('внутри комментария не открывается новый комментарий', () => {
+    const offenders: string[] = [];
+    for (const file of cssFiles(ROOT_SRC)) {
+      const content = readFileSync(file, 'utf8');
+      for (const match of content.matchAll(/\/\*[\s\S]*?\*\//g)) {
+        if (match[0].slice(2).includes('/*')) {
+          const line = content.slice(0, match.index).split('\n').length;
+          offenders.push(`${file.slice(ROOT_SRC.length + 1)}:${line}`);
+        }
+      }
+    }
+    assert.deepEqual(offenders, [], `незакрытый комментарий: ${offenders.join('; ')}`);
+  });
+});

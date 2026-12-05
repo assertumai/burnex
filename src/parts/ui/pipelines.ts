@@ -6,6 +6,8 @@ import { listPipelineEntries, type PipelineEntry } from '../pipeline/domain/proj
 import { shownProjects } from './projects.js';
 import { expandPipeline } from '../pipeline/document/expand.js';
 import { displayInputs } from '../pipeline/document/displayInputs.js';
+import { readInputDeclarations } from '../pipeline/document/inputFiles.js';
+import { inputFieldsOf, type InputFieldView } from './runLaunch/inputCheck.js';
 import { isBurnexError, BurnexError } from '../../kernel/errors.js';
 import { describeSource } from '../pipeline/config/merge.js';
 import type { AgentProfile } from '../pipeline/config/agentProfiles.js';
@@ -151,6 +153,8 @@ export interface PipelineJobView {
   readonly needs: readonly string[];
   readonly on: 'success' | 'failure' | 'always';
   readonly if?: string;
+  /** Экземпляр матрицы: имя матрицы, под которым витрина группирует экземпляры. */
+  readonly matrix?: string;
   readonly publishesOutput: boolean;
   /**
    * Ключ работы, под которым экран пишет `step_agents` её шагов. У дорожки это
@@ -201,6 +205,18 @@ export interface PipelineView {
    * пайплайна, а не состояние, за которым витрине стоит следить.
    */
   readonly inputs: readonly string[];
+  /**
+   * Объявления входов целиком, в порядке документа: форма запуска рисует по
+   * ним поле нужного вида (перечень — выбором, `text` — многострочным), с
+   * описанием, примером и умолчанием, и проверяет значение до отправки.
+   * Умолчание — часть документа, как и описание: состояния здесь нет.
+   */
+  readonly inputFields?: readonly InputFieldView[];
+  /**
+   * Объявленный бюджет пайплайна — форма запуска говорит его рядом с кнопкой
+   * «Run»: человек видит, сколько готов потратить, до запуска.
+   */
+  readonly budget?: { readonly costUsd?: number; readonly tokens?: number; readonly wallclockMs?: number };
   /**
    * Имена верхнеуровневого `env:` — то, что форма запуска может переопределить
    * (`run --env`). Только имена: значения могут нести `${secrets.*}`, и витрине
@@ -366,16 +382,18 @@ function laneBaseOf(jobId: string, lane: string | undefined): string | undefined
  * читает только её, и правка идёт туда же; иначе — работа до раскрытия дорожек.
  */
 function entryJobOf(config: Config, pipelineName: string | undefined, job: Job): string {
-  const base = laneBaseOf(job.id, job.lane);
+  const base = job.matrix?.of ?? laneBaseOf(job.id, job.lane);
   if (base === undefined) return job.id;
   const jobs = pipelineName !== undefined && Object.hasOwn(config.stepAgents, pipelineName) ? config.stepAgents[pipelineName] : undefined;
   return jobs !== undefined && Object.hasOwn(jobs, job.id) ? job.id : base;
 }
 
-function stepEntryOf(config: Config, pipelineName: string, jobId: string, stepId: string, lane: string | undefined): { key: string; entry: AgentSelectionConfig } | undefined {
+function stepEntryOf(config: Config, pipelineName: string, job: Job, stepId: string): { key: string; entry: AgentSelectionConfig } | undefined {
   const jobs = Object.hasOwn(config.stepAgents, pipelineName) ? config.stepAgents[pipelineName] : undefined;
   if (jobs === undefined) return undefined;
-  const base = laneBaseOf(jobId, lane);
+  const jobId = job.id;
+  // Экземпляр матрицы читает запись имени матрицы, как копия дорожки — запись без суффикса.
+  const base = job.matrix?.of ?? laneBaseOf(jobId, job.lane);
   const jobKey = Object.hasOwn(jobs, jobId) ? jobId : base !== undefined && Object.hasOwn(jobs, base) ? base : undefined;
   const entry = jobKey === undefined ? undefined : jobs[jobKey]?.[stepId];
   return jobKey === undefined || entry === undefined ? undefined : { key: `step_agents.${pipelineName}.${jobKey}.${stepId}`, entry };
@@ -389,6 +407,7 @@ function toJobView(job: Job, pipelineName: string | undefined, ctx: ViewContext)
     needs: job.needs === 'all' ? ['all'] : job.needs,
     on: job.on,
     ...(job.if === undefined ? {} : { if: job.if }),
+    ...(job.matrix === undefined ? {} : { matrix: job.matrix.of }),
     publishesOutput: job.output !== undefined,
     agentEntryJob: entryJobOf(ctx.config, pipelineName, job),
     steps: job.steps.map((step) => {
@@ -397,7 +416,7 @@ function toJobView(job: Job, pipelineName: string | undefined, ctx: ViewContext)
       const agentOrigin = step.kind === 'agent' ? ctx.agentOrigins.get(key) : undefined;
       const modelOrigin = step.kind === 'agent' ? toModelOriginView(ctx.modelOrigins.get(key), ctx.modelConfigFile, at) : undefined;
       const effortOrigin = step.kind === 'agent' ? toEffortOriginView(ctx.effortOrigins.get(key), ctx.effortConfigFile, at) : undefined;
-      const found = step.kind === 'agent' && pipelineName !== undefined ? stepEntryOf(ctx.config, pipelineName, job.id, step.id, job.lane) : undefined;
+      const found = step.kind === 'agent' && pipelineName !== undefined ? stepEntryOf(ctx.config, pipelineName, job, step.id) : undefined;
       const wins = (layer: 'step_agents'): boolean =>
         agentOrigin?.layer === layer ||
         modelOrigin?.layer === layer ||
@@ -505,6 +524,7 @@ function toView(
     // Ключи раскрытых входов — это и есть объявленные имена: раскрытие
     // подставляет умолчания объявленным и ничего не добавляет от себя.
     inputs: Object.keys(pipeline.inputs),
+    ...(pipeline.budget === undefined ? {} : { budget: budgetView(pipeline.budget) }),
     envNames: Object.keys(pipeline.env),
     shadow: shadowReadiness(pipeline),
     graph: layoutJobs(
@@ -513,8 +533,17 @@ function toView(
         needs: job.needs,
         on: job.on,
         ...(job.if === undefined ? {} : { if: job.if }),
+        ...(job.matrix === undefined ? {} : { matrix: job.matrix }),
       })),
     ),
+  };
+}
+
+function budgetView(budget: NonNullable<Pipeline['budget']>): NonNullable<PipelineView['budget']> {
+  return {
+    ...(budget.costMicroUsd === undefined ? {} : { costUsd: budget.costMicroUsd / 1_000_000 }),
+    ...(budget.tokens === undefined ? {} : { tokens: budget.tokens }),
+    ...(budget.wallclockMs === undefined ? {} : { wallclockMs: budget.wallclockMs }),
   };
 }
 
@@ -615,7 +644,15 @@ function readPipeline(
       agentPolicyFile: files.agentPolicyFile,
       registry,
     });
-    return { ...view, ...originOf(entry) };
+    // Раскрытие прошло — объявления читаются из того же документа без
+    // повторной проверки: подставленные заглушки (`displayInputs`) в них не
+    // попадают.
+    const declared = readInputDeclarations(absolute);
+    return {
+      ...view,
+      ...(declared === undefined || Object.keys(declared).length === 0 ? {} : { inputFields: inputFieldsOf(declared) }),
+      ...originOf(entry),
+    };
   } catch (error) {
     return errorView(projectKey, projectPath, file, toFailure(error, projectPath), originOf(entry));
   }
@@ -640,6 +677,8 @@ export interface ProjectOverrides {
   /** Глобальный конфиг, прочитанный от домашнего каталога вызова: рядом с ним лежат пакеты home. */
   readonly globalConfigDir: Config['globalConfigDir'];
   readonly globalConfigFile: Config['globalConfigFile'];
+  /** Хуки уведомлений проекта — проектный слой над домашним: о пропуске расписания демон сообщает ими. */
+  readonly notify: Config['notify'];
   /**
    * Реестр вкладов этого проекта: без него плагинный предикат отклоняется
    * разбором как неизвестный ключ, а умолчание плагинного бэкенда не доезжает
@@ -885,6 +924,7 @@ export async function projectSection(
     pipelineAgents: resolved.config.pipelineAgents,
     stepAgents: resolved.config.stepAgents,
     agents: resolved.config.agents,
+    notify: resolved.config.notify,
     registry,
   };
 }
@@ -909,6 +949,7 @@ export function withProjectSection(config: Config, overrides: ProjectOverrides):
     agents: overrides.agents,
     globalConfigDir: overrides.globalConfigDir,
     globalConfigFile: overrides.globalConfigFile,
+    notify: overrides.notify,
   };
 }
 

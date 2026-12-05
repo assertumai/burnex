@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
-import { BurnexError } from '../../../kernel/errors.js';
+import { BurnexError, isBurnexError } from '../../../kernel/errors.js';
 import { packagedWrapperNames } from '../domain/package-schema.js';
-import { describeSchemaFailure } from '../document/load.js';
+import { DocumentSchemaError, locateProblems, yamlSyntaxError } from '../document/load.js';
+import { docsUrl } from '../document/docs.js';
+import { checkSchema, type SchemaProblem } from '../document/schemaProblems.js';
 import { BUILTIN_ROW_IDS } from '../../rows.js';
 import { discoverPluginDirectories, pluginsDirPath } from '../../../kernel/tree/discover.js';
 import { buildPackageIndex } from '../../packages/index.js';
@@ -23,7 +25,9 @@ import {
 } from '../../../kernel/tree/tree.js';
 import {
   GLOBAL_ONLY_KEYS,
+  HOME_RAISABLE_KEYS,
   type AgentPolicy,
+  type NotifyEvent,
   PluginsPatchDocumentSchema,
   PROJECT_ONLY_KEYS,
   RawConfigSchema,
@@ -43,6 +47,7 @@ import {
   matchesKeyPattern,
   mergeLayers,
   unflatten,
+  type CeilingNote,
   type DenyContribution,
   type Layer,
   type Source,
@@ -148,6 +153,11 @@ export interface Config {
     readonly failFast: boolean;
     readonly stepTimeoutMs: number;
     readonly stallTimeoutMs: number;
+    /**
+     * Что делать с агентским вызовом, промолчавшим `stallTimeoutMs`: `notify`
+     * — только событие `step.stalled`, `kill` — ещё и завершить попытку.
+     */
+    readonly stallAction: 'notify' | 'kill';
     /** Предел суммарного ожидания сброса окна лимита за прогон. */
     readonly maxWaitMs: number;
   };
@@ -191,7 +201,21 @@ export interface Config {
    * (design.md, решение 6).
    */
   readonly runnersByExtension: ReadonlyMap<string, string>;
-  readonly ui: { readonly port: number };
+  readonly ui: {
+    readonly port: number;
+    /** Сервис триггеров демона: окно догона и удержание бодрости (только домашний конфиг). */
+    readonly triggers: { readonly maxCatchupHours: number; readonly keepAwake: boolean };
+  };
+  /**
+   * Хуки уведомлений. Без `command` и `webhook` хуков нет; `events` — какие
+   * события доходят до канала, `timeoutMs` — предел одного вызова.
+   */
+  readonly notify: {
+    readonly command: string | undefined;
+    readonly webhook: string | undefined;
+    readonly events: readonly NotifyEvent[];
+    readonly timeoutMs: number;
+  };
   /**
    * Кто сильнее, документ или выбор пользователя (`agent-policy-and-pipeline-agents`).
    * Всегда определена: умолчание `force` стоит во встроенном слое.
@@ -283,6 +307,11 @@ export interface ResolvedConfig {
   readonly provenance: ReadonlyMap<string, Source>;
   readonly denyContributions: ReadonlyMap<string, readonly DenyContribution[]>;
   /**
+   * Потолки `limits`, поднятые домашним конфигом, и просьбы поднять их,
+   * отклонённые у прочих слоёв, — отчёту `burnex config`.
+   */
+  readonly ceilings: ReadonlyMap<string, readonly CeilingNote[]>;
+  /**
    * Дерево плагинов (`plugin-tree`): встроенный слой, свёрнутый с домашним и
    * проектным — каждый из ключа `plugins` и патча `plugins.patch.yml` своего
    * каталога, в этом порядке (design.md, Решение 3, 4). Единственный вход
@@ -341,6 +370,14 @@ export interface ResolveOptions {
    */
   readonly independentRowIds?: readonly string[];
   /**
+   * Куда отдать отказ разбора `plugins.patch.yml` вместо исключения: такой
+   * патч считается отсутствующим. Подаёт его только `burnex up` — витрина
+   * обязана подняться, чтобы показать причину (её собственная сборка ядра
+   * встречает тот же отказ и называет его на экране); прочие команды
+   * по-прежнему прекращаются на сломанном патче.
+   */
+  readonly onBrokenPatch?: (error: BurnexError) => void;
+  /**
    * Корень проекта, каталоги плагинов которого обходятся проектным слоем
    * (`user-plugins`, design.md, Решение 13). По умолчанию — `cwd`, тот же
    * каталог, из которого читается проектный конфиг: для обычного вызова CLI
@@ -378,25 +415,17 @@ function readConfigFile(path: string): RawConfig | undefined {
   try {
     document = parseYaml(text);
   } catch (error) {
-    throw new BurnexError(`Конфигурация не разбирается как YAML: ${(error as Error).message}`, {
-      file: path,
-      cause: error,
-    });
+    throw yamlSyntaxError('Конфигурация', path, error);
   }
 
   if (document === null || document === undefined) return {};
 
-  const parsed = RawConfigSchema.safeParse(document);
+  // Разбор дерева замечаний zod общий с документами пайплайна: правило
+  // «называй лишний ключ и спускайся в подходящий вариант объединения» не
+  // зависит от того, какая схема отказала, а две его копии разошлись бы.
+  const parsed = checkSchema(RawConfigSchema, document);
   if (!parsed.success) {
-    // Разбор дерева замечаний zod общий с документами пайплайна: правило
-    // «называй лишний ключ и спускайся в подходящий вариант объединения» не
-    // зависит от того, какая схема отказала, а две его копии разошлись бы.
-    const failure = describeSchemaFailure(parsed.error);
-    throw new BurnexError(`Конфигурация не соответствует схеме: ${failure.message}`, {
-      file: path,
-      ...(failure.at === undefined ? {} : { at: failure.at }),
-      hint: 'Неизвестный ключ почти всегда опечатка — сверьтесь с docs/config.md',
-    });
+    throw new DocumentSchemaError('Конфигурация', path, locateProblems(path, parsed.problems), docsUrl('config'));
   }
 
   return parsed.data;
@@ -427,23 +456,39 @@ function readPluginsPatchFile(path: string): PluginsPatchDocument | undefined {
   try {
     document = parseYaml(text);
   } catch (error) {
-    throw new BurnexError(`Патч плагинов не разбирается как YAML: ${(error as Error).message}`, {
-      file: path,
-      cause: error,
-    });
+    throw yamlSyntaxError('Патч плагинов', path, error);
   }
 
-  const parsed = PluginsPatchDocumentSchema.safeParse(document ?? {});
+  const parsed = checkSchema(PluginsPatchDocumentSchema, document ?? {});
   if (!parsed.success) {
-    const failure = describeSchemaFailure(parsed.error);
+    const [failure] = parsed.problems as [SchemaProblem];
     throw new BurnexError(`Патч плагинов не соответствует схеме: ${failure.message}`, {
       file: path,
       ...(failure.at === undefined ? {} : { at: failure.at }),
-      hint: 'Формат описан в docs/plugins.md: version: 1, kind: plugins-patch, список plugins',
+      hint: `Формат: version: 1, kind: plugins-patch, список plugins — ${docsUrl('plugins')}`,
     });
   }
 
   return parsed.data;
+}
+
+/** Имя файла патча плагинов слоя — рядом с `config.yml` слоя. */
+export const PLUGINS_PATCH_FILE = 'plugins.patch.yml';
+
+/** Отказ — о файле патча плагинов (разбор, схема, чтение). */
+export function isPluginsPatchError(error: unknown): error is BurnexError {
+  return isBurnexError(error) && error.file !== undefined && basename(error.file) === PLUGINS_PATCH_FILE;
+}
+
+function readPatchOrReport(path: string, onBroken: ((error: BurnexError) => void) | undefined): PluginsPatchDocument | undefined {
+  if (onBroken === undefined) return readPluginsPatchFile(path);
+  try {
+    return readPluginsPatchFile(path);
+  } catch (error) {
+    if (!isPluginsPatchError(error)) throw error;
+    onBroken(error);
+    return undefined;
+  }
 }
 
 /** Проектный конфиг лежит в репозитории, поэтому машинно-зависимым путям в нём не место. */
@@ -807,7 +852,8 @@ function buildRunnersByExtension(
  * Собрать действующую конфигурацию из встроенных умолчаний, глобального и
  * проектного файлов и флагов. Каждый следующий источник перекрывает
  * предыдущий; исключения — объединяемые списки запретов и потолки `limits`,
- * которые снизу можно только ужесточить.
+ * которые снизу можно только ужесточить (поднять `limits.tokens`, `limits.cost`
+ * и `limits.wallclock` вправе один домашний конфиг).
  */
 /**
  * Путь глобального конфига, который прочтёт `resolveConfig` с этими опциями.
@@ -860,6 +906,10 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
     unionLists: UNION_LIST_KEYS,
     tightenOnly: TIGHTEN_ONLY_KEYS,
     replaceWhole: REPLACE_WHOLE_KEYS,
+    // Поднять потолок может только домашний конфиг: файл на машине
+    // пользователя, а не в репозитории, откуда приходят чужие пайплайны.
+    raises: (path, source) =>
+      (HOME_RAISABLE_KEYS as readonly string[]).includes(path) && source.kind === 'file' && source.path === globalPath,
   });
 
   // Дерево плагинов (`plugin-tree`, `user-plugins`): встроенный слой, затем
@@ -869,8 +919,8 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
   // он не про точечные пути, а про порядок и идентичность строк (Решение 9), и
   // потому сворачивается отдельно.
   const reservedRowIds = [...BUILTIN_ROW_IDS, ...(options.builtinRows ?? [])];
-  const homePatchPath = join(dirname(globalPath), 'plugins.patch.yml');
-  const homePatch = readPluginsPatchFile(homePatchPath);
+  const homePatchPath = join(dirname(globalPath), PLUGINS_PATCH_FILE);
+  const homePatch = readPatchOrReport(homePatchPath, options.onBrokenPatch);
   // Каталог плагинов домашнего слоя — рядом с глобальным конфигом, а не под
   // домашним каталогом машины: сборка с подставным путём конфигурации
   // (запасное встроенное ядро демона, `src/parts/ui/daemon/kernel.ts`) обязана остаться
@@ -905,8 +955,8 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
     );
   }
   if (projectPath !== undefined) {
-    const projectPatchPath = join(dirname(projectPath), 'plugins.patch.yml');
-    const projectPatch = readPluginsPatchFile(projectPatchPath);
+    const projectPatchPath = join(dirname(projectPath), PLUGINS_PATCH_FILE);
+    const projectPatch = readPatchOrReport(projectPatchPath, options.onBrokenPatch);
     projectOperations.push(
       ...keyOperations(projectConfig?.plugins ?? [], projectPath),
       ...patchOperations(projectPatch?.plugins ?? [], projectPatchPath),
@@ -989,6 +1039,7 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
       failFast: values.get('defaults.fail_fast') !== false,
       stepTimeoutMs: requireNumber(values, 'defaults.step_timeout'),
       stallTimeoutMs: requireNumber(values, 'defaults.stall_timeout'),
+      stallAction: values.get('defaults.stall_action') === 'kill' ? 'kill' : 'notify',
       maxWaitMs: requireNumber(values, 'defaults.max_wait'),
     },
     limits: {
@@ -1018,7 +1069,19 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
     backends,
     runners,
     runnersByExtension,
-    ui: { port: requireNumber(values, 'ui.port') },
+    ui: {
+      port: requireNumber(values, 'ui.port'),
+      triggers: {
+        maxCatchupHours: requireNumber(values, 'ui.triggers.max_catchup_hours'),
+        keepAwake: values.get('ui.triggers.keep_awake') === true,
+      },
+    },
+    notify: {
+      command: typeof values.get('notify.command') === 'string' ? (values.get('notify.command') as string) : undefined,
+      webhook: typeof values.get('notify.webhook') === 'string' ? (values.get('notify.webhook') as string) : undefined,
+      events: (values.get('notify.events') as readonly NotifyEvent[] | undefined) ?? [],
+      timeoutMs: requireNumber(values, 'notify.timeout'),
+    },
     agentPolicy: values.get('agent_policy') === 'fallback' ? 'fallback' : 'force',
     ...buildAgentSelections(values, merged.provenance, layers),
     agents,
@@ -1061,6 +1124,7 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
     values,
     provenance: merged.provenance,
     denyContributions: merged.denyContributions,
+    ceilings: merged.ceilings,
     pluginTree,
   };
 }

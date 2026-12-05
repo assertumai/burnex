@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 
 import { ExitCode } from '../src/kernel/errors.js';
 import { runPaths } from '../src/parts/pipeline/run/journal/paths.js';
-import { listRuns, readStatus } from '../src/parts/pipeline/run/journal/reader.js';
+import { listRuns, readEvents as readEventsOf, readStatus } from '../src/parts/pipeline/run/journal/reader.js';
 import { writeDecisionRecord } from '../src/parts/pipeline/run/journal/writer.js';
 import { expandPipeline } from '../src/parts/pipeline/document/expand.js';
 import { builtinRegistry } from '../src/parts/builtin.js';
@@ -239,6 +239,90 @@ describe('resume-chain: восстановление по просьбе о пе
     assert.equal(summaryLines.length, 2, JSON.stringify(lines));
     assert.match(summaryLines[0] as string, /: canceled$/);
     assert.match(summaryLines[1] as string, /: success$/);
+  });
+});
+
+/**
+ * Гейт в той же работе, что и шаг, с которого просят перезапуск, — при
+ * сессии по умолчанию (`shared`) и без единого шага агента. Находка QA:
+ * выбор «Rebuild» с `build/render` отменял прогон, потому что возобновление
+ * отказывало в пошаговом повторе работы с общей сессией.
+ */
+const SAME_JOB_GATE = `
+version: 1
+kind: pipeline
+name: гейт-в-работе
+jobs:
+  build:
+    steps:
+      - id: render
+        run: [sh, -c, 'echo проход >> renders.txt']
+      - id: look
+        decision:
+          prompt: так?
+          outcomes:
+            approve: continue
+            rebuild: { effect: restart }
+  publish:
+    needs: [build]
+    steps:
+      - id: ship
+        run: ["true"]
+`;
+
+describe('resume-chain: перезапуск с шага работы без диалога агента', () => {
+  it('перезапуск с build/render при session: shared по умолчанию продолжает цепочку, а не отменяет её', async () => {
+    const b = bed(SAME_JOB_GATE);
+    const registry = builtinRegistry();
+    const promise = startRun(b, registry);
+    await waitUntil(() => listRuns(b.runsRoot, b.project.root).length === 1);
+    const firstId = listRuns(b.runsRoot, b.project.root)[0] as string;
+    const firstPaths = runPaths(b.runsRoot, projectKeyOf(b), firstId);
+    await waitUntil(() => (readStatus(firstPaths).awaiting?.length ?? 0) > 0);
+
+    // Ожидание само называет точки, с которых встанет возобновление.
+    const offered = readStatus(firstPaths).awaiting?.[0]?.restart_targets?.map((target) => target.from);
+    assert.deepEqual(offered, ['build', 'build/render', 'build/look']);
+
+    writeDecisionRecord(firstPaths, readStatus(firstPaths).awaiting?.[0]?.wait_id as string, {
+      outcome: 'rebuild',
+      restart_from: 'build/render',
+    });
+    const first = await promise;
+    assert.deepEqual(first.restart, { from: 'build/render' });
+
+    const { lines, write } = capture();
+    const chain = continueRestartChain('build/render', first.journal.paths, configOf(b), b.project.root, write, registry);
+    await waitUntil(() => listRuns(b.runsRoot, b.project.root).length === 2);
+    const secondId = listRuns(b.runsRoot, b.project.root).find((id) => id !== firstId) as string;
+    const secondPaths = runPaths(b.runsRoot, projectKeyOf(b), secondId);
+    await waitUntil(() => (readStatus(secondPaths).awaiting?.length ?? 0) > 0);
+    writeDecisionRecord(secondPaths, readStatus(secondPaths).awaiting?.[0]?.wait_id as string, { outcome: 'approve' });
+
+    assert.equal(await chain, ExitCode.ok, JSON.stringify(lines));
+    assert.equal(readStatus(secondPaths).status, 'success');
+    assert.equal(readFileSync(b.project.path('renders.txt'), 'utf8'), 'проход\nпроход\n');
+  });
+
+  it('точка, с которой встать нельзя, отвергается, а ожидание остаётся открытым', async () => {
+    const b = bed(SAME_JOB_GATE);
+    const registry = builtinRegistry();
+    const promise = startRun(b, registry);
+    await waitUntil(() => listRuns(b.runsRoot, b.project.root).length === 1);
+    const paths = runPaths(b.runsRoot, projectKeyOf(b), listRuns(b.runsRoot, b.project.root)[0] as string);
+    await waitUntil(() => (readStatus(paths).awaiting?.length ?? 0) > 0);
+    const waitId = readStatus(paths).awaiting?.[0]?.wait_id as string;
+
+    // `publish` лежит ниже ожидания: такого прогона, с которого перезапуск
+    // начался бы, ещё не было, — решение отвергается событием, прогон ждёт.
+    writeDecisionRecord(paths, waitId, { outcome: 'rebuild', restart_from: 'publish' });
+    await waitUntil(() => readEventsOf(paths).some((event) => event.kind === 'decision.refused'));
+    assert.equal(readStatus(paths).status, 'running');
+    assert.equal(readStatus(paths).awaiting?.[0]?.wait_id, waitId);
+
+    writeDecisionRecord(paths, waitId, { outcome: 'approve' });
+    const result = await promise;
+    assert.equal(result.status, 'success');
   });
 });
 

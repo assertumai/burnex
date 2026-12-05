@@ -14,10 +14,32 @@ export interface FlagSpec {
   readonly description: string;
 }
 
+/**
+ * Раздел обзорной справки (`burnex help`): команды группируются по тому, зачем
+ * их набирают, а не по порядку регистрации. Команда без раздела — так
+ * объявляется команда плагина, не знающего этого поля, — попадает в раздел
+ * «Прочие команды»: молча потерять её в обзоре нельзя.
+ */
+export type CommandGroup = 'start' | 'observe' | 'continue' | 'project' | 'plumbing';
+
 export interface CommandSpec {
   readonly description: string;
   readonly positional?: readonly string[];
+  /**
+   * Сколько первых позиционных аргументов обязательны; остальные справка
+   * показывает в квадратных скобках. Умолчание — обязательны все: так справка
+   * читала описание до появления поля.
+   */
+  readonly requiredPositional?: number;
   readonly flags?: Readonly<Record<string, FlagSpec>>;
+  /** Раздел обзорной справки. */
+  readonly group?: CommandGroup;
+  /** Место внутри раздела: меньшее — выше. Без него — после названных, порядком перечня команд. */
+  readonly order?: number;
+  /** Строка обзорной справки, когда `description` для неё длинен. */
+  readonly summary?: string;
+  /** Примеры вызова для справки команды — полные строки, как их набирают. */
+  readonly examples?: readonly string[];
 }
 
 export interface ParsedArgs {
@@ -31,6 +53,13 @@ export interface CliIo {
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
   readonly cwd: string;
+  /**
+   * Раскрашивать ли вывод: точка входа выставляет признак, только когда поток
+   * — терминал, а окружение цвета не запрещает (`NO_COLOR`, `FORCE_COLOR=0`).
+   * Без поля (тесты, конвейер, файл) вывод остаётся простым текстом байт в
+   * байт.
+   */
+  readonly color?: { readonly out: boolean; readonly err: boolean };
   /**
    * Чтение стандартного ввода целиком. Единственный потребитель сегодня —
    * `project repos`, которая читает конвейером `backlog pick --lanes | …`;

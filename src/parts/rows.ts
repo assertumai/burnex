@@ -8,6 +8,7 @@ import { row as stepAgent } from './pipeline/steps/agent/row.js';
 import { row as stepReview } from './pipeline/steps/review/row.js';
 import { row as stepDiscuss } from './pipeline/steps/discuss/row.js';
 import { row as stepDecision } from './pipeline/steps/decision/row.js';
+import { row as stepMergeTrees } from './pipeline/steps/mergeTrees/row.js';
 import { row as secretProviders } from './pipeline/secrets/row.js';
 import type { PartRow } from './pipeline/services.js';
 
@@ -52,6 +53,7 @@ export const BUILTIN_ROWS: readonly PartRow[] = [
   stepReview,
   stepDiscuss,
   stepDecision,
+  stepMergeTrees,
   secretProviders,
 ];
 

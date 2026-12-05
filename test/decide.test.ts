@@ -314,3 +314,85 @@ describe('decide: строка ожидания в burnex status', () => {
     assert.ok(!lines.some((line) => /ждёт решения/.test(line)), JSON.stringify(lines));
   });
 });
+
+const WITH_EVIDENCE = `
+version: 1
+kind: pipeline
+name: decide-материалы
+jobs:
+  review:
+    steps:
+      - id: ask
+        decision:
+          prompt: Принять дизайн?
+          outcomes:
+            ship: continue
+            stop: { effect: reject, label: Отклонить }
+          show:
+            - file: concept.md
+            - image: shots/*.png
+            - link: https://example.test/preview
+              title: Открыть сборку
+`;
+
+describe('decide: показ ожидания без исхода', () => {
+  it('без исхода печатает вопрос, исходы с эффектом, материалы и команду ответа — и ничего не решает', async () => {
+    const { project, runsRoot } = projectWithRuns();
+    project.write('concept.md', '# Концепция\n');
+    const { promise, paths } = await startAwaiting(project, runsRoot, WITH_EVIDENCE);
+
+    const shown = capture();
+    const code = await withHome(project.home, () =>
+      runDecideCommand({ command: 'decide', positional: [paths.runId], flags: {} }, shown.write, project.root),
+    );
+    assert.equal(code, ExitCode.ok);
+    const text = shown.lines.join('\n');
+    assert.match(text, /^ждёт решения: review\/ask \(ждёт \d+s\)$/m);
+    assert.match(text, /^ {2}вопрос: Принять дизайн\?$/m);
+    assert.match(text, /^ {4}ship — прогон идёт дальше$/m);
+    assert.match(text, /^ {4}stop «Отклонить» — прогон отменяется \(нужна --reason\)$/m);
+    assert.match(text, /^ {4}файл concept\.md \(\d+ Б\) → .*evidence\/01-concept\.md$/m);
+    assert.match(text, /^ {4}картинка shots\/\*\.png — не найден$/m);
+    assert.match(text, /^ {4}ссылка «Открыть сборку»: https:\/\/example\.test\/preview$/m);
+    assert.match(text, /ответить: burnex decide \S+ <исход> --step review\/ask/);
+    assert.equal(readStatus(paths).awaiting?.length, 1);
+
+    // --show с исходом тоже только показывает.
+    const again = capture();
+    await withHome(project.home, () =>
+      runDecideCommand({ command: 'decide', positional: [paths.runId, 'ship'], flags: { show: true } }, again.write, project.root),
+    );
+    assert.match(again.lines.join('\n'), /вопрос: Принять дизайн\?/);
+    assert.equal(readStatus(paths).awaiting?.length, 1);
+
+    const status = capture();
+    await withHome(project.home, () =>
+      runStatusCommand({ command: 'status', positional: [paths.runId], flags: {} }, status.write, project.root),
+    );
+    assert.ok(
+      status.lines.some((line) => /посмотреть вопрос и материалы: burnex decide \S+; ответить: burnex decide \S+ <исход>/.test(line)),
+      JSON.stringify(status.lines),
+    );
+
+    await withHome(project.home, () =>
+      runDecideCommand({ command: 'decide', positional: [paths.runId, 'ship'], flags: {} }, () => {}, project.root),
+    );
+    await promise;
+  });
+
+  it('прогон без ожидания — прежний отказ «не ждёт решения»', async () => {
+    const { project, runsRoot } = projectWithRuns();
+    const { promise, paths } = await startAwaiting(project, runsRoot);
+    await withHome(project.home, () =>
+      runDecideCommand({ command: 'decide', positional: [paths.runId, 'approve'], flags: {} }, () => {}, project.root),
+    );
+    await promise;
+
+    const { lines, write } = capture();
+    const code = await withHome(project.home, () =>
+      runDecideCommand({ command: 'decide', positional: [paths.runId], flags: {} }, write, project.root),
+    );
+    assert.notEqual(code, ExitCode.ok);
+    assert.ok(lines.some((line) => /не ждёт решения/.test(line)), JSON.stringify(lines));
+  });
+});

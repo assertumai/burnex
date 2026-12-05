@@ -20,10 +20,21 @@ import {
   AlertTitle,
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
+  ErrorState,
+  Field as UiField,
+  Icon,
+  type IconName,
   Input,
-  Label,
+  LoadingState,
+  Page,
   PageHeader,
+  SaveBar,
+  Textarea,
+  Tooltip,
+  Truncate,
+  toast,
 } from '@burnex/ui';
 import { TargetLink } from '../routeLink';
 import { ProfileForm, emptyProfileDraft, profileDraftOf, profileDraftProblem, profileValueOf, type ProfileDraft } from './AgentsProfiles';
@@ -190,25 +201,62 @@ export function agentGroups(draft: Pick<BaseStrategyDraft, 'profiles'>, settings
   };
 }
 
-export function FieldError({ message }: { readonly message: string | undefined }): JSX.Element | null {
-  return message === undefined ? null : <span className="strategy-field-error" role="alert">{message}</span>;
+/** Описание последствия удаления для окна подтверждения: используемая стратегия называет шаги, которые откажут. */
+export function strategyRemovalDescription(strategy: Pick<StrategyView, 'name' | 'path' | 'usage'>): string {
+  if (strategy.usage.length === 0) return `The file ${strategy.path} is deleted. This cannot be undone.`;
+  return `Used by ${strategy.usage.length} step(s): ${strategy.usage.map(usageLabel).join(', ')}. `
+    + 'These steps will fail to resolve it after the deletion. This cannot be undone.';
 }
 
-export function Field({ label, htmlFor, error, children }: {
+export function FieldError({ message }: { readonly message: string | undefined }): JSX.Element | null {
+  return message === undefined ? null : <div className="sc-field-error strategy-field-error" role="alert">{message}</div>;
+}
+
+/**
+ * Поле редактора стратегии — подпись над полем, отказ разбора под ним.
+ * С `htmlFor` — поле библиотеки, связанное с элементом; без него — группа
+ * (выбор вида модели), подписанная текстом.
+ */
+export function Field({ label, htmlFor, error, help, children }: {
   readonly label: string;
   readonly htmlFor?: string | undefined;
   readonly error?: string | undefined;
+  readonly help?: ReactNode;
   readonly children: ReactNode;
 }): JSX.Element {
-  return (
-    <div className="agent-field">
-      {htmlFor === undefined
-        ? <span className="agent-field-label mono">{label}</span>
-        : <Label htmlFor={htmlFor} className="agent-field-label mono">{label}</Label>}
-      <div className="agent-field-body">
+  if (htmlFor !== undefined) {
+    return (
+      <UiField label={label} htmlFor={htmlFor} {...(error === undefined ? {} : { error })} {...(help === undefined ? {} : { help })}>
         {children}
-        <FieldError message={error} />
-      </div>
+      </UiField>
+    );
+  }
+  return (
+    <div className="sc-field" role="group" aria-label={label}>
+      <span className="sc-field-label">{label}</span>
+      {children}
+      {error === undefined ? null : <div className="sc-field-error" role="alert">{error}</div>}
+      {help === undefined ? null : <div className="sc-field-help">{help}</div>}
+    </div>
+  );
+}
+
+/** Переключатель из двух-трёх вариантов: группа радиокнопок видом сегментов. */
+export function Segmented<T extends string>({ label, value, options, onChange }: {
+  readonly label: string;
+  readonly value: T;
+  readonly options: readonly { readonly value: T; readonly label: string }[];
+  readonly onChange: (next: T) => void;
+}): JSX.Element {
+  return (
+    <div className="strategy-segmented" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button key={option.value} type="button" role="radio" aria-checked={value === option.value}
+          className={value === option.value ? 'active' : undefined}
+          onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -225,9 +273,10 @@ export function ParticipantFields({ id, draft, groups, tiers, problem, at, onCha
 }): JSX.Element {
   const known = new Set([...groups.strategy, ...groups.settings, ...groups.backends]);
   return (
-    <>
-      <Field label="agent" htmlFor={`${id}-agent`} error={errorAt(problem, `${at}.agent`)}>
-        <select id={`${id}-agent`} className="agent-select" value={draft.agent} onChange={(event) => onChange({ ...draft, agent: event.target.value })}>
+    <div className="strategy-participant">
+      {/* Родной список: группы профилей (`optgroup`) и пустое «по умолчанию» библиотечный Select не держит. */}
+      <Field label="Agent" htmlFor={`${id}-agent`} error={errorAt(problem, `${at}.agent`)}>
+        <select id={`${id}-agent`} className="sc-input strategy-select" value={draft.agent} onChange={(event) => onChange({ ...draft, agent: event.target.value })}>
           <option value="">— profile default —</option>
           {draft.agent !== '' && !known.has(draft.agent) ? <option value={draft.agent}>{draft.agent} (unknown)</option> : null}
           {groups.strategy.length === 0 ? null : (
@@ -243,18 +292,13 @@ export function ParticipantFields({ id, draft, groups, tiers, problem, at, onCha
           </optgroup>
         </select>
       </Field>
-      <Field label="model" error={errorAt(problem, `${at}.model`, `${at}.model_tier`)}>
-        <div className="agent-field-row">
-          <label className="check">
-            <input type="radio" name={`${id}-model-kind`} checked={draft.modelKind === 'tier'}
-              onChange={() => onChange({ ...draft, modelKind: 'tier' })} /> tier
-          </label>
-          <label className="check">
-            <input type="radio" name={`${id}-model-kind`} checked={draft.modelKind === 'model'}
-              onChange={() => onChange({ ...draft, modelKind: 'model' })} /> model
-          </label>
+      <Field label="Model" error={errorAt(problem, `${at}.model`, `${at}.model_tier`)}>
+        <div className="strategy-model">
+          <Segmented label={`Model choice ${id}`} value={draft.modelKind}
+            options={[{ value: 'tier', label: 'Tier' }, { value: 'model', label: 'Name' }]}
+            onChange={(modelKind) => onChange({ ...draft, modelKind })} />
           {draft.modelKind === 'tier' ? (
-            <select aria-label={`tier ${id}`} value={draft.tier} onChange={(event) => onChange({ ...draft, tier: event.target.value })}>
+            <select aria-label={`tier ${id}`} className="sc-input strategy-select" value={draft.tier} onChange={(event) => onChange({ ...draft, tier: event.target.value })}>
               <option value="">— from the agent —</option>
               {[...new Set([draft.tier, ...tiers])].filter((name) => name !== '').map((name) => (
                 <option key={name} value={name}>{name}</option>
@@ -266,11 +310,11 @@ export function ParticipantFields({ id, draft, groups, tiers, problem, at, onCha
           )}
         </div>
       </Field>
-      <Field label="effort" htmlFor={`${id}-effort`} error={errorAt(problem, `${at}.effort`)}>
+      <Field label="Effort" htmlFor={`${id}-effort`} error={errorAt(problem, `${at}.effort`)}>
         <Input id={`${id}-effort`} className="mono" value={draft.effort} placeholder="from the agent"
           onChange={(event) => onChange({ ...draft, effort: event.target.value })} />
       </Field>
-    </>
+    </div>
   );
 }
 
@@ -284,14 +328,58 @@ export function TextOrFile({ id, label, value, problem, at, placeholder, onChang
   readonly placeholder: string;
   readonly onChange: (next: string) => void;
 }): JSX.Element {
+  if (value.startsWith('file:')) {
+    return (
+      <Field label={label} error={errorAt(problem, at)} help="Kept in a file next to the strategy — edit it there.">
+        <span className="strategy-file-ref"><Icon name="file-text" size={14} /><span className="mono">{value.slice('file:'.length)}</span></span>
+      </Field>
+    );
+  }
   return (
-    <Field label={label} htmlFor={value.startsWith('file:') ? undefined : id} error={errorAt(problem, at)}>
-      {value.startsWith('file:') ? (
-        <span className="mono small">{value.slice('file:'.length)} <span className="dim">(file, relative to the strategy — edit it there)</span></span>
-      ) : (
-        <textarea id={id} rows={2} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
-      )}
+    <Field label={label} htmlFor={id} error={errorAt(problem, at)}>
+      <Textarea id={id} rows={2} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
     </Field>
+  );
+}
+
+/** Карточка роли редактора: заголовок, одна строка о роли, поля. */
+export function RoleBlock({ title, description, className, actions, children }: {
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly className?: string;
+  readonly actions?: ReactNode;
+  readonly children: ReactNode;
+}): JSX.Element {
+  return (
+    <div className={['strategy-block', className].filter(Boolean).join(' ')}>
+      <div className="strategy-block-head">
+        <div>
+          <h4 className="strategy-block-title">{title}</h4>
+          {description === undefined ? null : <p className="strategy-block-description">{description}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Подзаголовок части редактора: шапка детали — h2, части — h3. */
+export function EditorSection({ title, count, description, children }: {
+  readonly title: string;
+  readonly count?: number;
+  readonly description?: ReactNode;
+  readonly children: ReactNode;
+}): JSX.Element {
+  return (
+    <section className="strategy-part" aria-label={title}>
+      <h3 className="strategy-section">
+        {title}
+        {count === undefined ? null : <span className="sc-section-count">{count}</span>}
+      </h3>
+      {description === undefined ? null : <p className="strategy-part-description">{description}</p>}
+      {children}
+    </section>
   );
 }
 
@@ -309,33 +397,37 @@ export function LocalProfiles<D extends BaseStrategyDraft>({ draft, settings, st
   return (
     <details className="strategy-profiles" open={draft.profiles.length > 0 || errorAt(problem, 'profiles') !== undefined}>
       <summary>
-        <h2 className="strategy-section">Local profiles ({draft.profiles.length})</h2>
+        <Icon name="chevron-right" size={14} className="strategy-profiles-chevron" />
+        <h3 className="strategy-section">
+          Local profiles<span className="sc-section-count">{draft.profiles.length}</span>
+        </h3>
       </summary>
-      <p className="small dim agent-note">Visible only to the participants of this strategy; a local profile overrides a settings profile of the same name.</p>
+      <p className="strategy-part-description">Visible only to the participants of this strategy; a local profile overrides a settings profile of the same name.</p>
       <FieldError message={errorAt(problem, 'profiles')} />
-      <div className="agent-cards">
-        {draft.profiles.map((profile, index) => (
-          <ProfileForm
-            key={index}
-            draft={profile}
-            index={index}
-            backends={backends}
-            tiers={tiers}
-            usedBy={undefined}
-            showUsage={false}
-            badge="strategy"
-            contextBase={contextBase}
-            idPrefix="strategy-profile"
-            onChange={(next) => onChange({ ...draft, profiles: draft.profiles.map((current, position) => (position === index ? next : current)) })}
-            onRemove={() => onChange({ ...draft, profiles: draft.profiles.filter((_, position) => position !== index) })}
-          />
-        ))}
-      </div>
-      <div className="agent-field-row">
-        <Button variant="outline" onClick={() => onChange({ ...draft, profiles: [...draft.profiles, emptyProfileDraft(backends[0] ?? '')] })}>
-          Add local profile
-        </Button>
-      </div>
+      {draft.profiles.length === 0 ? null : (
+        <div className="strategy-cards">
+          {draft.profiles.map((profile, index) => (
+            <ProfileForm
+              key={index}
+              draft={profile}
+              index={index}
+              backends={backends}
+              tiers={tiers}
+              usedBy={undefined}
+              showUsage={false}
+              badge="strategy"
+              contextBase={contextBase}
+              idPrefix="strategy-profile"
+              onChange={(next) => onChange({ ...draft, profiles: draft.profiles.map((current, position) => (position === index ? next : current)) })}
+              onRemove={() => onChange({ ...draft, profiles: draft.profiles.filter((_, position) => position !== index) })}
+            />
+          ))}
+        </div>
+      )}
+      <Button variant="secondary" size="sm" onClick={() => onChange({ ...draft, profiles: [...draft.profiles, emptyProfileDraft(backends[0] ?? '')] })}>
+        <Icon name="plus" size={14} />
+        Add local profile
+      </Button>
     </details>
   );
 }
@@ -349,21 +441,20 @@ export function UsedBy({ strategy, stepKind, navigate }: {
 }): JSX.Element | null {
   if (strategy === undefined) return null;
   return (
-    <>
-      <h2 className="strategy-section">Used by</h2>
+    <EditorSection title="Used by" {...(strategy.usage.length === 0 ? {} : { count: strategy.usage.length })}>
       {strategy.usage.length === 0 ? (
-        <p className="small dim">No {stepKind} step of the project pipelines resolves to this file.</p>
+        <p className="strategy-part-description">No {stepKind} step of the project pipelines resolves to this file.</p>
       ) : (
         <ul className="strategy-usage">
           {strategy.usage.map((usage) => (
             <li key={`${usage.file}/${usage.job}/${usage.step}`}>
-              <TargetLink target={PIPELINES_TARGET} navigate={navigate}>{usageLabel(usage)}</TargetLink>{' '}
-              <span className="mono small dim">{usage.file}</span>
+              <TargetLink target={PIPELINES_TARGET} navigate={navigate}>{usageLabel(usage)}</TargetLink>
+              <span className="mono strategy-usage-file">{usage.file}</span>
             </li>
           ))}
         </ul>
       )}
-    </>
+    </EditorSection>
   );
 }
 
@@ -403,8 +494,12 @@ export interface StrategyKindUi<D extends BaseStrategyDraft> {
   /** Заголовок экрана: «Review strategies». */
   readonly title: string;
   readonly description: ReactNode;
+  /** Значок пустого состояния. */
+  readonly icon: IconName;
   /** Пустое состояние: «No review strategies yet». */
   readonly emptyTitle: string;
+  /** Одна строка пустого состояния: что такое стратегия этого вида. */
+  readonly emptyDescription: ReactNode;
   /** Каталог слоя в подсказке пустого состояния: `review-strategies`. */
   readonly layerDir: string;
   readonly namePlaceholder: string;
@@ -429,15 +524,16 @@ export function StrategyList({ strategies, selected, label, summary, onSelect }:
     <ul className="strategy-list" aria-label={label}>
       {strategies.map((strategy) => {
         const active = selected?.layer === strategy.layer && selected.name === strategy.name;
+        const broken = strategy.error !== undefined || strategy.document === undefined;
         return (
           <li key={`${strategy.layer}/${strategy.name}`} className={strategy.shadowed === true ? 'shadowed' : undefined}>
             <button type="button" className={active ? 'active' : undefined} aria-current={active ? 'true' : undefined} onClick={() => onSelect(strategy)}>
               <span className="strategy-list-head">
-                <span className="mono">{strategy.name}</span>
-                <Badge variant={strategy.layer === 'project' ? 'default' : 'secondary'}>{layerLabel(strategy.layer)}</Badge>
+                <span className="strategy-list-name">{strategy.name}</span>
+                <span className="strategy-layer">{layerLabel(strategy.layer)}</span>
               </span>
-              <span className="small dim">
-                {strategy.error !== undefined || strategy.document === undefined ? 'does not parse' : summary(strategy.document)}
+              <span className={broken ? 'strategy-list-meta broken' : 'strategy-list-meta'}>
+                {broken ? <><Icon name="circle-alert" size={12} /> Does not parse</> : summary(strategy.document!)}
                 {strategy.shadowed === true ? ' · shadowed by the project' : ''}
               </span>
             </button>
@@ -471,109 +567,145 @@ export interface StrategiesViewProps<D> {
   readonly onDraft: (next: D) => void;
   readonly onSave: () => void;
   readonly onDelete: () => void;
+  /** Вернуть сохранённое или бросить создание новой. */
+  readonly onDiscard?: () => void;
+  /** Повторить загрузку после отказа. */
+  readonly onRetry?: () => void;
 }
 
 export function StrategiesView<D extends BaseStrategyDraft>({ kind, ...props }: StrategiesViewProps<D> & { readonly kind: StrategyKindUi<D> }): JSX.Element {
   const { overview, settings, selected, creating, draft, problem } = props;
+  const createButton = (
+    <Button variant="secondary" onClick={props.onCreate} disabled={props.busy}>
+      <Icon name="plus" />
+      Create strategy
+    </Button>
+  );
   const header = (
     <PageHeader
       title={kind.title}
       description={kind.description}
-      actions={<Button variant="outline" onClick={props.onCreate} disabled={props.busy}>Create strategy</Button>}
+      actions={overview === undefined || (overview.strategies.length === 0 && creating === undefined) ? undefined : createButton}
     />
   );
-  if (props.loadError !== undefined) {
-    return <div className="review-strategies">{header}<Alert variant="destructive"><AlertDescription>{props.loadError}</AlertDescription></Alert></div>;
+  if (props.loadError !== undefined && overview === undefined) {
+    return (
+      <Page width="wide" className="review-strategies">
+        {header}
+        <ErrorState title="Couldn't load strategies" description={props.loadError} {...(props.onRetry === undefined ? {} : { onRetry: props.onRetry })} />
+      </Page>
+    );
   }
-  if (overview === undefined) return <div className="review-strategies">{header}<p className="dim">Loading…</p></div>;
+  if (overview === undefined) {
+    return (
+      <Page width="wide" className="review-strategies">
+        {header}
+        <LoadingState label="Loading strategies…" variant="cards" rows={2} />
+      </Page>
+    );
+  }
+
+  if (creating === undefined && selected === undefined) {
+    return (
+      <Page width="wide" className="review-strategies">
+        {header}
+        <EmptyState
+          icon={kind.icon}
+          title={kind.emptyTitle}
+          description={
+            <>
+              {kind.emptyDescription} A strategy lives in <code>.burnex/{kind.layerDir}/</code> of the project or in{' '}
+              <code>{overview.homeDir}</code>.
+            </>
+          }
+          action={
+            <Button variant="primary" onClick={props.onCreate}>
+              <Icon name="plus" />
+              Create strategy
+            </Button>
+          }
+        />
+      </Page>
+    );
+  }
 
   const readOnly = creating === undefined && selected?.shadowed === true;
   const used = selected?.usage.length ?? 0;
   const editorHead = creating !== undefined ? (
     <div className="strategy-head">
-      <div className="agent-field">
-        <Label htmlFor="strategy-name" className="agent-field-label mono">name</Label>
-        <div className="agent-field-body">
+      <h2 className="strategy-title">New strategy</h2>
+      <div className="strategy-create-fields">
+        <UiField label="Name" htmlFor="strategy-name" help="Lowercase letters, digits, hyphens or underscores; the file is named after it."
+          {...(errorAt(problem, 'name') === undefined ? {} : { error: errorAt(problem, 'name') })}>
           <Input id="strategy-name" className="mono" value={draft?.name ?? ''} placeholder={kind.namePlaceholder}
             onChange={(event) => draft !== undefined && props.onDraft({ ...draft, name: event.target.value })} />
-          <FieldError message={errorAt(problem, 'name')} />
-        </div>
-      </div>
-      <div className="agent-field">
-        <span className="agent-field-label mono">layer</span>
-        <div className="agent-field-body">
-          <div className="strategy-layers">
+        </UiField>
+        <Field label="Saved to"
+          help={<span className="mono">{creating.layer === 'project' ? overview.projectDir ?? 'the daemon knows no project' : overview.homeDir}</span>}>
+          <div className="strategy-segmented" role="radiogroup" aria-label="Layer">
             {(['project', 'home'] as const).map((layer) => (
-              <label className="check" key={layer}>
-                <input type="radio" name="strategy-layer" checked={creating.layer === layer}
-                  disabled={layer === 'project' && overview.projectDir === undefined}
-                  onChange={() => props.onCreateLayer(layer)} />{' '}
-                {layer === 'project' ? `project — ${overview.projectDir ?? 'the daemon knows no project'}` : `mine — ${overview.homeDir}`}
-              </label>
+              <button key={layer} type="button" role="radio" aria-checked={creating.layer === layer}
+                className={creating.layer === layer ? 'active' : undefined}
+                disabled={layer === 'project' && overview.projectDir === undefined}
+                onClick={() => props.onCreateLayer(layer)}>
+                {layer === 'project' ? 'This project' : 'Mine (all projects)'}
+              </button>
             ))}
           </div>
-        </div>
+        </Field>
       </div>
     </div>
   ) : selected === undefined ? null : (
     <div className="strategy-head">
-      <div className="agent-card-head">
-        <h2 className="strategy-title mono">{selected.name}</h2>
-        <Badge variant={selected.layer === 'project' ? 'default' : 'secondary'}>{layerLabel(selected.layer)}</Badge>
-        {selected.shadowed === true ? <Badge variant="outline">shadowed by the project</Badge> : null}
-        <span className="small dim">{used === 0 ? 'not used' : `used in ${used} step(s)`}</span>
-      </div>
-      <div className="mono small dim">{selected.path}</div>
-      <FieldError message={errorAt(problem, 'name')} />
-    </div>
-  );
-
-  const actions = (
-    <div className="agent-actions">
-      {readOnly ? (
-        <span className="small dim">Read-only: the project strategy of the same name wins — steps never resolve to this file.</span>
-      ) : (
-        <>
-          {draft !== undefined ? (
-            <Button onClick={props.onSave} disabled={props.busy || (!props.dirty && creating === undefined)}>
-              {creating !== undefined ? 'Create' : 'Save'}
+      <div className="strategy-head-row">
+        <div className="strategy-head-text">
+          <div className="strategy-title-row">
+            <h2 className="strategy-title">{selected.name}</h2>
+            <span className="strategy-layer">{layerLabel(selected.layer)}</span>
+            {selected.shadowed === true ? <Badge variant="outline">shadowed by the project</Badge> : null}
+          </div>
+          <div className="strategy-meta">
+            <span className="strategy-usage-count">{used === 0 ? 'not used' : `used in ${used} step(s)`}</span>
+            <span aria-hidden="true">·</span>
+            <Truncate text={selected.path} mono className="strategy-path" />
+          </div>
+        </div>
+        {readOnly ? null : (
+          <Tooltip content="Delete this strategy file" decorative>
+            <Button variant="ghost" size="sm" className="strategy-delete" onClick={props.onDelete} disabled={props.busy}>
+              <Icon name="trash-2" size={14} />
+              Delete
             </Button>
-          ) : null}
-          {creating === undefined && selected !== undefined ? (
-            <Button variant="outline" onClick={props.onDelete} disabled={props.busy}>Delete</Button>
-          ) : null}
-        </>
-      )}
-      {props.notice === undefined ? null : <span className="small dim">{props.notice}</span>}
+          </Tooltip>
+        )}
+      </div>
+      <FieldError message={errorAt(problem, 'name')} />
     </div>
   );
 
   const Editor = kind.Editor;
   let body: JSX.Element;
-  if (creating === undefined && selected === undefined) {
-    body = (
-      <EmptyState
-        title={kind.emptyTitle}
-        description={<>A strategy lives in <code>.burnex/{kind.layerDir}/</code> of the project or in <code>{overview.homeDir}</code>.</>}
-        action={<Button onClick={props.onCreate}>Create strategy</Button>}
-      />
-    );
-  } else if (creating === undefined && selected?.error !== undefined) {
+  if (creating === undefined && selected?.error !== undefined) {
     body = (
       <>
         {editorHead}
-        <Alert variant="destructive">
-          <AlertTitle>The file does not parse{selected.error.at === undefined ? '' : ` at ${selected.error.at}`}</AlertTitle>
+        <Alert variant="destructive" className="strategy-parse-error">
+          <AlertTitle>This file doesn&apos;t parse{selected.error.at === undefined ? '' : ` at ${selected.error.at}`}</AlertTitle>
           <AlertDescription>{selected.error.message}</AlertDescription>
         </Alert>
+        <p className="strategy-part-description">Fix the file in an editor; the screen picks the change up on its own.</p>
         <pre className="strategy-text">{selected.text}</pre>
-        {actions}
       </>
     );
   } else {
     body = (
       <>
         {editorHead}
+        {readOnly ? (
+          <Alert role="status" className="strategy-readonly">
+            <AlertDescription>Read-only: the project strategy of the same name wins — steps never resolve to this file.</AlertDescription>
+          </Alert>
+        ) : null}
         {problem === undefined ? null : (
           <Alert variant="destructive">
             <AlertTitle>Not saved{problem.at === undefined ? '' : ` — ${problem.at}`}</AlertTitle>
@@ -584,38 +716,49 @@ export function StrategiesView<D extends BaseStrategyDraft>({ kind, ...props }: 
           <Editor draft={draft} settings={settings} {...(selected === undefined || creating !== undefined ? {} : { strategy: selected })}
             problem={problem} readOnly={readOnly} navigate={props.navigate} onChange={props.onDraft} />
         )}
-        {actions}
+        {/* Полоса записи появляется, только когда есть что записать: чистый редактор её не держит. */}
+        {readOnly || draft === undefined || !(props.dirty || creating !== undefined) ? null : (
+          <SaveBar
+            className="strategy-savebar"
+            dirty={props.dirty || creating !== undefined}
+            busy={props.busy}
+            onSave={props.onSave}
+            {...(props.onDiscard === undefined ? {} : { onDiscard: props.onDiscard })}
+            saveLabel={creating !== undefined ? 'Create strategy' : 'Save changes'}
+            {...(props.notice === undefined ? {} : { note: props.notice })}
+          />
+        )}
       </>
     );
   }
 
   return (
-    <div className="review-strategies">
+    <Page width="wide" className="review-strategies">
       {header}
       <div className="strategy-layout">
-        <nav className="strategy-sidebar">
-          {overview.strategies.length === 0
-            ? <p className="small dim">No strategies in either layer.</p>
-            : <StrategyList strategies={overview.strategies} selected={creating === undefined ? selected : undefined}
-              label={kind.title} summary={kind.summary} onSelect={props.onSelect} />}
+        <nav className="strategy-sidebar" aria-label={kind.title}>
+          <StrategyList strategies={overview.strategies} selected={creating === undefined ? selected : undefined}
+            label={kind.title} summary={kind.summary} onSelect={props.onSelect} />
         </nav>
-        <section className="strategy-main">{body}</section>
+        <section className="strategy-main" aria-label="Strategy">{body}</section>
       </div>
-    </div>
+    </Page>
   );
 }
+
+/** Что ждёт подтверждения: сброс несохранённого перед переходом либо удаление. */
+type Pending = { readonly kind: 'discard'; readonly then: () => void } | { readonly kind: 'delete' };
 
 /**
  * Страница с состоянием: читает стратегии вида и настройки (профили, бэкенды,
  * уровни), держит черновик выбранной и пишет его через демон.
  */
-export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSelectName, navigate, confirm = (message) => window.confirm(message) }: {
+export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSelectName, navigate }: {
   readonly kind: StrategyKindUi<D>;
   readonly name: string | undefined;
   /** Сменить стратегию в адресе; `false` — маршрута нет, выбор держится только на экране. */
   readonly onSelectName: (name: string | undefined) => boolean;
   readonly navigate: (href: string) => void;
-  readonly confirm?: (message: string) => boolean;
 }): JSX.Element {
   const [overview, setOverview] = useState<ReviewStrategiesOverview | undefined>();
   const [settings, setSettings] = useState<Settings | undefined>();
@@ -626,7 +769,9 @@ export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSele
   const [draft, setDraft] = useState<D | undefined>();
   const [problem, setProblem] = useState<StrategyProblem | undefined>();
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | undefined>();
+  const [pending, setPending] = useState<Pending | undefined>();
+  // Сброс черновика к сохранённому: счётчик пересобирает черновик тем же эффектом, что и смена выбора.
+  const [resetCount, setResetCount] = useState(0);
 
   const reload = useCallback(async (): Promise<void> => {
     try {
@@ -649,27 +794,34 @@ export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSele
     if (creating !== undefined) return;
     setDraft(selected?.document === undefined ? undefined : kind.draftOf(selected.document));
     setProblem(undefined);
-    // Черновик пересобирается только при смене выбранной стратегии или новом ответе демона.
-  }, [selectedKey, creating]);
+    // Черновик пересобирается только при смене выбранной стратегии, новом ответе демона или сбросе.
+  }, [selectedKey, creating, resetCount]);
 
   const original = creating === undefined ? selected?.document : undefined;
   // Новая стратегия (`original` нет) — всегда правка; иначе структурное сравнение документов.
   const dirty = draft !== undefined && (original === undefined || !sameValue(kind.documentOf(draft, original), original));
 
-  const select = (strategy: StrategyView): void => {
-    if (dirty && !confirm('Discard the unsaved changes?')) return;
-    setCreating(undefined);
-    setLayer(strategy.layer);
-    setNotice(undefined);
-    if (!onSelectName(strategy.name)) setLocalName(strategy.name);
+  const guard = (then: () => void): void => {
+    if (dirty) setPending({ kind: 'discard', then });
+    else then();
   };
 
-  const create = (): void => {
-    if (dirty && !confirm('Discard the unsaved changes?')) return;
+  const select = (strategy: StrategyView): void => guard(() => {
+    setCreating(undefined);
+    setLayer(strategy.layer);
+    if (!onSelectName(strategy.name)) setLocalName(strategy.name);
+  });
+
+  const create = (): void => guard(() => {
     setCreating({ layer: overview?.projectDir === undefined ? 'home' : 'project' });
     setDraft(kind.emptyDraft());
     setProblem(undefined);
-    setNotice(undefined);
+  });
+
+  const discard = (): void => {
+    setCreating(undefined);
+    setProblem(undefined);
+    setResetCount((count) => count + 1);
   };
 
   const save = async (): Promise<void> => {
@@ -681,19 +833,20 @@ export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSele
     }
     const target = creating ?? (selected === undefined ? undefined : { layer: selected.layer });
     if (target === undefined) return;
-    const strategyName = creating !== undefined ? draft.name.trim() : selected!.name;
+    const isNew = creating !== undefined;
+    const strategyName = isNew ? draft.name.trim() : selected!.name;
     setBusy(true);
     try {
       await saveStrategy(kind.api, {
         layer: target.layer,
         name: strategyName,
         document: kind.documentOf(draft, original),
-        ...(creating === undefined ? {} : { create: true }),
+        ...(isNew ? { create: true } : {}),
       });
       setProblem(undefined);
       setCreating(undefined);
       setLayer(target.layer);
-      setNotice('Saved');
+      toast({ title: isNew ? `Created ${strategyName}` : `Saved ${strategyName}`, variant: 'success' });
       await reload();
       if (!onSelectName(strategyName)) setLocalName(strategyName);
     } catch (error) {
@@ -704,44 +857,68 @@ export function StrategiesPage<D extends BaseStrategyDraft>({ kind, name, onSele
   };
 
   const remove = async (): Promise<void> => {
-    if (selected === undefined || !confirm(strategyRemovalConfirmation(selected))) return;
+    if (selected === undefined) return;
     setBusy(true);
     try {
       await deleteStrategy(kind.api, selected.layer, selected.name);
+      setPending(undefined);
       setLayer(undefined);
-      setNotice(`Deleted ${selected.path}`);
+      toast({ title: `Deleted ${selected.name}`, description: selected.path, variant: 'success' });
       await reload();
       if (!onSelectName(undefined)) setLocalName(undefined);
     } catch (error) {
-      setProblem({ message: (error as Error).message });
+      toast({ title: `Could not delete ${selected.name}`, description: (error as Error).message, variant: 'error' });
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <StrategiesView
-      kind={kind}
-      overview={overview}
-      settings={settings}
-      {...(loadError === undefined ? {} : { loadError })}
-      selected={selected}
-      creating={creating}
-      draft={draft}
-      problem={problem}
-      dirty={dirty}
-      busy={busy}
-      {...(notice === undefined ? {} : { notice })}
-      navigate={navigate}
-      onSelect={select}
-      onCreate={create}
-      onCreateLayer={(next) => setCreating({ layer: next })}
-      onDraft={(next) => {
-        setDraft(next);
-        setNotice(undefined);
-      }}
-      onSave={() => void save()}
-      onDelete={() => void remove()}
-    />
+    <>
+      <StrategiesView
+        kind={kind}
+        overview={overview}
+        settings={settings}
+        {...(loadError === undefined ? {} : { loadError })}
+        selected={selected}
+        creating={creating}
+        draft={draft}
+        problem={problem}
+        dirty={dirty}
+        busy={busy}
+        navigate={navigate}
+        onSelect={select}
+        onCreate={create}
+        onCreateLayer={(next) => setCreating({ layer: next })}
+        onDraft={setDraft}
+        onSave={() => void save()}
+        onDelete={() => setPending({ kind: 'delete' })}
+        onDiscard={discard}
+        onRetry={() => void reload()}
+      />
+      <ConfirmDialog
+        open={pending?.kind === 'discard'}
+        onOpenChange={(open) => (open ? undefined : setPending(undefined))}
+        title="Discard unsaved changes?"
+        description="The edits to this strategy are lost."
+        confirmLabel="Discard"
+        variant="danger"
+        onConfirm={() => {
+          const then = pending?.kind === 'discard' ? pending.then : undefined;
+          setPending(undefined);
+          then?.();
+        }}
+      />
+      <ConfirmDialog
+        open={pending?.kind === 'delete' && selected !== undefined}
+        onOpenChange={(open) => (open ? undefined : setPending(undefined))}
+        title={`Delete ${selected?.name ?? 'strategy'}?`}
+        description={selected === undefined ? undefined : strategyRemovalDescription(selected)}
+        confirmLabel="Delete"
+        variant="danger"
+        busy={busy}
+        onConfirm={() => void remove()}
+      />
+    </>
   );
 }

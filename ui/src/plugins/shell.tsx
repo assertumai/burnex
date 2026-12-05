@@ -2,6 +2,8 @@ import {
   Component,
   useContext,
   useEffect,
+  useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type FocusEvent,
@@ -16,12 +18,32 @@ import { KernelContext, ROOT } from '../kernel';
 import { HOME_ROUTES_FILE, RoutesListing } from '../pages/Routes';
 import { useRoute, useRoutes, useScreens } from '../router';
 import { Slot } from '../slots.tsx';
-import { Alert, Button, Icon } from '@burnex/ui';
+import { Alert, Button, CountBadge, EmptyState, Icon, Kbd, Toaster, Tooltip, toast } from '@burnex/ui';
+import { useNarrowViewport } from '../viewport';
 import { WidgetHost } from '../widgetHost';
+import { ConfigNotice } from '../components/ConfigNotice';
+import { fetchPipelines, type Overview } from '../api';
+import { attentionEvents, attentionSummary, createAttentionLedger, documentTitle } from '../attention';
+import { notificationsActive, pageUnattended, paintFaviconBadge, showNotification } from '../attentionEffects';
+import { buildCommands, runHref, type CommandAction, type PipelineEntry, type ScreenEntry } from '../commands';
+import { CancelRunDialog } from '../components/CancelRun';
+import { RunLaunchDialog } from '../components/RunLaunchDialog';
+import { requestResume } from '../pages/RunDetail';
+import type { LaunchPrefill } from '../runLaunch';
+import { applyThemePreference, readThemePreference, type ThemePreference } from '../theme';
+import { lastPathSegment } from '../../../src/parts/ui/runsView.ts';
+import type { LiveSnapshot } from '../services/live';
+import { assignGotoKeys, IDLE_SHORTCUTS, paletteShortcutLabel, shortcutStep, type GotoBinding } from '../shortcuts';
+import { useNow } from '../useNow';
+import { CommandPalette } from './commandPalette';
+import { LEGACY_COLLAPSED_KEY, NAV_GROUPS_KEY, isNavGroupCollapsed, parseNavGroupChoices, type NavGroupChoices } from '../navCollapse';
 import { GenericNavItem } from './navItem';
+import { PreferencesDialog, ShortcutsDialog } from './preferences';
+import './shell.css';
 import {
   NAV,
   NAV_ACTIONS,
+  NAV_BADGE,
   ROUTES_LISTING_KEY,
   ROUTE_TARGET,
   SCREEN,
@@ -46,6 +68,14 @@ import {
  * Подписка на сервис `live` — здесь и только здесь (design.md, Решение 10):
  * каркас раздаёт данные вкладчикам через props слотов, сами вкладчики к
  * контексту не обращаются вовсе.
+ *
+ * Сверх композиции каркас держит то, что принадлежит всей витрине, а не
+ * экрану (`ui-dashboard`): состояние связи и полосу о её потере, сигналы «тебя
+ * ждут» (заголовок вкладки, значок, уведомления), палитру команд и сочетания
+ * клавиш, настройки этого браузера, место плашек `Toaster`, а на узком окне —
+ * верхнюю полосу и выезжающее меню. Экранов он при этом по-прежнему не знает:
+ * счётчик пункта вносит сам экран в слот `nav.badge`, а ссылка на прогон
+ * собирается по маршруту с парой параметров `projectKey` и `runId`.
  */
 
 // Дескрипторы — из поверхности `@burnex/slots` (design.md изменения
@@ -86,7 +116,9 @@ function useKernelContext(): Context {
  * режим, тест без него) — меню просто не помнит состояние.
  */
 const RAIL_KEY = 'burnex.nav.rail';
-const COLLAPSED_KEY = 'burnex.nav.collapsed';
+/** Якоря разметки: цель ссылки «к содержимому» и меню, которым управляет кнопка верхней полосы. */
+const MAIN_ID = 'main-content';
+const SIDEBAR_ID = 'app-sidebar';
 
 function readStored(key: string): string | undefined {
   try {
@@ -104,13 +136,8 @@ function writeStored(key: string, value: string): void {
   }
 }
 
-function readCollapsedGroups(): ReadonlySet<string> {
-  try {
-    const parsed: unknown = JSON.parse(readStored(COLLAPSED_KEY) ?? '[]');
-    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
-  } catch {
-    return new Set();
-  }
+function readNavGroupChoices(): NavGroupChoices {
+  return parseNavGroupChoices(readStored(NAV_GROUPS_KEY), readStored(LEGACY_COLLAPSED_KEY));
 }
 
 /** Подсказка узкой колонки: подпись пункта рядом с ним, вне прокручиваемой области (та обрезала бы её). */
@@ -120,11 +147,66 @@ interface NavTip {
   readonly left: number;
 }
 
-const LIVE_LABEL = {
-  connecting: 'connecting to daemon…',
-  live: 'live updates',
-  offline: 'daemon unreachable',
+/** Слово состояния связи — в подвале меню рядом со значком своей формы. */
+export const LIVE_LABEL = {
+  connecting: 'Connecting…',
+  live: 'Live',
+  reconnecting: 'Reconnecting…',
+  offline: 'Offline',
 } as const;
+
+function fmtClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/**
+ * Полоса о потере связи (`ui-dashboard`, «Состояние связи названо честно»).
+ * Содержимого не перекрывает: показанное остаётся на месте, полоса лишь
+ * говорит, что оно могло устареть. Обёртка `role="status"` отрисована всегда,
+ * а текст появляется внутри неё: программа чтения объявляет только то, что
+ * добавлено в уже существующую живую область.
+ */
+export function ConnectionBanner({
+  live,
+  onRetry,
+  now,
+}: {
+  readonly live: Pick<LiveSnapshot, 'state' | 'retryAt' | 'lastEventAt'>;
+  readonly onRetry: () => void;
+  /** Текущий момент, мс — для отсчёта до следующей попытки. */
+  readonly now: number;
+}): JSX.Element {
+  const down = live.state === 'reconnecting' || live.state === 'offline';
+  const seconds = live.retryAt === undefined ? undefined : Math.max(0, Math.ceil((live.retryAt - now) / 1000));
+  return (
+    <div role="status" aria-live="polite" className="connection-region">
+      {!down ? null : (
+        <div className={live.state === 'offline' ? 'connection-banner connection-banner--offline' : 'connection-banner'}>
+          <span className="connection-banner-text">
+            {live.state === 'offline' ? (
+              <>
+                <strong>Offline.</strong> The daemon is not reachable — if it is stopped, <code>burnex up</code> starts
+                it.
+              </>
+            ) : (
+              <>
+                <strong>Connection lost.</strong> Reconnecting to the daemon.
+              </>
+            )}{' '}
+            {live.lastEventAt === undefined
+              ? 'Nothing has loaded yet.'
+              : `This page may be out of date — last update ${fmtClock(live.lastEventAt)}.`}
+            {/* Отсчёт меняется каждую секунду — программе чтения он не нужен. */}
+            <span aria-hidden="true">{seconds === undefined ? ' Trying now…' : ` Next try in ${seconds}s.`}</span>
+          </span>
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            Retry now
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Отпечаток сборки этой страницы — `<meta name="burnex-build">`, который
@@ -163,9 +245,27 @@ export function ReloadBar({
   );
 }
 
-/** Причина, по которой цель маршрута не показана, — общий вид для обоих встроенных видов цели (design.md, Решение 5). */
+/**
+ * Причина, по которой цель маршрута не показана, — общий вид для обоих
+ * встроенных видов цели (design.md, Решение 5). Спокойное пустое состояние,
+ * а не красная полоса: адрес разобран, страница просто не может открыться в
+ * этом составе, и человеку нужен путь домой, а не тревога.
+ */
 function MissingTarget({ reason }: { readonly reason: string }): JSX.Element {
-  return <div className="screen-error">{reason}</div>;
+  return (
+    <EmptyState
+      className="missing-target"
+      icon="compass"
+      title="This page can’t open here"
+      description={reason}
+      action={
+        <a className="sc-button sc-button--outline sc-button--default" href="/">
+          <Icon name="house" />
+          Go to Home
+        </a>
+      }
+    />
+  );
 }
 
 /**
@@ -263,9 +363,9 @@ function Shell(): JSX.Element {
     () => ctx.live.get(),
     () => ctx.live.get(),
   );
-  const { route, navigate } = useRoute();
+  const { route, navigate: go } = useRoute();
   const routesSnapshot = useRoutes();
-  const { table: screensTable, buildError: screensBuildError } = useScreens();
+  const { table: screensTable, buildError: screensBuildError, buildProblem } = useScreens();
 
   // Прогон, за которым следит поток событий, — по разобранным параметрам
   // адреса, а не по имени экрана: каркас не знает ни одного (`ui-screens`,
@@ -279,6 +379,17 @@ function Shell(): JSX.Element {
   useEffect(() => {
     ctx.live.follow(followed);
   }, [ctx, followed]);
+
+  const narrow = useNarrowViewport();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement | null>(null);
+  const sidebar = useRef<HTMLDivElement | null>(null);
+
+  // Переход закрывает выезжающее меню: человек выбрал, куда идти.
+  const navigate = (href: string): void => {
+    setDrawerOpen(false);
+    go(href);
+  };
 
   const liveProps = {
     overview: live.overview,
@@ -298,7 +409,10 @@ function Shell(): JSX.Element {
   // каркас не знает ни одной группы и ни одного экрана: и те и другие
   // объявлены файлом маршрутов. Скрытые пункты и опустевшие группы меню
   // пропускает.
-  const menu = buildNavMenu(routesSnapshot.table, routesSnapshot.navGroups);
+  const menu = useMemo(
+    () => buildNavMenu(routesSnapshot.table, routesSnapshot.navGroups),
+    [routesSnapshot.table, routesSnapshot.navGroups],
+  );
   const visible = (routes: readonly RouteDefinition[]): readonly RouteDefinition[] =>
     routes.filter((candidate) => candidate.nav?.hidden !== true);
   const groups = menu.groups
@@ -306,8 +420,89 @@ function Shell(): JSX.Element {
     .filter((group) => group.items.length > 0);
   const ungrouped = visible(menu.ungrouped);
 
-  const [rail, setRail] = useState(() => readStored(RAIL_KEY) === '1');
-  const [collapsed, setCollapsed] = useState(readCollapsedGroups);
+  const titleOf = (navRoute: RouteDefinition): string =>
+    navRoute.nav?.title ??
+    (navRoute.target.kind === 'screen' ? screensTable.get(navRoute.target.id)?.title : undefined) ??
+    navRoute.target.id;
+
+  // Буквы переходов `g …` — по видимым пунктам в порядке меню; палитра знает и скрытые.
+  const bindings: readonly GotoBinding[] = useMemo(
+    () =>
+      assignGotoKeys(
+        [...groups.flatMap((group) => group.items), ...ungrouped].flatMap((navRoute) => {
+          const href = hrefForRoute(navRoute);
+          return href === undefined ? [] : [{ id: navRoute.id, title: titleOf(navRoute), href }];
+        }),
+      ),
+    // Раскладка меню и названия экранов — всё, от чего зависят буквы.
+    [menu, screensTable],
+  );
+  // Палитре сверх обзора нужны пайплайны (запросом при открытии), тема и
+  // открытый прогон; исполняет её действия каркас — окна запуска и отмены здесь же.
+  const [palettePipelines, setPalettePipelines] = useState<readonly PipelineEntry[] | undefined>(undefined);
+  const [theme, setTheme] = useState<ThemePreference>(readThemePreference);
+  const [launching, setLaunching] = useState<LaunchPrefill | undefined>(undefined);
+  const [canceling, setCanceling] = useState<string | undefined>(undefined);
+  const currentRun = live.snapshot !== undefined && live.snapshot.runId === runId && live.snapshot.projectKey === projectKey ? live.snapshot : undefined;
+  const commands = useMemo(() => {
+    const keyOf = new Map(bindings.map((binding) => [binding.id, binding.key]));
+    const screens: ScreenEntry[] = [
+      ...menu.groups.flatMap((group) => group.items.map((navRoute) => ({ navRoute, group: group.title }))),
+      ...menu.ungrouped.map((navRoute) => ({ navRoute, group: undefined })),
+    ].flatMap(({ navRoute, group }) => {
+      const href = hrefForRoute(navRoute);
+      if (href === undefined) return [];
+      const shortcut = keyOf.get(navRoute.id);
+      return [
+        {
+          id: navRoute.id,
+          title: titleOf(navRoute),
+          href,
+          ...(navRoute.nav?.icon === undefined ? {} : { icon: navRoute.nav.icon }),
+          ...(group === undefined ? {} : { group }),
+          ...(shortcut === undefined ? {} : { shortcut }),
+        },
+      ];
+    });
+    return buildCommands(screens, live.overview, routesSnapshot.table, {
+      ...(palettePipelines === undefined ? {} : { pipelines: palettePipelines }),
+      ...(currentRun === undefined ? {} : { current: currentRun }),
+      theme,
+    });
+  }, [menu, bindings, screensTable, live.overview, routesSnapshot.table, palettePipelines, currentRun, theme]);
+
+  const runAction = (action: CommandAction): void => {
+    switch (action.kind) {
+      case 'launch':
+        setLaunching({
+          ...(action.projectKey === undefined ? {} : { projectKey: action.projectKey }),
+          ...(action.pipeline === undefined ? {} : { pipeline: action.pipeline }),
+        });
+        return;
+      case 'theme':
+        applyThemePreference(action.theme);
+        setTheme(action.theme);
+        return;
+      case 'cancel-run':
+        setCanceling(action.address);
+        return;
+      case 'resume-run':
+        void requestResume(action.address, action.from).then((result) => {
+          const href = result.runId === undefined ? undefined : runHref(routesSnapshot.table, action.projectKey, result.runId);
+          if (href !== undefined) navigate(href);
+          else toast({ id: 'run-resume', title: result.failed ? 'Could not resume' : result.text, ...(result.failed ? { description: result.text, variant: 'error' as const } : { variant: 'success' as const }) });
+        });
+        return;
+      default:
+    }
+  };
+
+  // Узкая колонка — привычка широкого окна: на телефоне меню выезжает целиком.
+  const [railPreferred, setRail] = useState(() => readStored(RAIL_KEY) === '1');
+  const rail = railPreferred && !narrow;
+  const [groupChoices, setGroupChoices] = useState(readNavGroupChoices);
+  // Группа текущего экрана, раскрытая самим переходом, — не выбором человека.
+  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
   const [tip, setTip] = useState<NavTip | undefined>(undefined);
 
   const toggleRail = (): void => {
@@ -318,22 +513,21 @@ function Shell(): JSX.Element {
     });
   };
   const setGroupCollapsed = (id: string, value: boolean): void => {
-    setCollapsed((current) => {
-      if (current.has(id) === value) return current;
-      const next = new Set(current);
-      if (value) next.add(id);
-      else next.delete(id);
-      writeStored(COLLAPSED_KEY, JSON.stringify([...next]));
+    if (openedFor === id) setOpenedFor(undefined);
+    setGroupChoices((current) => {
+      const next = { ...current, [id]: value };
+      writeStored(NAV_GROUPS_KEY, JSON.stringify(next));
       return next;
     });
   };
 
-  // Переход на экран свёрнутой группы раскрывает её: текущий пункт должен
-  // быть виден. Свернуть её после этого пользователь вправе — заголовок
+  // Переход на экран свёрнутой группы раскрывает её на время, пока экран
+  // открыт: текущий пункт должен быть виден, но редкий экран не оставляет
+  // меню длинным навсегда. Свернуть её и тут вправе сам человек — заголовок
   // такой группы остаётся отмеченным как содержащий текущую страницу.
   const activeGroupId = groups.find((group) => group.items.some(isActive))?.id;
   useEffect(() => {
-    if (activeGroupId !== undefined) setGroupCollapsed(activeGroupId, false);
+    setOpenedFor(activeGroupId);
     // Зависимости — только текущий пункт: раскрытие не должно повторяться на каждую отрисовку.
   }, [activeGroupId, activeRouteId]);
 
@@ -348,10 +542,7 @@ function Shell(): JSX.Element {
   const hideTip = (): void => setTip(undefined);
 
   const renderNavItem = (navRoute: RouteDefinition): JSX.Element => {
-    const title =
-      navRoute.nav?.title ??
-      (navRoute.target.kind === 'screen' ? screensTable.get(navRoute.target.id)?.title : undefined) ??
-      navRoute.target.id;
+    const title = titleOf(navRoute);
     // Ссылка пункта — адрес своего маршрута, а не поиск по цели: цель
     // вправе иметь несколько маршрутов, и пункт обязан вести на тот, чей
     // `nav` его и породил (`ui-routes`, Решение 13).
@@ -364,47 +555,260 @@ function Shell(): JSX.Element {
       navigate,
       ...(navRoute.nav?.icon === undefined ? {} : { icon: navRoute.nav.icon }),
       compact: rail,
+      // Счётчик пункта считает экран-цель, а не каркас: вклад по ключу цели маршрута.
+      badge: (
+        <Slot
+          of={NAV_BADGE}
+          k={navRoute.target.id}
+          props={{ overview: live.overview, proposals: live.proposals, backlog: live.backlog }}
+          default={null}
+        />
+      ),
     };
     return <Slot key={navRoute.id} of={NAV} k={navRoute.id} props={props} default={<GenericNavItem {...props} />} />;
   };
 
+  // --- Сигналы «тебя ждут»: заголовок вкладки, значок, уведомления.
+  const attention = useMemo(() => attentionSummary(live.overview, live.proposals), [live.overview, live.proposals]);
+  const activeNav = routesSnapshot.table.find((candidate) => candidate.nav !== undefined && isActive(candidate));
+  const screenTitle =
+    route === undefined
+      ? undefined
+      : activeNav !== undefined
+        ? titleOf(activeNav)
+        : route.route.target.kind === 'screen'
+          ? screensTable.get(route.route.target.id)?.title
+          : undefined;
+  useEffect(() => {
+    document.title = documentTitle(screenTitle, attention.decisions);
+  }, [screenTitle, attention.decisions]);
+  useEffect(() => {
+    paintFaviconBadge(attention.decisions);
+  }, [attention.decisions]);
+
+  const previousOverview = useRef<Overview | undefined>(undefined);
+  const ledger = useRef(createAttentionLedger());
+  useEffect(() => {
+    const events = ledger.current.fresh(attentionEvents(previousOverview.current, live.overview));
+    previousOverview.current = live.overview;
+    for (const event of events) {
+      const href = runHref(routesSnapshot.table, event.projectKey, event.runId);
+      const open = (): void => {
+        if (href !== undefined) navigate(href);
+      };
+      if (pageUnattended()) {
+        // Человек в другом окне — говорим через рабочий стол, если он это включил.
+        if (notificationsActive()) showNotification(event, open);
+      } else if (event.kind === 'failed' && followed !== `${event.projectKey}/${event.runId}`) {
+        // Человек здесь, но смотрит не на этот прогон: отказ иначе прошёл бы незамеченным.
+        toast({
+          id: event.key,
+          variant: 'error',
+          title: event.title,
+          description: event.body,
+          ...(href === undefined ? {} : { action: { label: 'Open run', onClick: open } }),
+        });
+      }
+    }
+    // Событие — сдвиг обзора; таблица маршрутов и адрес читаются на момент сдвига.
+  }, [live.overview]);
+
+  // --- Палитра, справка по клавишам, настройки.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Пайплайны для палитры — разовым запросом при каждом открытии: потоком
+  // они не приходят, а палитра без них остаётся той же, только без запуска.
+  useEffect(() => {
+    if (!paletteOpen) return undefined;
+    let alive = true;
+    fetchPipelines()
+      .then((data) => {
+        if (!alive) return;
+        setPalettePipelines(
+          data.pipelines
+            .filter((pipeline) => pipeline.error === undefined)
+            .map((pipeline) => ({
+              projectKey: pipeline.projectKey,
+              projectName: lastPathSegment(pipeline.projectPath),
+              file: pipeline.file,
+              name: pipeline.name,
+            })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [paletteOpen]);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const paletteKeys = paletteShortcutLabel(typeof navigator === 'undefined' ? undefined : navigator.platform);
+
+  // Слушатель клавиш вешается один раз, а читает всегда свежие буквы и переход.
+  const keyboard = useRef({ bindings, navigate, paletteOpen });
+  keyboard.current = { bindings, navigate, paletteOpen };
+  useEffect(() => {
+    let state = IDLE_SHORTCUTS;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const step = shortcutStep(state, event, Date.now());
+      state = step.state;
+      const action = step.action;
+      if (action === undefined) return;
+      const dialogOpen = document.querySelector('[role="dialog"]') !== null;
+      if (action.kind === 'palette') {
+        // Поверх чужого окна палитра не открывается: два запертых фокуса — ловушка.
+        if (dialogOpen && !keyboard.current.paletteOpen) return;
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (dialogOpen) return;
+      if (action.kind === 'help') {
+        event.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      const binding = keyboard.current.bindings.find((candidate) => candidate.key === action.key);
+      if (binding === undefined) return;
+      event.preventDefault();
+      keyboard.current.navigate(binding.href);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // --- Выезжающее меню узкого окна: Esc закрывает, фокус уходит в меню и возвращается на кнопку.
+  useEffect(() => {
+    if (!narrow) setDrawerOpen(false);
+  }, [narrow]);
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    // Фокус получает само меню, а не первая ссылка: кольцо фокуса на бренде человек, открывший меню пальцем, не просил.
+    sidebar.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || document.querySelector('[role="dialog"]') !== null) return;
+      setDrawerOpen(false);
+      menuButton.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
+
+  // Переход переносит фокус на содержимое: иначе после выбора пункта клавиатура и программа чтения остаются в меню.
+  const firstPath = useRef(true);
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname;
+  useEffect(() => {
+    if (firstPath.current) {
+      firstPath.current = false;
+      return;
+    }
+    document.getElementById(MAIN_ID)?.focus({ preventScroll: true });
+  }, [pathname]);
+
+  const down = live.state === 'reconnecting' || live.state === 'offline';
+  const now = useNow(1000, down);
   const liveLabel = LIVE_LABEL[live.state];
+  const tipSide = rail ? 'right' : 'top';
+
+  const brand = (
+    <a
+      className="brand"
+      href="/"
+      aria-label="burnex home"
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey) return;
+        event.preventDefault();
+        navigate('/');
+      }}
+    >
+      <span className="brand-mark" aria-hidden="true" />
+      <span className="brand-name">burnex</span>
+    </a>
+  );
 
   return (
-    <div className="shell">
-      <nav className={rail ? 'sidebar rail' : 'sidebar'} aria-label="Main">
-        <a
-          className="brand"
-          href="/"
-          aria-label="burnex"
-          onClick={(event) => {
-            if (event.metaKey || event.ctrlKey) return;
-            event.preventDefault();
-            navigate('/');
+    <div className="shell" data-nav-open={drawerOpen ? 'true' : undefined}>
+      <a
+        className="skip-link"
+        href={`#${MAIN_ID}`}
+        onClick={(event) => {
+          // Адрес с `#` маршрутизатор принял бы за переход — фокус переносится без него.
+          event.preventDefault();
+          document.getElementById(MAIN_ID)?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+
+      <header className="topbar">
+        <button
+          type="button"
+          className="topbar-button"
+          ref={menuButton}
+          aria-label="Menu"
+          aria-expanded={drawerOpen}
+          aria-controls={SIDEBAR_ID}
+          onClick={() => setDrawerOpen((open) => !open)}
+        >
+          <Icon name={drawerOpen ? 'x' : 'menu'} size={20} />
+          <CountBadge count={attention.decisions} label={attention.decisions === 1 ? 'run needs your input' : 'runs need your input'} />
+        </button>
+        {brand}
+        <button type="button" className="topbar-button" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}>
+          <Icon name="search" size={20} />
+        </button>
+      </header>
+      <button type="button" className="sidebar-scrim" tabIndex={-1} aria-label="Close menu" onClick={() => setDrawerOpen(false)} />
+
+      <div className={rail ? 'sidebar rail' : 'sidebar'} id={SIDEBAR_ID} ref={sidebar} tabIndex={-1}>
+        {brand}
+
+        <button
+          type="button"
+          className="palette-trigger"
+          aria-label="Search and commands"
+          aria-keyshortcuts="Meta+K Control+K"
+          onClick={() => {
+            setDrawerOpen(false);
+            setPaletteOpen(true);
           }}
         >
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">burnex</span>
-        </a>
+          <Icon name="search" size={14} />
+          <span className="palette-trigger-label">Search…</span>
+          <Kbd>{paletteKeys}</Kbd>
+        </button>
 
         {/* Прокручивается только середина: бренд и подвал остаются на месте при любой высоте окна. */}
-        <div className="nav-scroll" onMouseOver={showTip} onMouseLeave={hideTip} onFocus={showTip} onBlur={hideTip}>
+        <nav
+          className="nav-scroll"
+          aria-label="Main"
+          onMouseOver={showTip}
+          onMouseLeave={hideTip}
+          onFocus={showTip}
+          onBlur={hideTip}
+        >
           {groups.map((group) => {
             // В узкой колонке группы не сворачиваются: без подписей свёрнутую группу не найти.
-            const isCollapsed = !rail && collapsed.has(group.id);
+            const isCollapsed = !rail && isNavGroupCollapsed(group, groupChoices, openedFor);
             const holdsCurrent = group.id === activeGroupId;
             return (
               <div className={isCollapsed ? 'nav-group collapsed' : 'nav-group'} key={group.id}>
-                <button
-                  type="button"
-                  className={holdsCurrent ? 'nav-group-label holds-current' : 'nav-group-label'}
-                  aria-expanded={!isCollapsed}
-                  aria-controls={`nav-group-${group.id}`}
-                  onClick={() => setGroupCollapsed(group.id, !isCollapsed)}
-                >
-                  <span className="nav-group-title">{group.title}</span>
-                  <Icon name="chevron-down" size={13} className="nav-group-chevron" />
-                </button>
+                {rail ? (
+                  // Заголовок без подписи — кнопка без имени и без дела: в узкой колонке от него остаётся черта.
+                  <div className="nav-group-rule" role="presentation" />
+                ) : (
+                  <button
+                    type="button"
+                    className={holdsCurrent ? 'nav-group-label holds-current' : 'nav-group-label'}
+                    aria-expanded={!isCollapsed}
+                    aria-controls={`nav-group-${group.id}`}
+                    onClick={() => setGroupCollapsed(group.id, !isCollapsed)}
+                  >
+                    <span className="nav-group-title">{group.title}</span>
+                    <Icon name="chevron-down" size={13} className="nav-group-chevron" />
+                  </button>
+                )}
                 <div className="nav-group-items" id={`nav-group-${group.id}`}>
                   {group.items.map(renderNavItem)}
                 </div>
@@ -416,24 +820,32 @@ function Shell(): JSX.Element {
               <div className="nav-group-items">{ungrouped.map(renderNavItem)}</div>
             </div>
           )}
-        </div>
+        </nav>
 
         <div className="sidebar-footer">
-          <div className={live.state === 'live' ? 'live on' : 'live off'} title={liveLabel}>
+          <div className={`live live--${live.state}`}>
+            <span className="live-dot" aria-hidden="true" />
+            {/* В узкой колонке слово спрятано с экрана, но не из разметки: состояние связи остаётся названным. */}
             <span className="live-label">{liveLabel}</span>
           </div>
           <div className="sidebar-actions">
+            <Tooltip content="Preferences" side={tipSide} decorative>
+              <button type="button" className="sidebar-action" aria-label="Preferences" onClick={() => setPreferencesOpen(true)}>
+                <Icon name="settings" size={16} />
+              </button>
+            </Tooltip>
             <Slot of={NAV_ACTIONS} props={{ navigate, compact: rail }} />
-            <button
-              type="button"
-              className="sidebar-action sidebar-toggle"
-              aria-label={rail ? 'Expand menu' : 'Collapse menu'}
-              title={rail ? 'Expand menu' : 'Collapse menu'}
-              aria-pressed={rail}
-              onClick={toggleRail}
-            >
-              <Icon name={rail ? 'panel-left-open' : 'panel-left-close'} size={16} />
-            </button>
+            <Tooltip content={rail ? 'Expand menu' : 'Collapse menu'} side={tipSide} decorative className="sidebar-toggle">
+              <button
+                type="button"
+                className="sidebar-action"
+                aria-label={rail ? 'Expand menu' : 'Collapse menu'}
+                aria-pressed={rail}
+                onClick={toggleRail}
+              >
+                <Icon name={rail ? 'panel-left-open' : 'panel-left-close'} size={16} />
+              </button>
+            </Tooltip>
           </div>
         </div>
         {tip === undefined ? null : (
@@ -441,54 +853,91 @@ function Shell(): JSX.Element {
             {tip.text}
           </div>
         )}
-      </nav>
+      </div>
 
-      <main className="content">
-        <ReloadBar page={pageBuild()} daemon={live.build} />
-        {screensBuildError === undefined ? null : <BuildErrorBar label="Screen composition" reason={screensBuildError} />}
-        {routesSnapshot.buildError === undefined ? null : (
-          <BuildErrorBar label="Route table" reason={routesSnapshot.buildError} />
-        )}
-        <Slot
-          of={SCREEN_FRAME}
-          props={{}}
-          default={
-            route === undefined ? (
-              <Slot
-                of={SCREEN}
-                k={ROUTES_LISTING_KEY}
-                props={{ ...liveProps, params: {} }}
-                default={
-                  <RoutesListing
-                    pathname={window.location.pathname}
-                    table={routesSnapshot.table}
-                    buildError={routesSnapshot.buildError}
-                    layerFile={HOME_ROUTES_FILE}
-                  />
-                }
-              />
-            ) : (
-              <Slot
-                of={ROUTE_TARGET}
-                k={route.route.target.kind}
-                props={{
-                  ...liveProps,
-                  target: route.route.target,
-                  pathParams: route.pathParams,
-                  targetParams: route.targetParams,
-                }}
-                default={<UnknownTargetKind kind={route.route.target.kind} />}
-              />
-            )
-          }
-        />
-      </main>
+      {/* Под открытым меню узкого окна страница недоступна ни клавиатуре, ни программе чтения. */}
+      <div className="main-column" inert={drawerOpen}>
+        <main className="content" id={MAIN_ID} tabIndex={-1}>
+          <ConnectionBanner live={live} onRetry={() => ctx.live.retryNow()} now={now} />
+          <ReloadBar page={pageBuild()} daemon={live.build} />
+          {/*
+            Беда конфигурации называется один раз — уведомлением каркаса с
+            файлом и местом; сырой отказ сборки полосой — только когда разобрать
+            его демону нечем (прежний демон без `buildProblem`).
+          */}
+          {buildProblem !== undefined ? (
+            <ConfigNotice problem={buildProblem} onRecheck={() => ctx.screens.refresh()} />
+          ) : screensBuildError === undefined ? null : (
+            <BuildErrorBar label="Screen composition" reason={screensBuildError} />
+          )}
+          {routesSnapshot.buildError === undefined ? null : (
+            <BuildErrorBar label="Route table" reason={routesSnapshot.buildError} />
+          )}
+          <Slot
+            of={SCREEN_FRAME}
+            props={{}}
+            default={
+              route === undefined ? (
+                <Slot
+                  of={SCREEN}
+                  k={ROUTES_LISTING_KEY}
+                  props={{ ...liveProps, params: {} }}
+                  default={
+                    <RoutesListing
+                      pathname={window.location.pathname}
+                      table={routesSnapshot.table}
+                      buildError={routesSnapshot.buildError}
+                      layerFile={HOME_ROUTES_FILE}
+                    />
+                  }
+                />
+              ) : (
+                <Slot
+                  of={ROUTE_TARGET}
+                  k={route.route.target.kind}
+                  props={{
+                    ...liveProps,
+                    target: route.route.target,
+                    pathParams: route.pathParams,
+                    targetParams: route.targetParams,
+                  }}
+                  default={<UnknownTargetKind kind={route.route.target.kind} />}
+                />
+              )
+            }
+          />
+        </main>
+      </div>
+
+      <Toaster />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} navigate={navigate} onAction={runAction} />
+      <RunLaunchDialog
+        open={launching !== undefined}
+        {...(launching === undefined ? {} : { preselect: launching })}
+        onClose={() => setLaunching(undefined)}
+        navigate={navigate}
+      />
+      {canceling === undefined ? null : (
+        <CancelRunDialog address={canceling} open onOpenChange={(open) => (open ? undefined : setCanceling(undefined))} />
+      )}
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} paletteKeys={paletteKeys} bindings={bindings} />
+      <PreferencesDialog
+        open={preferencesOpen}
+        onOpenChange={setPreferencesOpen}
+        onShowShortcuts={() => {
+          setPreferencesOpen(false);
+          setShortcutsOpen(true);
+        }}
+      />
     </div>
   );
 }
 
 export default function shell(ctx: Context): void {
-  ctx.slots.contribute(ROOT, { component: Shell, slots: [NAV, NAV_ACTIONS, SCREEN, SCREEN_FRAME, ROUTE_TARGET] });
+  ctx.slots.contribute(ROOT, {
+    component: Shell,
+    slots: [NAV, NAV_ACTIONS, NAV_BADGE, SCREEN, SCREEN_FRAME, ROUTE_TARGET],
+  });
   ctx.slots.contribute<Record<string, never>, 'chain'>(SCREEN_FRAME, { component: ScreenErrorBoundary });
   ctx.slots.contribute(ROUTE_TARGET, { component: ScreenTargetView, key: 'screen' });
   ctx.slots.contribute(ROUTE_TARGET, { component: WidgetTargetView, key: 'widget' });

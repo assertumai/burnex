@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { extractRefusal } from '../../backend/types.js';
+import { extractRefusal, hasBackendUnavailable } from '../../backend/types.js';
 import type { Predicate, RunStep, ScriptStep } from '../../document/model.js';
 import type { Masker } from '../journal/mask.js';
 import type { AttemptRecord, PredicateResult, StatusValue } from '../journal/schema.js';
@@ -187,6 +187,8 @@ export async function executeRunStep(options: RunStepOptions): Promise<RunStepRe
       // затронут — его сегодняшнее поведение не меняется.
       const terminal =
         extractRefusal(results) !== undefined ||
+        // CLI судьи, который не запустился, не запустится и на повторе шага.
+        hasBackendUnavailable(results) ||
         (step.kind === 'script' && result.outcome === 'spawn_failed');
 
       return { passed: passed && result.outcome === 'exited', value: record, terminal };
@@ -224,6 +226,10 @@ function describeOutcome(
       return `Шаг не завершился за ${step.timeoutMs} мс${forceKilled ? ' и был добит' : ''}`;
     case 'canceled':
       return 'Прогон отменён';
+    case 'stalled':
+      // Командному шагу завершение за молчание не заказывается (`stallAction`
+      // здесь не передаётся): ветка стоит ради полноты перечня исходов.
+      return 'Шаг молчал и был остановлен';
     case 'spawn_failed':
       if (step.kind === 'script' && step.resolved !== undefined) {
         const resolved = step.resolved;

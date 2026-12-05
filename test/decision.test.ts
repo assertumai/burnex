@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { BurnexError } from '../src/kernel/errors.js';
-import { computeWaitId, selectAwaiting, toDecisionRecord, validateDecision } from '../src/parts/pipeline/run/decision.js';
+import { computeWaitId, pipelineStepAddresses, selectAwaiting, toDecisionRecord, validateDecision } from '../src/parts/pipeline/run/decision.js';
+import { restartTargets } from '../src/parts/pipeline/run/restartPoint.js';
+import { expandPipeline } from '../src/parts/pipeline/document/expand.js';
+import { builtinRegistry } from '../src/parts/builtin.js';
+import { makeProject } from './helpers.js';
 import { computeStepKey } from '../src/parts/pipeline/run/stepKey.js';
 import type { AwaitingDecision } from '../src/parts/pipeline/run/journal/schema.js';
 import type { PluginStep } from '../src/parts/pipeline/document/model.js';
@@ -148,6 +152,142 @@ describe('parts/pipeline/run/decision: проверка предложенног
   it('continue без причины и без шага проходит', () => {
     const result = validateDecision(awaiting(), { outcome: 'approve' }, knownSteps);
     assert.equal(result.effect, 'continue');
+  });
+});
+
+describe('parts/pipeline/run/decision: точки перезапуска', () => {
+  /** Пайплайн из документа: работа с агентом в общей сессии, работа из команд, цикл. */
+  function pipelineOf(yaml: string) {
+    const project = makeProject({ 'burnex.yml': yaml });
+    return expandPipeline({ pipelinePath: project.path('burnex.yml'), config: project.config, registry: builtinRegistry() })
+      .pipeline;
+  }
+
+  const MIXED = `
+version: 1
+kind: pipeline
+name: точки
+jobs:
+  prep:
+    steps:
+      - id: fetch
+        run: ["true"]
+      - id: render
+        run: ["true"]
+  talk:
+    needs: [prep]
+    steps:
+      - id: draft
+        agent: claude
+        prompt: черновик
+      - id: polish
+        run: ["true"]
+  gate:
+    needs: [talk]
+    steps:
+      - id: look
+        decision:
+          prompt: так?
+          outcomes:
+            approve: continue
+            redo: { effect: restart }
+  ship:
+    needs: [gate]
+    steps:
+      - id: go
+        run: ["true"]
+`;
+
+  it('предлагает шаги работы без диалога, работу с общим диалогом — только целиком, и ничего ниже ожидания', () => {
+    const targets = restartTargets(pipelineOf(MIXED), { job: 'gate', step: 'look' });
+    assert.deepEqual(
+      targets.map((target) => [target.from, target.label]),
+      [
+        ['prep', 'prep (whole job)'],
+        ['prep/fetch', 'prep › fetch'],
+        ['prep/render', 'prep › render'],
+        ['talk', 'talk (whole job — its steps share one agent session)'],
+        ['gate', 'gate (whole job)'],
+        ['gate/look', 'gate › look'],
+      ],
+    );
+    assert.equal(targets.find((target) => target.from === 'talk')?.why, 'shared_session');
+  });
+
+  it('шаг работы с общим диалогом расширяется до начала работы, и причина названа', () => {
+    const pipeline = pipelineOf(MIXED);
+    const entry = awaiting({ job: 'gate', step: 'look', restart_targets: restartTargets(pipeline, { job: 'gate', step: 'look' }) });
+    const result = validateDecision(entry, { outcome: 'redo', restartFrom: 'talk/polish' }, pipelineStepAddresses(pipeline));
+    assert.equal(result.restartFrom, 'talk');
+    assert.equal(result.restartRequested, 'talk/polish');
+    assert.match(result.restartNote ?? '', /общий диалог агента/);
+
+    // Демон проверяет без пайплайна — по одному перечню ожидания — и
+    // расширяет так же.
+    assert.equal(validateDecision(entry, { outcome: 'redo', restartFrom: 'talk/polish' }).restartFrom, 'talk');
+  });
+
+  it('шаг работы из одних команд при общей сессии по умолчанию остаётся точкой', () => {
+    const pipeline = pipelineOf(MIXED);
+    const entry = awaiting({ job: 'gate', step: 'look', restart_targets: restartTargets(pipeline, { job: 'gate', step: 'look' }) });
+    const result = validateDecision(entry, { outcome: 'redo', restartFrom: 'prep/render' }, pipelineStepAddresses(pipeline));
+    assert.equal(result.restartFrom, 'prep/render');
+    assert.equal(result.restartRequested, undefined);
+  });
+
+  it('точка ниже ожидания отвергается с перечнем допустимых — ожидание остаётся открытым', () => {
+    const pipeline = pipelineOf(MIXED);
+    const entry = awaiting({ job: 'gate', step: 'look', restart_targets: restartTargets(pipeline, { job: 'gate', step: 'look' }) });
+    for (const known of [pipelineStepAddresses(pipeline), undefined]) {
+      assert.throws(
+        () => validateDecision(entry, { outcome: 'redo', restartFrom: 'ship' }, known),
+        (error: unknown) => {
+          assert.ok(error instanceof BurnexError);
+          assert.match(error.message, /ship/);
+          assert.match(error.hint ?? '', /prep\/render/);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('участник цикла предлагается точкой входа цикла', () => {
+    const pipeline = pipelineOf(`
+version: 1
+kind: pipeline
+name: цикл
+loops:
+  polish:
+    jobs: [write, check]
+    max_iterations: 2
+    cost: 1
+jobs:
+  write:
+    steps:
+      - id: a
+        run: ["true"]
+  check:
+    needs: [write]
+    on: failure
+    steps:
+      - id: b
+        run: ["true"]
+  gate:
+    needs: [check]
+    on: always
+    steps:
+      - id: look
+        decision:
+          prompt: так?
+          outcomes:
+            approve: continue
+            redo: { effect: restart }
+`);
+    const targets = restartTargets(pipeline, { job: 'gate', step: 'look' });
+    assert.deepEqual(targets[0], { from: 'write', scope: 'loop', label: 'write (loop, from its first pass)' });
+    assert.ok(!targets.some((target) => target.from.startsWith('check')));
+    const entry = awaiting({ job: 'gate', step: 'look', restart_targets: targets });
+    assert.equal(validateDecision(entry, { outcome: 'redo', restartFrom: 'check/b' }, pipelineStepAddresses(pipeline)).restartFrom, 'write');
   });
 });
 

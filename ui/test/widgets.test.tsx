@@ -198,3 +198,28 @@ describe('ui-widgets: каталог поставки', () => {
     assert.match(html, /Installed/);
   });
 });
+
+describe('ui-widgets: состояния экрана', () => {
+  const catalog: readonly BuiltinWidgetView[] = [{ id: 'clock', description: 'A ticking clock.', version: '1:1' }];
+
+  it('единственный проект — без выбора: кнопка называет, куда добавит', () => {
+    const html = renderToStaticMarkup(<CatalogCard widget={catalog[0]!} projects={[{ key: 'k1', path: '/home/me/alpha' }]} />);
+    assert.doesNotMatch(html, /sc-select-trigger/);
+    assert.match(html, /to <b>alpha<\/b>/);
+    assert.match(html, />Add to project</);
+  });
+
+  it('загрузка — заглушки с живой областью, а не слово в рамке', () => {
+    const html = renderToStaticMarkup(<Widgets overview={undefined} widgets={undefined} />);
+    assert.match(html, /role="status" aria-busy="true"/);
+    assert.match(html, /Loading the catalog/);
+  });
+
+  it('отказ каталога — состояние отказа с повтором', () => {
+    const html = renderToStaticMarkup(
+      <Widgets overview={undefined} widgets={projectWith([])} catalogError="Daemon responded 500" onRetryCatalog={() => {}} />,
+    );
+    assert.match(html, /Couldn&#x27;t load the catalog/);
+    assert.match(html, />Retry</);
+  });
+});

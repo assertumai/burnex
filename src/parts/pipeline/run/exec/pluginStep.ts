@@ -315,7 +315,7 @@ export async function runPluginStep(
         const reasonText =
           result.effect === 'reject'
             ? `решение пользователя: отклонено — ${result.reason ?? ''}`
-            : `решение пользователя: перезапуск с ${result.restartFrom ?? ''}`;
+            : `решение пользователя: перезапуск с ${result.restartFrom ?? ''}${result.restartNote === undefined ? '' : ` (${result.restartNote})`}`;
         results.push([]);
         return {
           passed: false,
@@ -434,6 +434,7 @@ export async function runPluginStep(
               ...(config.defaults.stallTimeoutMs === undefined
                 ? {}
                 : { stallTimeoutMs: config.defaults.stallTimeoutMs }),
+              stallAction: config.defaults.stallAction,
               signal: controller.signal,
               onStall: (silentMs: number) =>
                 journal.event({ kind: 'step.stalled', job: job.id, step: step.id, silent_ms: silentMs }),

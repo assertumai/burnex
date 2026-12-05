@@ -135,6 +135,7 @@ export const row = commandRow(
           description: 'repos: файл с документом дорожек вместо стандартного ввода',
         },
       },
+      group: 'plumbing',
     },
     run: (args, io, env) => runProjectCommand(args, io.out, env.cwd, io.readStdin),
   },

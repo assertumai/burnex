@@ -68,6 +68,7 @@ const NavGroupSchema = z
     id: z.string().min(1),
     title: z.string().min(1).optional(),
     order: z.number().optional(),
+    collapsed: z.boolean().optional(),
   })
   .strict();
 
@@ -268,7 +269,7 @@ export interface RouteEntry {
 
 /** Слить объявления групп слоёв по `id`, по листьям, в порядке первого появления. */
 function mergeGroups(layers: readonly LayerFile[]): readonly NavGroupEntry[] {
-  const byId = new Map<string, { title?: string; order?: number; layers: RouteLayerName[] }>();
+  const byId = new Map<string, { title?: string; order?: number; collapsed?: boolean; layers: RouteLayerName[] }>();
   for (const layer of layers) {
     for (const raw of layer.groups) {
       let entry = byId.get(raw.id);
@@ -278,6 +279,7 @@ function mergeGroups(layers: readonly LayerFile[]): readonly NavGroupEntry[] {
       }
       if (raw.title !== undefined) entry.title = raw.title;
       if (raw.order !== undefined) entry.order = raw.order;
+      if (raw.collapsed !== undefined) entry.collapsed = raw.collapsed;
       if (!entry.layers.includes(layer.layer)) entry.layers.push(layer.layer);
     }
   }

@@ -31,6 +31,24 @@ export interface DenyContribution {
   readonly patterns: readonly string[];
 }
 
+/**
+ * Что случилось с потолком по дороге через слои, кроме обычного ужесточения:
+ * домашний конфиг поднял его над нижним слоем (`raised`) либо слой, которому
+ * поднимать не дано, просил больше действующего и услышан не был (`ignored`).
+ * Отчёт `burnex config` печатает это рядом с источником: иначе поднятый
+ * потолок выглядел бы обычным значением, а отклонённая просьба — не выглядела
+ * бы никак.
+ */
+export interface CeilingNote {
+  readonly kind: 'raised' | 'ignored';
+  /** Кто поднял либо чья просьба отклонена. */
+  readonly source: Source;
+  /** `raised` — значение, до которого поднят потолок; `ignored` — отклонённое. */
+  readonly value: number;
+  /** `raised` — перекрытое значение и слой, которому оно принадлежало. */
+  readonly over?: { readonly value: number; readonly source: Source };
+}
+
 export interface MergeResult {
   /** Плоская карта «путь → значение» после слияния всех слоёв. */
   readonly values: ReadonlyMap<string, unknown>;
@@ -38,6 +56,8 @@ export interface MergeResult {
   readonly provenance: ReadonlyMap<string, Source>;
   /** Вклад каждого источника в объединяемые списки. */
   readonly denyContributions: ReadonlyMap<string, readonly DenyContribution[]>;
+  /** Поднятые и отклонённые потолки по пути ключа. */
+  readonly ceilings: ReadonlyMap<string, readonly CeilingNote[]>;
 }
 
 /** Путь ключа, в котором величина задаётся в токенах. */
@@ -66,6 +86,8 @@ const DURATION_VALUED = new Set([
   // становится красной, и предел на один вызов источника.
   'project.knowledge.stale_after',
   'project.knowledge.timeout',
+  // Предел одного хука уведомления: зависший канал не держит прогон.
+  'notify.timeout',
 ]);
 
 /** Путь ключа, в котором величина задаётся деньгами. */
@@ -188,6 +210,12 @@ export interface MergeOptions {
    * лечь, запись слоя снимает все листья одноимённой записи нижних слоёв.
    */
   readonly replaceWhole?: readonly string[];
+  /**
+   * Вправе ли слой поднять потолок `path` над нижними слоями. Отвечает
+   * вызывающий, знающий, какой из слоёв — домашний конфиг пользователя: только
+   * ему и дано, остальным потолки остаются tighten-only.
+   */
+  readonly raises?: (path: string, source: Source) => boolean;
 }
 
 /**
@@ -196,12 +224,13 @@ export interface MergeOptions {
  * Обычные значения перекрываются по порядку слоёв. Списки запретов
  * объединяются — политика, которую отменяет тот, кого она ограничивает, не
  * политика. Потолки берутся строжайшие: нижний слой может ужесточить, но не
- * ослабить.
+ * ослабить; исключение — слой, которому `raises` разрешает поднять потолок.
  */
 export function mergeLayers(layers: readonly Layer[], options: MergeOptions): MergeResult {
   const values = new Map<string, unknown>();
   const provenance = new Map<string, Source>();
   const denyContributions = new Map<string, DenyContribution[]>();
+  const ceilings = new Map<string, CeilingNote[]>();
 
   for (const layer of layers) {
     const leaves = flatten(layer.values);
@@ -236,12 +265,20 @@ export function mergeLayers(layers: readonly Layer[], options: MergeOptions): Me
 
       if (options.tightenOnly.includes(path)) {
         const existing = values.get(path);
-        if (
-          typeof existing === 'number' &&
-          typeof normalized === 'number' &&
-          existing <= normalized
-        ) {
-          continue;
+        if (typeof existing === 'number' && typeof normalized === 'number' && existing <= normalized) {
+          if (existing === normalized) continue;
+          const notes = ceilings.get(path) ?? [];
+          ceilings.set(path, notes);
+          if (options.raises?.(path, layer.source) !== true) {
+            notes.push({ kind: 'ignored', source: layer.source, value: normalized });
+            continue;
+          }
+          notes.push({
+            kind: 'raised',
+            source: layer.source,
+            value: normalized,
+            over: { value: existing, source: provenance.get(path) as Source },
+          });
         }
       }
 
@@ -250,5 +287,5 @@ export function mergeLayers(layers: readonly Layer[], options: MergeOptions): Me
     }
   }
 
-  return { values, provenance, denyContributions };
+  return { values, provenance, denyContributions, ceilings };
 }

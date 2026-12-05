@@ -174,6 +174,17 @@ export function jobScratchDir(paths: RunPaths, jobId: string): string {
 }
 
 /**
+ * Каталог логов сервиса работы: `stdout.log` и `stderr.log` процесса сервиса.
+ * Участник цикла поднимает сервисы заново на каждом проходе, и у прохода свой
+ * уровень — внутри каталога сервиса, чтобы имя сервиса не спорило с именем
+ * прохода.
+ */
+export function serviceLogDir(paths: RunPaths, jobId: string, service: string, loopPass?: number): string {
+  const dir = join(jobDir(paths, jobId), 'services', service);
+  return loopPass === undefined ? dir : join(dir, passDirName(loopPass));
+}
+
+/**
  * Каталог шага: числовой префикс задаёт порядок при просмотре, адресация в
  * командах и состоянии идёт по идентификатору.
  */

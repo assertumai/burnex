@@ -5,7 +5,7 @@ import { hrefForRoute } from '../../../src/parts/ui/routes.ts';
 import { declaration } from '../../../src/parts/ui/screens/navigation/declaration.ts';
 import { Navigation } from '../pages/Navigation';
 import { useRoutes } from '../router';
-import { Icon } from '@burnex/ui';
+import { Icon, Tooltip } from '@burnex/ui';
 import { NAV_ACTIONS, SCREEN, type NavActionProps } from '@burnex/slots';
 
 /**
@@ -13,25 +13,26 @@ import { NAV_ACTIONS, SCREEN, type NavActionProps } from '@burnex/slots';
  * «Navigation». Ссылка — адрес действующего маршрута на этот экран; маршрут
  * выключен (`enabled: false`) — кнопки нет, это решение пользователя.
  */
-function CustomizeMenuAction({ navigate }: NavActionProps): JSX.Element | null {
+function CustomizeMenuAction({ navigate, compact }: NavActionProps): JSX.Element | null {
   const { table } = useRoutes();
   const route = table.find((candidate) => candidate.target.kind === 'screen' && candidate.target.id === declaration.id);
   const href = route === undefined ? undefined : hrefForRoute(route);
   if (href === undefined) return null;
   return (
-    <a
-      className="sidebar-action"
-      href={href}
-      aria-label="Customize menu"
-      title="Customize menu"
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey) return;
-        event.preventDefault();
-        navigate(href);
-      }}
-    >
-      <Icon name="sliders-horizontal" size={16} />
-    </a>
+    <Tooltip content="Customize menu" side={compact ? 'right' : 'top'} decorative>
+      <a
+        className="sidebar-action"
+        href={href}
+        aria-label="Customize menu"
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey) return;
+          event.preventDefault();
+          navigate(href);
+        }}
+      >
+        <Icon name="sliders-horizontal" size={16} />
+      </a>
+    </Tooltip>
   );
 }
 

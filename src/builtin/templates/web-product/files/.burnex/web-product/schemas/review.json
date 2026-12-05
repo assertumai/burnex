@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QA review verdict",
+  "type": "object",
+  "properties": {
+    "verdict": { "enum": ["approve", "changes_requested"] },
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": { "enum": ["critical", "major", "minor"] },
+          "area": { "type": "string" },
+          "evidence": { "type": "string" },
+          "fix": { "type": "string" }
+        },
+        "required": ["severity", "area", "evidence", "fix"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["verdict", "summary", "findings"],
+  "additionalProperties": false
+}

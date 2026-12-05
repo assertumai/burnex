@@ -1,16 +1,41 @@
 import { BurnexError } from '../errors.js';
+import { usageLine } from './help.js';
+import { suggest } from './suggest.js';
 import type { CommandSpec, ParsedArgs } from './types.js';
 
 /**
  * Разбор аргументов командной строки. Внешний разборщик не заводится
- * сознательно: набор форм у stepcast закрытый, а лишняя зависимость в пакете,
+ * сознательно: набор форм у burnex закрытый, а лишняя зависимость в пакете,
  * который должен ставиться одной командой, стоит дороже сотни строк здесь.
+ *
+ * Отказ разбора короток: что не так, ближайшее похожее имя и куда смотреть
+ * за перечнем, — а не вся справка: строка об ошибке, после которой идёт
+ * сотня строк, уезжает за край экрана.
  */
 
 // Типы описания команды живут в ядре: ими пользуется контракт плагина, а
 // ядру запрещено зависеть от поверхности. Здесь они реэкспортируются, чтобы
 // потребители внутри `src/cli` импортировали их привычным путём.
-export type { CliIo, CommandSpec, FlagKind, FlagSpec, ParsedArgs } from './types.js';
+export type { CliIo, CommandGroup, CommandSpec, FlagKind, FlagSpec, ParsedArgs } from './types.js';
+export { usage } from './help.js';
+
+/** Формы запроса справки на месте команды или среди её аргументов. */
+const HELP_TOKENS: ReadonlySet<string> = new Set(['--help', '-h', '-help']);
+
+export function isHelpToken(token: string | undefined): boolean {
+  return token !== undefined && HELP_TOKENS.has(token);
+}
+
+/** Отказ на неизвестном имени команды — с ближайшими именами таблицы и указанием на обзор. */
+export function unknownCommandError(command: string, commands: Readonly<Record<string, CommandSpec>>): BurnexError {
+  const near = suggest(command, Object.keys(commands));
+  return new BurnexError(`Неизвестная команда: ${command}`, {
+    hint: [
+      ...(near.length === 0 ? [] : [`Возможно, вы имели в виду: ${near.join(', ')}`]),
+      'Перечень команд: burnex help',
+    ].join('\n'),
+  });
+}
 
 function normalizeFlagName(token: string): string {
   return token.replace(/^--?/, '');
@@ -22,14 +47,12 @@ export function parseArgs(
 ): ParsedArgs {
   const [command, ...rest] = argv;
 
-  if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
-    throw new BurnexError('Не указана команда', { hint: usage(commands) });
+  if (command === undefined) {
+    throw new BurnexError('Не указана команда', { hint: 'Перечень команд: burnex help' });
   }
 
   const spec = commands[command];
-  if (spec === undefined) {
-    throw new BurnexError(`Неизвестная команда: ${command}`, { hint: usage(commands) });
-  }
+  if (spec === undefined) throw unknownCommandError(command, commands);
 
   const positional: string[] = [];
   const flags: Record<string, string | number | boolean | Record<string, string>> = {};
@@ -48,8 +71,17 @@ export function parseArgs(
 
     const flagSpec = spec.flags?.[name];
     if (flagSpec === undefined) {
+      const known = Object.keys(spec.flags ?? {});
+      const near = suggest(name, known);
       throw new BurnexError(`Неизвестный флаг --${name} у команды ${command}`, {
-        hint: usage(commands, command),
+        hint: [
+          near.length > 0
+            ? `Возможно, вы имели в виду: ${near.map((flag) => `--${flag}`).join(', ')}`
+            : known.length === 0
+              ? `У команды ${command} нет флагов`
+              : `Флаги команды: ${known.map((flag) => `--${flag}`).join(', ')}`,
+          `Справка: burnex help ${command}`,
+        ].join('\n'),
       });
     }
 
@@ -98,25 +130,9 @@ export function parseArgs(
   if (positional.length > expected.length) {
     throw new BurnexError(
       `Команда ${command} принимает не больше ${expected.length} позиционных аргументов, получено ${positional.length}`,
-      { hint: usage(commands, command) },
+      { hint: [`Использование: ${usageLine(command, spec)}`, `Справка: burnex help ${command}`].join('\n') },
     );
   }
 
   return { command, positional, flags };
-}
-
-export function usage(
-  commands: Readonly<Record<string, CommandSpec>>,
-  only?: string,
-): string {
-  const lines: string[] = [];
-  for (const [name, spec] of Object.entries(commands)) {
-    if (only !== undefined && only !== name) continue;
-    const args = (spec.positional ?? []).map((item) => `<${item}>`).join(' ');
-    lines.push(`  burnex ${name}${args === '' ? '' : ` ${args}`} — ${spec.description}`);
-    for (const [flag, flagSpec] of Object.entries(spec.flags ?? {})) {
-      lines.push(`      --${flag} — ${flagSpec.description}`);
-    }
-  }
-  return lines.join('\n');
 }

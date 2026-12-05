@@ -5,7 +5,9 @@ description: Готовые пайплайны из каталога examples/ �
 
 import { LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-Все примеры лежат в [examples/](https://github.com/assertumai/burnex/tree/main/examples) и проходят `burnex lint`. Запуск — `burnex run examples/<имя>/burnex.yml` из корня проекта.
+Все примеры лежат в [examples/](https://github.com/assertumai/burnex/tree/main/examples) и проходят `burnex lint` — некоторые со входом или плагином бэкенда, как перечисляет [examples/README.md](https://github.com/assertumai/burnex/blob/main/examples/README.md). Запуск — `burnex run examples/<имя>/burnex.yml` из корня проекта.
+
+Крупные готовые пайплайны поставляются не примерами, а шаблонами: `burnex init --list-templates` перечисляет их, `burnex init --template <имя>` разворачивает в проект — см. [первый прогон](/burnex/ru/start/first-run/#начать-с-шаблона).
 
 <CardGrid>
 	<LinkCard
@@ -37,6 +39,16 @@ import { LinkCard, CardGrid } from '@astrojs/starlight/components';
 		title="acceptance — цикл until"
 		description="Детерминированный цикл: ровно две итерации, проверка журнала скриптом."
 		href="https://github.com/assertumai/burnex/tree/main/examples/acceptance"
+	/>
+	<LinkCard
+		title="preview — сервис и живое превью"
+		description="Сервис работы поднимает превью на свободном порту; прогон ждёт человека, и превью живо, пока он решает. Без вызовов модели."
+		href="https://github.com/assertumai/burnex/tree/main/examples/preview"
+	/>
+	<LinkCard
+		title="fanout — матрица, выходы шагов, выражения"
+		description="Статическая матрица по входу через запятую, передача выхода шага следующему и условия с in, contains и len. Только скрипты."
+		href="https://github.com/assertumai/burnex/tree/main/examples/fanout"
 	/>
 	<LinkCard
 		title="packages и plugins — расширение"

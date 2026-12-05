@@ -1,23 +1,63 @@
 /*
  * Экран очереди: раздел на проект — короткое имя проекта заголовком, полный
- * путь моноширинной строкой под ним, чтобы одинаково названные каталоги
- * разных корней различались, не занимая заголовок целым путём.
+ * путь приглушённой строкой под ним. В строке — заголовок пункта первым,
+ * слаг тихо под ним; группа, дорожка и ход работы — приглушённым кеглем.
  */
-.backlog-section { margin-top: 1.4rem; }
-.backlog-section:first-of-type { margin-top: 0; }
+.backlog-section-path { display: block; max-width: 40rem; font-size: var(--text-xs); }
 
-.backlog-section-head { display: flex; flex-direction: column; gap: .15rem; margin-bottom: .6rem; }
-.backlog-section-title { font-size: .95rem; font-weight: 650; margin: 0; }
-.backlog-section-path { overflow-wrap: anywhere; }
+.backlog-toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-5); }
+.backlog-filter { min-width: 10rem; max-width: 14rem; }
+.backlog-toolbar-summary { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-size: var(--text-sm); color: var(--muted-foreground); }
 
-/* Меню фильтра ограничено той же шириной, что у прочих фильтров витрины (`.filters select`). */
-.backlog-filter { max-width: 14rem; }
+.backlog-table .sc-table-cell { vertical-align: top; }
+.backlog-plan { width: 3rem; color: var(--muted-foreground); }
+.backlog-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.backlog-sort:hover { color: var(--foreground); }
 
-/* Свёрнутая подробность заголовка: сам заголовок — строка, `why` и `done_when` — под ним. */
-.backlog-title summary { cursor: pointer; }
-.backlog-title .note { margin-top: .3rem; }
+.backlog-item-cell { min-width: 16rem; }
+.backlog-title summary { display: flex; align-items: flex-start; gap: .3rem; cursor: pointer; list-style: none; font-weight: 500; }
+.backlog-title summary::-webkit-details-marker { display: none; }
+.backlog-chevron { flex: none; margin-top: .2rem; color: var(--muted-foreground); transition: transform var(--duration-fast); }
+.backlog-title[open] .backlog-chevron { transform: rotate(90deg); }
+.backlog-title-body { margin: var(--space-2) 0 var(--space-1) 1.2rem; display: grid; gap: .15rem; font-size: var(--text-sm); }
+.backlog-title-body dt { color: var(--muted-foreground); font-size: var(--text-xs); }
+.backlog-title-body dd { margin: 0 0 var(--space-2); max-width: 44rem; }
+.backlog-slug { display: block; margin-left: 1.2rem; font-family: var(--mono); font-size: var(--text-xs); color: var(--muted-foreground); }
 
-/* Владелец взятого пункта и предупреждение о блокировке очереди: общие для «Backlog» и «Scrum». */
-.backlog-owner { margin-left: .5rem; }
-.backlog-lock { margin-bottom: .6rem; }
+.backlog-quiet { font-size: var(--text-sm); color: var(--muted-foreground); }
+.backlog-quiet > span + span::before { content: ' · '; }
+.backlog-outcome { display: inline-flex; flex-direction: column; gap: .1rem; }
+.backlog-outcome > span + span::before { content: none; }
+.backlog-reason { color: var(--foreground); }
+
+/* Владелец взятого пункта и предупреждение о блокировке очереди: общие для «Backlog» и «Board». */
+.backlog-lock { margin-bottom: var(--space-3); }
 .backlog-lock p { margin: .25rem 0 0; }
+
+/* Диалог нового пункта: шире общего окна — в нём два абзаца текста. */
+.sc-dialog-content.backlog-new-item { width: min(34rem, calc(100vw - 2rem)); }
+.backlog-new-item-form { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.backlog-new-item-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+@media (max-width: 30rem) {
+  .backlog-new-item-row { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .backlog-toolbar-summary { margin-left: 0; }
+  .backlog-filter { flex: 1 1 9rem; max-width: none; }
+  .sc-table.backlog-table .sc-table-cell.backlog-plan { display: none; }
+  .backlog-slug { margin-left: 1.2rem; }
+}
+

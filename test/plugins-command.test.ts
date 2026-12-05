@@ -24,7 +24,7 @@ import { makeProject, MINIMAL_PIPELINE, withHome, type Project } from './helpers
 const DOMAIN_COMMAND_NAMES = new Set([
   'run', 'resume', 'lint', 'status', 'logs', 'diff', 'decide', 'usage',
   'context', 'schema', 'gc', 'apply', 'propose', 'backlog', 'knowledge',
-  'merge-lanes', 'assert-clean', 'project',
+  'merge-lanes', 'assert-clean', 'project', 'runs', 'cancel',
 ]);
 
 /**
@@ -104,9 +104,9 @@ describe('plugin-tree: burnex plugins печатает дерево со сло�
     const lines = outcome.stdout.split('\n');
     // Пять колонок дерева — на прежних четырёх строках. Первой стоит строка
     // `pipeline` (design.md `pipeline-owns-services`, Решение 1) с объявленными
-    // сервисами; каждая из девяти строк-потребителей движка (`backend-claude`,
+    // сервисами; каждая из десяти строк-потребителей движка (`backend-claude`,
     // `predicates`, `step-run`, `step-uses`, `step-script`, `step-agent`,
-    // `step-review`, `step-discuss`, `step-decision`) названа и запрошенным сервисом, и своим вкладом
+    // `step-review`, `step-discuss`, `step-decision`, `step-merge-trees`) названа и запрошенным сервисом, и своим вкладом
     // (Решение 2); следом — 25 строк команд (`cli-commands-as-rows`,
     // Решение 1), каждая со своим вкладом `commands: <имя>`, а доменные —
     // ещё и запрошенными сервисами пайплайна. Раздел встроенного вне строк
@@ -146,12 +146,15 @@ describe('plugin-tree: burnex plugins печатает дерево со сло�
     assert.match(lines[26] ?? '', /^10\s+step-decision\s+встроенный\s+burnex:step-decision\s+действует$/);
     assert.equal(lines[27], '    сервисы запрошены: steps (разрешён)');
     assert.equal(lines[28], '    вклады: steps: decision');
-    assert.match(lines[29] ?? '', /^11\s+secret-providers\s+встроенный\s+burnex:secret-providers\s+действует$/);
-    assert.equal(lines[30], '    сервисы запрошены: secretProviders (разрешён)');
-    assert.equal(lines[31], '    вклады: secretProviders: env-file, keychain');
+    assert.match(lines[29] ?? '', /^11\s+step-merge-trees\s+встроенный\s+burnex:step-merge-trees\s+действует$/);
+    assert.equal(lines[30], '    сервисы запрошены: steps (разрешён)');
+    assert.equal(lines[31], '    вклады: steps: merge_trees');
+    assert.match(lines[32] ?? '', /^12\s+secret-providers\s+встроенный\s+burnex:secret-providers\s+действует$/);
+    assert.equal(lines[33], '    сервисы запрошены: secretProviders (разрешён)');
+    assert.equal(lines[34], '    вклады: secretProviders: env-file, keychain');
 
-    let cursor = 32;
-    let place = 12;
+    let cursor = 35;
+    let place = 13;
     for (const row of COMMAND_ROWS) {
       cursor = assertCommandRowLines(lines, cursor, place, row.command.name);
       place += 1;
@@ -239,7 +242,7 @@ describe('plugin-tree: отказ загрузки не заслоняет де�
     const lines = outcome.stdout.split('\n');
     // Вклады соседних строк по-прежнему называются — отказ одной строки не
     // теряет их (`plugin-introspection`, «Осмотр после отказа загрузки»); за
-    // строкой `pipeline` и девятью строками-потребителями идёт явная строка
+    // строкой `pipeline` и десятью строками-потребителями идёт явная строка
     // `./plugins/нет.mjs` (отказавшая, останавливает применение — строка не
     // каталожная), а следом — вторая явная строка и все 25 строк команд:
     // применение до них не дошло, каждая напечатана «не загружалась».
@@ -264,15 +267,17 @@ describe('plugin-tree: отказ загрузки не заслоняет де�
     assert.equal(lines[25], '    вклады: steps: discuss');
     assert.match(lines[26] ?? '', /действует/);
     assert.equal(lines[28], '    вклады: steps: decision');
-    assert.match(lines[29] ?? '', /действует/); // secret-providers
-    assert.equal(lines[31], '    вклады: secretProviders: env-file, keychain');
+    assert.match(lines[29] ?? '', /действует/); // step-merge-trees
+    assert.equal(lines[31], '    вклады: steps: merge_trees');
+    assert.match(lines[32] ?? '', /действует/); // secret-providers
+    assert.equal(lines[34], '    вклады: secretProviders: env-file, keychain');
 
     // Семя дерева называет строки команд наравне со строками движка
     // (`resolveConfig`, `reservedRowIds`) — они стоят в дереве раньше явных
     // строк ключа `plugins`, и применяются успешно: отказавшая явная строка
     // ещё не встретилась.
-    let cursor = 32;
-    let place = 12;
+    let cursor = 35;
+    let place = 13;
     for (const row of COMMAND_ROWS) {
       cursor = assertCommandRowLines(lines, cursor, place, row.command.name);
       place += 1;
@@ -672,6 +677,11 @@ async function withDaemon<T>(
   const port = portOf(server);
 
   try {
+    // Первый `fetch` процесса поднимает HTTP-клиент Node — на занятой машине
+    // это сотни миллисекунд из секундного срока, который команда даёт демону.
+    // Разогрев здесь же заодно убеждается, что подставной демон отвечает:
+    // проверке нужен ответ демона, а не холодный старт клиента.
+    await (await fetch(`http://127.0.0.1:${port}/api/plugins`)).arrayBuffer();
     writeRecord(daemonPaths(project.home), { pid: process.pid, port, started_at: new Date().toISOString() });
     return { port, result: await run(port) };
   } finally {

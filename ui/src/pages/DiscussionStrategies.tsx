@@ -1,10 +1,11 @@
 import type { JSX } from 'react';
 
 import type { StrategyProblem } from '../api';
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input } from '@burnex/ui';
+import { Button, Icon, Input } from '@burnex/ui';
 import type { ProfileDraft } from './AgentsProfiles';
 import {
   CourseList,
+  EditorSection,
   Field,
   FieldError,
   LocalProfiles,
@@ -20,6 +21,7 @@ import {
   profileDraftsOf,
   promptedDraftOf,
   promptedValue,
+  RoleBlock,
   setRole,
   text,
   UsedBy,
@@ -122,9 +124,8 @@ export function discussionCourse(rounds: number): readonly string[] {
   ];
 }
 
-function RoleCard({ role, badge, description, draft, groups, tiers, problem, placeholder, onChange }: {
+function RoleCard({ role, description, draft, groups, tiers, problem, placeholder, onChange }: {
   readonly role: 'author' | 'aggregator';
-  readonly badge: string;
   readonly description: string;
   readonly draft: PromptedDraft;
   readonly groups: AgentGroups;
@@ -134,22 +135,13 @@ function RoleCard({ role, badge, description, draft, groups, tiers, problem, pla
   readonly onChange: (next: PromptedDraft) => void;
 }): JSX.Element {
   return (
-    <Card className={`strategy-${role}`}>
-      <CardHeader>
-        <div className="agent-card-head">
-          <CardTitle>{role}</CardTitle>
-          <Badge variant="secondary">{badge}</Badge>
-        </div>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <FieldError message={problem?.at === role ? problem.message : undefined} />
-        <ParticipantFields id={role} draft={draft} groups={groups} tiers={tiers} problem={problem} at={role}
-          onChange={(next) => onChange({ ...draft, ...next })} />
-        <TextOrFile id={`${role}-prompt`} label="prompt" value={draft.prompt} problem={problem} at={`${role}.prompt`}
-          placeholder={placeholder} onChange={(prompt) => onChange({ ...draft, prompt })} />
-      </CardContent>
-    </Card>
+    <RoleBlock className={`strategy-${role}`} title={role === 'author' ? 'Author' : 'Aggregator'} description={description}>
+      <FieldError message={problem?.at === role ? problem.message : undefined} />
+      <ParticipantFields id={role} draft={draft} groups={groups} tiers={tiers} problem={problem} at={role}
+        onChange={(next) => onChange({ ...draft, ...next })} />
+      <TextOrFile id={`${role}-prompt`} label="Prompt" value={draft.prompt} problem={problem} at={`${role}.prompt`}
+        placeholder={placeholder} onChange={(prompt) => onChange({ ...draft, prompt })} />
+    </RoleBlock>
   );
 }
 
@@ -165,71 +157,59 @@ export function DiscussionStrategyEditor({ draft, settings, strategy, problem, r
 
   return (
     <fieldset className="strategy-editor" disabled={readOnly}>
-      <Card className="strategy-mode">
-        <CardHeader>
-          <CardTitle>Course</CardTitle>
-          <CardDescription>Proposals, one draft, objections, defense, then the document.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Field label="rounds" htmlFor="discussion-rounds" error={errorAt(problem, 'rounds')}>
-            <div className="agent-field-row">
-              <input type="range" aria-label="rounds slider" min={DISCUSS_ROUNDS_RANGE.min} max={DISCUSS_ROUNDS_RANGE.max}
-                value={draft.rounds} onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
-              <Input id="discussion-rounds" type="number" className="mono strategy-number"
-                min={DISCUSS_ROUNDS_RANGE.min} max={DISCUSS_ROUNDS_RANGE.max} value={draft.rounds}
-                onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
-            </div>
-            <span className="small dim">Rounds of one author answer to all open blocking objections, then the participants&apos; replies; objections still open after them go to the aggregator as contested.</span>
-          </Field>
-          <CourseList steps={discussionCourse(draft.rounds)} label="How the discussion runs" />
-        </CardContent>
-      </Card>
+      <EditorSection title="Course" description="Proposals, one draft, objections, defense, then the document.">
+        <Field label="Rounds" htmlFor="discussion-rounds" error={errorAt(problem, 'rounds')}
+          help="Rounds of one author answer to all open blocking objections, then the participants' replies; objections still open after them go to the aggregator as contested.">
+          <div className="strategy-rounds">
+            <input type="range" aria-label="rounds slider" min={DISCUSS_ROUNDS_RANGE.min} max={DISCUSS_ROUNDS_RANGE.max}
+              value={draft.rounds} onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
+            <Input id="discussion-rounds" type="number" className="mono strategy-number"
+              min={DISCUSS_ROUNDS_RANGE.min} max={DISCUSS_ROUNDS_RANGE.max} value={draft.rounds}
+              onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
+          </div>
+        </Field>
+        <CourseList steps={discussionCourse(draft.rounds)} label="How the discussion runs" />
+      </EditorSection>
 
-      <RoleCard role="author" badge="drafts" groups={groups} tiers={tiers} problem={problem} draft={draft.author}
-        description="Does not propose: merges the proposals into one draft with decision points and diagrams, then defends it."
-        placeholder="How to merge the proposals — optional"
-        onChange={(author) => onChange({ ...draft, author })} />
-
-      <RoleCard role="aggregator" badge="document" groups={groups} tiers={tiers} problem={problem} draft={draft.aggregator}
-        description="Decides the contested points and writes the document by the step's output schema; says whether the result is agreed."
-        placeholder="How to weigh the objections — optional"
-        onChange={(aggregator) => onChange({ ...draft, aggregator })} />
-
-      <h2 className="strategy-section">Participants</h2>
-      <FieldError message={problem?.at === 'participants' ? problem.message : undefined} />
-      <div className="agent-cards">
-        {draft.participants.map((participant, index) => (
-          <Card className="agent-card" key={index}>
-            <CardHeader>
-              <div className="agent-card-head">
-                <CardTitle>{participant.id.trim() === '' ? 'New participant' : participant.id}</CardTitle>
+      <EditorSection title="Participants" count={draft.participants.length}>
+        <FieldError message={problem?.at === 'participants' ? problem.message : undefined} />
+        <div className="strategy-cards">
+          {draft.participants.map((participant, index) => (
+            <RoleBlock key={index} title={participant.id.trim() === '' ? 'New participant' : participant.id}
+              actions={
                 <Button variant="ghost" size="sm" onClick={() => setParticipant(index, undefined)} aria-label={`Remove participant ${participant.id}`}>
+                  <Icon name="x" size={14} />
                   Remove
                 </Button>
-              </div>
+              }>
               <FieldError message={problem?.at === `participants.${index}` ? problem.message : undefined} />
-            </CardHeader>
-            <CardContent>
-              <Field label="id" htmlFor={`participant-${index}-id`} error={errorAt(problem, `participants.${index}.id`)}>
+              <Field label="Id" htmlFor={`participant-${index}-id`} error={errorAt(problem, `participants.${index}.id`)}>
                 <Input id={`participant-${index}-id`} className="mono" value={participant.id} placeholder="pragmatist"
                   onChange={(event) => setParticipant(index, { ...participant, id: event.target.value })} />
               </Field>
               <ParticipantFields id={`participant-${index}`} draft={participant} groups={groups} tiers={tiers} problem={problem}
                 at={`participants.${index}`} onChange={(next) => setParticipant(index, { ...participant, ...next })} />
-              <TextOrFile id={`participant-${index}-focus`} label="focus" value={participant.focus} problem={problem}
+              <TextOrFile id={`participant-${index}-focus`} label="Focus" value={participant.focus} problem={problem}
                 at={`participants.${index}.focus`} placeholder="What this participant optimizes for"
                 onChange={(focus) => setParticipant(index, { ...participant, focus })} />
-            </CardContent>
-          </Card>
-        ))}
-        <Card className="agent-card strategy-add">
-          <CardContent>
-            <Button variant="outline" onClick={() => onChange({ ...draft, participants: [...draft.participants, emptyDiscussParticipant()] })}>
-              Add participant
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+            </RoleBlock>
+          ))}
+        </div>
+        <Button variant="secondary" size="sm" className="strategy-add" onClick={() => onChange({ ...draft, participants: [...draft.participants, emptyDiscussParticipant()] })}>
+          <Icon name="plus" size={14} />
+          Add participant
+        </Button>
+      </EditorSection>
+
+      <RoleCard role="author" groups={groups} tiers={tiers} problem={problem} draft={draft.author}
+        description="Does not propose: merges the proposals into one draft with decision points and diagrams, then defends it."
+        placeholder="How to merge the proposals — optional"
+        onChange={(author) => onChange({ ...draft, author })} />
+
+      <RoleCard role="aggregator" groups={groups} tiers={tiers} problem={problem} draft={draft.aggregator}
+        description="Decides the contested points and writes the document by the step's output schema; says whether the result is agreed."
+        placeholder="How to weigh the objections — optional"
+        onChange={(aggregator) => onChange({ ...draft, aggregator })} />
 
       <LocalProfiles draft={draft} settings={settings} strategy={strategy} problem={problem} onChange={onChange} />
       <UsedBy strategy={strategy} stepKind="discuss:" navigate={navigate} />
@@ -239,8 +219,10 @@ export function DiscussionStrategyEditor({ draft, settings, strategy, problem, r
 
 export const DISCUSSION_STRATEGY_KIND: StrategyKindUi<DiscussionDraft> = {
   title: 'Discussion strategies',
-  description: <>Who proposes, drafts and decides in a <code>discuss:</code> step, with which agent, and how many defense rounds. A project strategy wins over yours of the same name.</>,
+  description: <>Who proposes, drafts and decides in a <code>discuss:</code> step. A project strategy wins over yours of the same name.</>,
+  icon: 'messages-square',
   emptyTitle: 'No discussion strategies yet',
+  emptyDescription: <>A discussion strategy names the participants of a <code>discuss:</code> step, the author, the aggregator and the defense rounds.</>,
   layerDir: 'discussion-strategies',
   namePlaceholder: 'design-panel',
   api: '/api/discussion-strategies',
@@ -265,7 +247,6 @@ export function DiscussionStrategies(props: {
   readonly name: string | undefined;
   readonly onSelectName: (name: string | undefined) => boolean;
   readonly navigate: (href: string) => void;
-  readonly confirm?: (message: string) => boolean;
 }): JSX.Element {
   return <StrategiesPage kind={DISCUSSION_STRATEGY_KIND} {...props} />;
 }

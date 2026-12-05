@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { mergeToolOutcomes, parseTranscript, type TranscriptEntry } from '../src/parts/ui/transcript.js';
+import { mergeToolOutcomes, parseTranscript, toolSummary, trajectory, type TranscriptEntry } from '../src/parts/ui/transcript.js';
 
 /**
  * Образцы строк — той же формы, что пишет `adapter.parseLine`
@@ -139,9 +139,28 @@ describe('ui-transcript: разбор потока в ход шага', () => {
     assert.deepEqual(entries, [
       { kind: 'raw', line: truncatedFirstLine },
       { kind: 'raw', line: notJson },
-      { kind: 'raw', line: unknownRecord },
+      { kind: 'raw', line: unknownRecord, service: true },
       { kind: 'result', text: 'Готово.' },
     ]);
+  });
+
+  it('служебные записи настоящего CLI помечены служебными и доходят до хода с той же пометкой', () => {
+    const rateLimit = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } });
+    const thinkingTokens = JSON.stringify({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: 50 });
+    const summary = JSON.stringify({ type: 'system', subtype: 'post_turn_summary', status_category: 'completed' });
+
+    const { entries } = parseTranscript(stream([thinkingTokens, REPLY_LINE, rateLimit, summary, RESULT_LINE]));
+
+    assert.deepEqual(
+      entries.map((entry) => (entry.kind === 'raw' ? entry.service : entry.kind)),
+      [true, 'reply', true, true, 'result'],
+    );
+    const view = trajectory(entries);
+    assert.equal(view.turns.length, 1);
+    assert.deepEqual(
+      view.turns[0]?.items.map((item) => (item.kind === 'raw' ? item.service : item.kind)),
+      [true, 'text', true, true],
+    );
   });
 
   it('результат вызова без своего вызова и вызов без результата остаются отдельными записями', () => {
@@ -214,5 +233,45 @@ describe('ui-transcript: сведение вызова с исходом', () =>
     assert.equal(merged.length, 1);
     assert.equal(merged[0]?.kind, 'tool_call');
     if (merged[0]?.kind === 'tool_call') assert.equal(merged[0].outcome?.isError, false);
+  });
+});
+
+describe('ui-transcript: ход по репликам', () => {
+  const entries: readonly TranscriptEntry[] = [
+    { kind: 'session', data: { model: 'm' } },
+    { kind: 'reply', text: 'думаю', thinking: true },
+    { kind: 'reply', text: 'Читаю', thinking: false },
+    { kind: 'tool_call', callId: 'a', name: 'Read', input: { file_path: 'a.ts' } },
+    { kind: 'tool_call', callId: 'b', name: 'Read', input: { file_path: 'b.ts' } },
+    { kind: 'tool_call', callId: 'c', name: 'Bash', input: { command: 'npm test\n--watch' } },
+    { kind: 'reply', text: 'Готово', thinking: false },
+    { kind: 'result', text: 'итог', isError: false, data: {} },
+  ] as never;
+
+  it('реплика начинается там, где модель снова говорит после вызовов; подряд идущие вызовы одного инструмента — группой', () => {
+    const view = trajectory(entries);
+    assert.equal(view.toolCalls, 3);
+    assert.equal(view.result?.text, 'итог');
+    assert.deepEqual(
+      view.turns.map((turn) => [turn.number, turn.items.map((item) => (item.kind === 'tools' ? `${item.name}×${item.calls.length}` : item.kind))]),
+      [
+        [1, ['thinking', 'text', 'Read×2', 'Bash×1']],
+        [2, ['text']],
+      ],
+    );
+  });
+
+  it('ключи элементов — номера записей: дописанный поток не меняет прежних', () => {
+    const before = trajectory(entries.slice(0, 5)).turns[0]?.items.map((item) => item.key);
+    const after = trajectory(entries).turns[0]?.items.map((item) => item.key).slice(0, before?.length);
+    assert.deepEqual(after, before);
+  });
+
+  it('главный аргумент вызова — одной строкой', () => {
+    assert.equal(toolSummary({ file_path: 'src/a.ts', limit: 10 }), 'src/a.ts');
+    assert.equal(toolSummary({ command: 'npm test\n--watch' }), 'npm test');
+    assert.equal(toolSummary({ todos: [{}, {}, {}] }), '3 items');
+    assert.equal(toolSummary({ anything: 'first' }), 'first');
+    assert.equal(toolSummary({ n: 1 }), '');
   });
 });

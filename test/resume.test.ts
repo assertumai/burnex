@@ -24,7 +24,9 @@ import {
 import type { BackendAdapter } from '../src/parts/pipeline/backend/types.js';
 import { runPipeline, type RunResult } from '../src/parts/pipeline/run/runner.js';
 import type { StepRecord } from '../src/parts/pipeline/run/journal/schema.js';
-import { makeProject, type Project } from './helpers.js';
+import { builtinRegistry } from '../src/parts/builtin.js';
+import { writeDecisionRecord } from '../src/parts/pipeline/run/journal/writer.js';
+import { makeProject, waitFor, type Project } from './helpers.js';
 import { tempDir } from './tmp.js';
 
 interface Bed {
@@ -300,12 +302,58 @@ jobs:
 
 describe('run-resume: гранулярность по режиму сессии', () => {
   // Сценарий: «Общая сессия повторяется целиком»
-  it('огрубляет план до работы целиком при session: shared', async () => {
+  it('огрубляет план до работы целиком при session: shared с шагом агента', async () => {
     const b = bed({
       'burnex.yml': `
 version: 1
 kind: pipeline
 name: общая-сессия
+jobs:
+  работа:
+    session: shared
+    inputs: [сырьё.txt]
+    steps:
+      - id: первый
+        agent: fake
+        prompt: "Первый"
+        expect: [{ exit_code: 0 }]
+      - id: второй
+        run: [sh, -c, 'test -f маркер.txt']
+        expect: [{ exit_code: 0 }]
+`,
+    });
+    b.project.write('сырьё.txt', 'вход');
+    const config = configWithFakeSessions(b, true);
+    const backend = createFakeBackend({ lines: [initLine(), resultLine({ text: 'ок' })] });
+
+    const first = await runPipeline({
+      expanded: expandPipeline({ pipelinePath: b.project.path('burnex.yml'), config }),
+      config,
+      projectRoot: b.project.root,
+      cwd: b.project.root,
+      adapterFor: () => backend.adapter,
+    });
+    assert.equal(first.status, 'failed');
+    b.project.write('маркер.txt', 'есть');
+
+    const { plan } = planResume({ cwd: b.project.root, config, source: readSourceRun(first.journal.paths) });
+    assert.deepEqual(decisions(plan), {
+      'работа/первый': 'rerun',
+      'работа/второй': 'rerun',
+    });
+
+    // Сценарий: «Гранулярность объяснена»
+    const reason = (plan.steps[0]?.decision as { reason: string }).reason;
+    assert.match(reason, /session: shared/);
+  });
+
+  // Сценарий: «Общая сессия без агента повторяется с шага»
+  it('session: shared без шагов агента не огрубляет план и принимает --from <работа>/<шаг>', async () => {
+    const b = bed({
+      'burnex.yml': `
+version: 1
+kind: pipeline
+name: общая-сессия-без-агента
 jobs:
   работа:
     session: shared
@@ -326,14 +374,39 @@ jobs:
     b.project.write('маркер.txt', 'есть');
 
     const plan = planFor(b, first);
-    assert.deepEqual(decisions(plan), {
-      'работа/первый': 'rerun',
-      'работа/второй': 'rerun',
+    assert.equal(plan.steps.find((item) => item.step === 'первый')?.decision.kind, 'reuse');
+
+    const { plan: fromStep } = planResume({
+      cwd: b.project.root,
+      config: configOf(b),
+      source: readSourceRun(first.journal.paths),
+      from: 'работа/второй',
+    });
+    assert.equal(fromStep.steps.find((item) => item.step === 'первый')?.decision.kind, 'reuse');
+    assert.equal(fromStep.steps.find((item) => item.step === 'второй')?.decision.kind, 'rerun');
+  });
+
+  it('отказ --from <работа>/<шаг> в работе с общим диалогом агента называет готовую команду', async () => {
+    const b = bed({ 'burnex.yml': SESSION_CONTINUATION_PIPELINE }, { git: true });
+    const config = configWithFakeSessions(b, true);
+    const backend = createFakeBackend({ lines: [initLine(), resultLine({ text: 'ок' })] });
+    const first = await runPipeline({
+      expanded: expandPipeline({ pipelinePath: b.project.path('burnex.yml'), config }),
+      config,
+      projectRoot: b.project.root,
+      cwd: b.project.root,
+      adapterFor: () => backend.adapter,
     });
 
-    // Сценарий: «Гранулярность объяснена»
-    const reason = (plan.steps[0]?.decision as { reason: string }).reason;
-    assert.match(reason, /session: shared/);
+    assert.throws(
+      () => planResume({ cwd: b.project.root, config, source: readSourceRun(first.journal.paths), from: 'работа/второй' }),
+      (error: unknown) => {
+        const { message, hint } = error as { message: string; hint?: string };
+        assert.match(message, /общий диалог агента/);
+        assert.match(hint ?? '', /burnex resume [0-9a-f]+ --from работа$|burnex resume [0-9a-f]+ --from работа /);
+        return true;
+      },
+    );
   });
 
   // Сценарий: «Пошаговая сессия повторяется с шага»
@@ -2414,35 +2487,6 @@ jobs:
   });
 });
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Дождаться начала конкретного шага по журналу — так же надёжно на любой машине, как фиксированная пауза, но без гадания со сроком. */
-async function waitForStepStarted(
-  runsRoot: string,
-  projectRoot: string,
-  job: string,
-  step: string,
-  timeoutMs = 20_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      const started = readEvents(resolveRun(runsRoot, projectRoot)).some(
-        (event) => event.kind === 'step.started' && event.job === job && event.step === step,
-      );
-      if (started) return;
-    } catch {
-      // Журнал прогона ещё не создан — рано, пробуем снова.
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`шаг ${job}/${step} не начался за ${timeoutMs}мс`);
-    }
-    await sleep(10);
-  }
-}
-
 const FAKE_BACKEND_CONFIG: BackendConfig = {
   command: 'fake',
   enabled: true,
@@ -2491,11 +2535,12 @@ async function runFirstCanceledAtSecondStep(
   config: Project['config'],
   backendOptions: Partial<Parameters<typeof createFakeBackend>[0]> = {},
 ): Promise<{ readonly first: RunResult; readonly backend: ReturnType<typeof createFakeBackend> }> {
-  const backend = createFakeBackend({
-    lines: (index) => (index === 0 ? [initLine(), resultLine({ text: 'ок' })] : [initLine()]),
-    hangMs: (index) => (index === 0 ? 0 : 60_000),
+  const options = {
+    lines: (index: number) => (index === 0 ? [initLine(), resultLine({ text: 'ок' })] : [initLine()]),
+    hangMs: (index: number) => (index === 0 ? 0 : 60_000),
     ...backendOptions,
-  });
+  };
+  const backend = createFakeBackend(options);
 
   const controller = new AbortController();
   const firstPromise = runPipeline({
@@ -2507,11 +2552,20 @@ async function runFirstCanceledAtSecondStep(
     adapterFor: () => backend.adapter,
   });
 
-  await waitForStepStarted(b.runsRoot, b.project.root, 'работа', 'второй');
-  // `step.started` пишется до запуска бэкенда: без короткой паузы отмена
-  // порой опережает разбор потока и застаёт попытку до того, как её расход
-  // (`resultLine` во втором шаге) вообще дошёл до движка.
-  await sleep(150);
+  // Отмена — только когда движок уже прочёл весь поток второго шага: его
+  // строки (`init`, расход) и записи в дерево — то, что тесты ниже ждут от
+  // оборванной попытки. Ни `step.started` (он пишется до запуска процесса),
+  // ни пауза после него этого не гарантируют: под нагрузкой процесс не
+  // успевал даже стартовать. Поток в `stdout.log` пишется тем же куском, что
+  // уходит разбору, и разбор идёт раньше записи — полный файл значит, что
+  // строки уже разобраны.
+  const second = typeof options.lines === 'function' ? options.lines(1) : options.lines;
+  const expected = second.map((line) => `${line}\n`).join('');
+  assert.notEqual(expected, '', 'второму шагу нужен хотя бы один вывод, иначе ждать нечего');
+  await waitFor(() => {
+    const dir = findStepDir(resolveRun(b.runsRoot, b.project.root), 'работа', 'второй');
+    return dir !== undefined && readFileSync(join(dir, 'stdout.log'), 'utf8') === expected;
+  }, 'второй шаг выдал весь свой поток');
   controller.abort();
   const first = await firstPromise;
   return { first, backend };
@@ -3850,5 +3904,305 @@ jobs:
     assert.equal(dir?.adopted_from, undefined);
     assert.equal(readFileSync(join(dir?.path as string, 'плод.txt'), 'utf8'), 'от первой\n');
     assert.equal(readFileSync(join(dir?.path as string, 'второй.txt'), 'utf8'), 'от второй\n');
+  });
+});
+
+describe('run-resume: перезапуск по решению человека в работе с общим диалогом агента', () => {
+  it('шаг работы с общим диалогом расширяется до начала работы: журнал называет обе точки, возобновление встаёт', async () => {
+    const b = bed({
+      'burnex.yml': `
+version: 1
+kind: pipeline
+name: диалог-и-гейт
+jobs:
+  build:
+    session: shared
+    steps:
+      - id: draft
+        agent: fake
+        prompt: "Черновик"
+      - id: render
+        run: ["true"]
+      - id: look
+        decision:
+          prompt: так?
+          outcomes:
+            approve: continue
+            rebuild: { effect: restart }
+`,
+    });
+    const config = configWithFakeSessions(b, true);
+    const registry = builtinRegistry();
+    const backend = createFakeBackend({ lines: [initLine(), resultLine({ text: 'ок' })] });
+    const promise = runPipeline({
+      expanded: expandPipeline({ pipelinePath: b.project.path('burnex.yml'), config, registry }),
+      config,
+      projectRoot: b.project.root,
+      cwd: b.project.root,
+      registry,
+      decisionPollIntervalMs: 20,
+      adapterFor: () => backend.adapter,
+    });
+
+    let paths: ReturnType<typeof resolveRun> | undefined;
+    await waitFor(() => {
+      try {
+        paths = resolveRun(b.runsRoot, b.project.root);
+        return (readStatus(paths).awaiting?.length ?? 0) > 0;
+      } catch {
+        return false;
+      }
+    }, 'прогон ждёт решения');
+    const runPathsNow = paths as ReturnType<typeof resolveRun>;
+    const entry = readStatus(runPathsNow).awaiting?.[0];
+    // Шаги работы с общим диалогом по отдельности не предлагаются.
+    assert.deepEqual(
+      entry?.restart_targets?.map((target) => target.from),
+      ['build'],
+    );
+    writeDecisionRecord(runPathsNow, entry?.wait_id as string, { outcome: 'rebuild', restart_from: 'build/render' });
+
+    const first = await promise;
+    assert.equal(first.status, 'canceled');
+    assert.deepEqual(first.restart, { from: 'build' });
+    const applied = readEvents(first.journal.paths).find((event) => event.kind === 'decision.applied');
+    assert.equal(applied?.kind === 'decision.applied' ? applied.restart_from : undefined, 'build');
+    assert.equal(applied?.kind === 'decision.applied' ? applied.restart_requested : undefined, 'build/render');
+    const look = steps(first).find((step) => step.id === 'look');
+    assert.match(look?.reason ?? '', /перезапуск с build \(работа build ведёт общий диалог агента/);
+
+    // Возобновление с расширенной точки не отказывает — решение человека не
+    // обернулось отменой прогона.
+    const { plan } = planResume({
+      cwd: b.project.root,
+      config,
+      source: readSourceRun(first.journal.paths),
+      from: 'build',
+      registry,
+    });
+    assert.ok(plan.steps.every((item) => item.decision.kind === 'rerun'));
+  });
+});
+
+describe('run-resume: изолированный пайплайн без работы в каталоге запуска', () => {
+  // Воспроизводит отказ подсказки `burnex resume <прогон> --from check` в
+  // режиме `worktree`: ни одна работа не исполнялась в каталоге запуска, и
+  // сверка дерева брала за «конец прогона» конечный якорь изолированного
+  // дерева. Всё, что произвели изолированные работы, выглядело тогда правкой
+  // пользователя: `--from` выбрасывал `made.txt` из восстановления как чужую
+  // правку, а возобновление без `--from` объявляло результат `setup` тронутым
+  // и переисполняло всё. Прежние тесты изолированных режимов держали в
+  // пайплайне работу каталога запуска («нулевую») — её якорь и скрывал отказ.
+  const isolated = (mode: string, flag: string, check = ''): string => `
+version: 1
+kind: pipeline
+name: изолированный-без-cwd
+workspace: { mode: ${mode} }
+jobs:
+  setup:
+    steps:
+      - id: write
+        run: [sh, -c, 'echo made > made.txt']
+        expect: [{ exit_code: 0 }]
+  check:
+    needs: [setup]${check}
+    steps:
+      - id: test
+        run: [sh, -c, 'test -f made.txt && test -f ${flag}']
+        expect: [{ exit_code: 0 }]
+`;
+
+  const planOf = (b: Bed, first: RunResult, from?: string): ResumePlan =>
+    planResume({
+      cwd: b.project.root,
+      config: configOf(b),
+      source: readSourceRun(first.journal.paths),
+      ...(from === undefined ? {} : { from }),
+    }).plan;
+
+  const resumeWith = (b: Bed, first: RunResult, plan: ResumePlan): Promise<RunResult> =>
+    runPipeline({
+      expanded: expandPipeline({ pipelinePath: b.project.path('burnex.yml'), config: b.project.config }),
+      config: configOf(b),
+      projectRoot: b.project.root,
+      cwd: b.project.root,
+      resume: { plan, source: readSourceRun(first.journal.paths) },
+    });
+
+  for (const mode of ['worktree', 'copy']) {
+    it(`режим ${mode}: вывод переиспользованной работы не считается чужой правкой и восстанавливается`, async () => {
+      const flag = join(tempDir('флаг-'), 'ok.flag');
+      const b = bed({ 'burnex.yml': isolated(mode, flag) }, { git: true });
+
+      const first = await firstRun(b);
+      assert.equal(first.status, 'failed', 'проверке не хватает флага');
+      writeFileSync(flag, 'есть');
+
+      const plain = planOf(b, first);
+      assert.deepEqual(decisions(plain), { 'setup/write': 'reuse', 'check/test': 'rerun' });
+      assert.deepEqual(plain.ignoredEdits, []);
+      assert.deepEqual(
+        plain.restoreWorkspace.map((item) => ({ job: item.job, paths: item.paths })),
+        [{ job: 'setup', paths: ['made.txt'] }],
+      );
+
+      const fromCheck = planOf(b, first, 'check');
+      assert.deepEqual(decisions(fromCheck), { 'setup/write': 'reuse', 'check/test': 'rerun' });
+      assert.deepEqual(fromCheck.ignoredEdits, [], 'вывод самого прогона — не чужая правка выше точки');
+
+      const second = await resumeWith(b, first, fromCheck);
+      assert.equal(second.status, 'success', 'переисполненная проверка видит made.txt переиспользованной работы');
+      assert.equal(existsSync(b.project.path('made.txt')), false, 'каталог запуска не тронут');
+
+      const third = await resumeWith(b, first, planOf(b, first));
+      assert.equal(third.status, 'success', 'и возобновление без --from');
+    });
+  }
+
+  it('чужая правка того же пути в HEAD по-прежнему обесценивает шаг, а с --from игнорируется', async () => {
+    const flag = join(tempDir('флаг-'), 'ok.flag');
+    const b = bed({ 'burnex.yml': isolated('worktree', flag) }, { git: true });
+
+    const first = await firstRun(b);
+    assert.equal(first.status, 'failed');
+    writeFileSync(flag, 'есть');
+    b.project.write('made.txt', 'от человека\n');
+    execFileSync('git', ['-C', b.project.root, 'add', '-A'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', b.project.root, 'commit', '--quiet', '-m', 'правка'], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+    const plain = planOf(b, first);
+    assert.equal(plain.steps[0]?.decision.kind, 'rerun');
+    assert.match((plain.steps[0]?.decision as { reason: string }).reason, /результат шага тронут после завершения прогона \(made\.txt\)/);
+
+    const fromCheck = planOf(b, first, 'check');
+    assert.deepEqual(decisions(fromCheck), { 'setup/write': 'reuse', 'check/test': 'rerun' });
+    assert.deepEqual(fromCheck.ignoredEdits, ['made.txt']);
+
+    const second = await resumeWith(b, first, fromCheck);
+    assert.equal(second.status, 'success');
+    const tree = readStatus(second.journal.paths).jobs.find((job) => job.id === 'check')?.workspace?.path;
+    assert.equal(readFileSync(join(tree as string, 'made.txt'), 'utf8'), 'от человека\n', 'проигнорированная правка не откатывается');
+  });
+
+  it('--from <матрица> называет все экземпляры, и личные деревья экземпляров засеваются выводом переиспользованной работы', async () => {
+    const flag = join(tempDir('флаг-'), 'ok.flag');
+    const b = bed(
+      {
+        'burnex.yml': `
+version: 1
+kind: pipeline
+name: матрица-без-cwd
+workspace: { mode: worktree }
+jobs:
+  setup:
+    steps:
+      - id: write
+        run: [sh, -c, 'echo made > made.txt']
+        expect: [{ exit_code: 0 }]
+  check:
+    needs: [setup]
+    matrix: { lang: [en, ru] }
+    workspace: { tree: own }
+    steps:
+      - id: test
+        run: [sh, -c, 'test -f made.txt']
+        expect: [{ exit_code: 0 }]
+  final:
+    needs: [check]
+    steps:
+      - id: flag
+        run: [sh, -c, 'test -f ${flag}']
+        expect: [{ exit_code: 0 }]
+`,
+      },
+      { git: true },
+    );
+
+    const first = await firstRun(b);
+    assert.equal(first.status, 'failed');
+    assert.deepEqual(
+      readStatus(first.journal.paths).jobs.map((job) => [job.id, job.status]),
+      [['setup', 'success'], ['check-en', 'success'], ['check-ru', 'success'], ['final', 'failed']],
+      'экземпляры в личных деревьях видят вывод setup и на первом прогоне',
+    );
+    writeFileSync(flag, 'есть');
+
+    // Без точки экземпляры переиспользуются: их вывод — тоже не чужая правка.
+    assert.deepEqual(decisions(planOf(b, first)), {
+      'setup/write': 'reuse',
+      'check-en/test': 'reuse',
+      'check-ru/test': 'reuse',
+      'final/flag': 'rerun',
+    });
+
+    const plan = planOf(b, first, 'check');
+    assert.deepEqual(decisions(plan), {
+      'setup/write': 'reuse',
+      'check-en/test': 'rerun',
+      'check-ru/test': 'rerun',
+      'final/flag': 'rerun',
+    });
+    // Точкой стал первый экземпляр в порядке исполнения; остальные ниже него
+    // пересчитываются каскадом — как если бы каждый был назван по отдельности.
+    const reasons = plan.steps.filter((step) => step.job !== 'setup').map((step) => (step.decision as { reason: string }).reason);
+    assert.equal(reasons[0], 'указано --from check');
+    assert.deepEqual(plan.ignoredEdits, []);
+
+    const second = await resumeWith(b, first, plan);
+    assert.equal(second.status, 'success', 'переисполненные экземпляры видят made.txt переиспользованной setup');
+  });
+
+  // Корень прогонов внутри чужого репозитория (домашний каталог под git с
+  // dotfiles): рабочая копия режима `copy` отвечала «я рабочее дерево» от
+  // имени внешнего репозитория, её якоря уходили в его базу объектов, и
+  // возобновление из каталога проекта падало стеком «fatal: bad object».
+  for (const mode of ['copy', 'worktree']) {
+    it(`режим ${mode}: корень прогонов внутри чужого репозитория не перехватывает якоря`, async () => {
+      const flag = join(tempDir('флаг-'), 'ok.flag');
+      const outer = tempDir('внешний-');
+      for (const args of [
+        ['init', '--quiet', '--initial-branch=main'],
+        ['config', 'user.email', 'test@example.com'],
+        ['config', 'user.name', 'Тест'],
+        ['commit', '--quiet', '--allow-empty', '-m', 'внешний'],
+      ]) {
+        execFileSync('git', ['-C', outer, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      }
+      const b: Bed = { ...bed({ 'burnex.yml': isolated(mode, flag) }, { git: true }), runsRoot: join(outer, 'runs') };
+
+      const first = await firstRun(b);
+      assert.equal(first.status, 'failed');
+      const treeId = steps(first).find((step) => step.id === 'write')?.tree_id;
+      assert.ok(treeId !== undefined);
+      assert.doesNotThrow(
+        () => execFileSync('git', ['-C', b.project.root, 'cat-file', '-e', treeId], { stdio: ['ignore', 'pipe', 'pipe'] }),
+        'якорь записан в базу репозитория проекта',
+      );
+      writeFileSync(flag, 'есть');
+
+      const plan = planOf(b, first, 'check');
+      assert.deepEqual(decisions(plan), { 'setup/write': 'reuse', 'check/test': 'rerun' });
+      assert.deepEqual(plan.ignoredEdits, []);
+      const second = await resumeWith(b, first, plan);
+      assert.equal(second.status, 'success');
+    });
+  }
+
+  it('недоступный объект якоря — несравнимость, а не сбой git', () => {
+    const b = bed({ 'burnex.yml': isolated('copy', '/нет') }, { git: true });
+    const anchorer = createAnchorer({ dir: b.project.root, stateDir: tempDir('якорь-'), kind: 'git' });
+    try {
+      const comparison = anchorer.changedPaths({ kind: 'git', id: '1'.repeat(40) }, anchorer.capture());
+      assert.equal(comparison.comparable, false);
+    } finally {
+      anchorer.dispose();
+    }
+  });
+
+  it('--from с неизвестным именем по-прежнему отказывает и перечисляет работы', () => {
+    const b = bed({ 'burnex.yml': isolated('worktree', '/нет') }, { git: true });
+    return firstRun(b).then((first) => {
+      assert.throws(() => planOf(b, first, 'нет-такой'), /Работа нет-такой в пайплайне не объявлена/);
+    });
   });
 });

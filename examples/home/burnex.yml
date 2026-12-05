@@ -6,6 +6,7 @@ budget: { tokens: 1M, wallclock: 30m }  # потолок на весь прог�
 jobs:
   fix:
     until: { max_iterations: 3, check: [{ cmd: npm test }] }  # гейт кодом: тесты
+    budget: { tokens: 600k }                                  # свой потолок цикла
     steps:
       - id: repair
         agent: claude

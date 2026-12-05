@@ -5,7 +5,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 
 import type { Config } from '../config/resolve.js';
 import { validateAgainstSchema } from '../expect/evaluate.js';
-import { describeSchemaFailure } from '../../../kernel/schema-failure.js';
+import { checkSchema, type SchemaProblem } from './schemaProblems.js';
 import { packagedAddressName } from '../../../kernel/package-name.js';
 import { packagedSchemaPath } from '../domain/package-schema.js';
 import {
@@ -143,9 +143,9 @@ function readManifest(
     };
   }
 
-  const parsed = StepManifestSchema.safeParse(raw);
+  const parsed = checkSchema(StepManifestSchema, raw);
   if (!parsed.success) {
-    const failure = describeSchemaFailure(parsed.error);
+    const [failure] = parsed.problems as [SchemaProblem];
     return {
       ok: false,
       reason: {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -173,6 +173,24 @@ describe('workspace-anchor: восстановление', () => {
     assert.equal(b.read('a.txt'), 'начало');
     assert.equal(b.read('b.txt'), 'останется');
     assert.ok(sameAnchor(saved, anchorer.capture()), 'состояние должно совпасть с сохранённым');
+  });
+
+  it('restorePaths снимает появившуюся ссылку на каталог, не трогая её цель', () => {
+    const b = bed({ git: true });
+    b.write('data/keep.txt', 'цель ссылки');
+    commit(b.dir, 'первый');
+
+    const anchorer = createAnchorer({ dir: b.dir, stateDir: b.stateDir });
+    const saved = anchorer.capture();
+
+    symlinkSync('data', join(b.dir, 'alias'));
+    symlinkSync('нет-такого', join(b.dir, 'dangling'));
+
+    anchorer.restorePaths(saved, ['alias', 'dangling']);
+
+    assert.throws(() => lstatSync(join(b.dir, 'alias')), /ENOENT/);
+    assert.throws(() => lstatSync(join(b.dir, 'dangling')), /ENOENT/);
+    assert.equal(b.read('data/keep.txt'), 'цель ссылки');
   });
 
   // Сценарий: «Объекты недоступны»

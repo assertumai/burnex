@@ -22,11 +22,14 @@ it was done. Most of this skill is about building that property in.
 1. **Read the project first.** Look at `burnex.yml`, `.burnex/pipelines/`,
    `.burnex/jobs/`, `.burnex/config.yml`. Follow existing conventions (where
    prompts and schemas live, which agents and tiers are used, how the check
-   command is named). In an empty project `burnex init` creates a starter.
-2. **Learn the installed engine.** `burnex` with no arguments lists every
-   command and flag of this version; `burnex config` shows effective
-   settings; `burnex plugins` shows which backends and predicates exist. Trust
-   these over memory — the engine is young and changes.
+   command is named). In an empty project `burnex init` creates a starter;
+   `burnex init --list-templates` lists ready pipelines (`fix-until-green`,
+   `implement-review-verify`, `web-product`) that `--template <name>` unpacks.
+2. **Learn the installed engine.** `burnex help --all` lists every command
+   and flag of this version; `burnex doctor` shows which agent CLIs are
+   installed; `burnex config` shows effective settings; `burnex plugins` shows
+   which backends and predicates exist. Trust these over memory — the engine
+   is young and changes.
 3. **Design before writing** — see the questions below.
 4. **Write the smallest pipeline that enforces the contract**, starting from a
    pattern in [references/patterns.md](references/patterns.md).
@@ -65,7 +68,9 @@ pipeline ── jobs (a graph: needs / on / if) ── steps (in order) ── a
 - **Job**: an ordered list of steps with its own agent session, budget and
   optional convergence loop. Written inline or in `.burnex/jobs/<name>.yml`
   and attached with `uses:` + `with:`. A job boundary is a session boundary —
-  this is how you get an independent reviewer.
+  this is how you get an independent reviewer. A static `matrix` multiplies a
+  job into instances (`translate-en`, `translate-ru`); `services` keep
+  background processes (a dev server, a preview) alive for the job.
 - **Step**: exactly one kind —
 
   | Kind | Key | Use for |
@@ -85,8 +90,12 @@ pipeline ── jobs (a graph: needs / on / if) ── steps (in order) ── a
   again until a check passes) → job `attempts` (roll the tree back, start
   over) → `loops` (repeat a group of jobs).
 - **Data flow**: structured job output (`output: { from: <step> }` →
-  `${jobs.<id>.output.<field>}`), job data (`${jobs.<id>.data.<key>}`),
-  outputs file (`$NEEDS_<JOB>_<key>`), or simply the shared working tree.
+  `${jobs.<id>.output.<field>}`), a step's structured output to later steps of
+  the same job (`${steps.<id>.output.<field>}`), job data
+  (`${jobs.<id>.data.<key>}`), outputs file (`$NEEDS_<JOB>_<key>`), or simply
+  the shared working tree.
+- **Conditions**: job `if` expressions see inputs, job statuses, outputs and
+  data, with `in`, `contains()` and `len()`.
 
 Field-level detail for all of this is in
 [references/format.md](references/format.md).
@@ -107,7 +116,34 @@ Answer these before writing YAML; each maps to a construct.
 | Will anyone be watching? | `on_exceed: wait`, `deadline` + `on_expire`, a triage job |
 | May jobs run in parallel? | `workspace: worktree` + trees or `scope: job`, `concurrency` |
 | What if there is nothing to do? | `skip_exit_code`, `if` |
+| Same work per language, size or variant? | `matrix` (values known before the run) |
+| Does a step need a running server or preview? | `services` with a `ready` probe |
+| What must the human see before deciding? | `decision.show`: `image`, `file`, `link`, `diff` |
+| Should it run unattended on a schedule? | `triggers.schedule` (fired by `burnex up`) + `notify` in config |
 | What happens after a failure? | `needs: all` + `on: failure` / `on: always`, `budget_exempt` |
+
+## Constructs that do not exist
+
+Authors coming from CI systems reach for these. None of them is part of the
+format; each is rejected by `burnex lint` as an unknown key or namespace. Use
+the replacement instead of inventing syntax.
+
+| Not in Burnex | Use instead |
+|---|---|
+| `for_each`, fan-out over a list computed at run time | a static `matrix` covers lists known before the run (literal or a comma-separated input); a list produced by a job is handled by one step |
+| step-level `if` | `if` exists only on jobs: split the step into its own job, or branch inside a `run` step; "nothing to do" is `skip_exit_code` |
+| sub-pipelines (`uses:` pointing at a pipeline) | `uses:` on a job takes a `kind: job` file; put the jobs in one pipeline |
+| image or binary inputs to an agent (`images:`, attachments) | give the agent a file path in the prompt or `context` and let it open the file with its own tools |
+| list or object `inputs` / `with` values | `inputs` are `string`, `bool` or `int`; pass a comma-separated string |
+| nested or overlapping `loops`, parallel steps inside a job | one loop per job; parallelism is between jobs |
+| `retries:` | `attempts: { max }` on a step or a job |
+
+`on_fail.analyze` is accepted but **not executed** by this engine version;
+lint warns (use a triage job: `needs: all` + `on: failure`).
+`triggers.schedule` fires only inside the dashboard daemon (`burnex up`) with
+the trigger service on (`burnex schedule enable`, off by default); lint
+reminds about that. `matrix`, `services`, `${steps.*}`, `decision.show` and
+`notify` hooks are all executed.
 
 ## Reliability rules
 
@@ -152,12 +188,22 @@ clear text.
 
 **Pass model-produced values as arguments, not as shell text.** Use the argv
 form (`run: [cmd, "${jobs.x.output.slug}"]`) or a `script` step with `input:`.
-The string form of `run` rejects `${jobs.*.output.*}` for this reason.
+The string form of `run`, a shell script in `[sh, -c, '…']` and `cmd` predicates
+reject `${jobs.*.output.*}` / `${steps.*.output.*}` for this reason; inside a shell
+script pass the value positionally: `[sh, -c, 'use "$1"', _, "${…}"]`.
 
 **Isolate when running in parallel.** In the default `cwd` workspace all jobs
 edit the user's checkout. For `concurrency > 1` use `workspace: { mode:
-worktree }` with separate trees; results then return through `burnex apply` or
-`burnex merge-lanes`, not automatically.
+worktree }` with separate trees. Files do not flow between trees by
+themselves: a later job folds them into its tree with a `merge_trees` step,
+and the run's result returns to the checkout through `burnex apply` or
+`burnex merge-lanes`.
+
+**Do not let a skipped job silently empty the run.** A job whose dependencies
+were *all* skipped is skipped too, and the run still ends `success`. A job
+that must run even when an optional job above it (`if:`) is skipped lists a
+job that always runs next to it: `needs: [plan, gate]`, not `needs: [gate]`.
+Lint warns when a false `if` would skip everything below it.
 
 **Plan for failure.** A job with `needs: all` and `on: failure` (triage) or
 `on: always` (cleanup, report) runs even when the graph stopped; add
@@ -180,14 +226,17 @@ burnex run burnex.yml --input change=foo         # execute
 ```
 
 - Pass the same `--input` values to `lint`, `--dry-run`, `context` and `run`.
-- Treat lint warnings as review comments: fix them, or be able to say why each
-  one is acceptable here.
+- Lint reports every unknown key in one pass, each with `file:line:column`
+  and a "did you mean" hint, and checks `${jobs.<id>.output.<field>}` against
+  the producer's schema. Treat warnings as review comments: fix them, or be
+  able to say why each one is acceptable here.
 - A run is a foreground process and agent pipelines often take tens of
   minutes. Start long runs in the background, note the run id printed on the
   first line, and follow with `burnex status` / `burnex logs`. Tell the user
   before starting a run that will spend real tokens or money.
 - Exit codes: `0` success, `1` a job failed, `2` configuration or lint error,
-  `3` stopped by budget, `4` backend authentication, `130` canceled.
+  `3` stopped by budget, `4` backend unavailable (authentication, missing
+  agent CLI, exhausted retries), `130` canceled.
 
 ## When a run fails, stalls or waits
 
@@ -213,9 +262,15 @@ which check rejected it.
   unchanged. With the default shared session the unit of reuse is the whole
   job.
 - A run that stays `running` may be waiting on a `decision`
-  (`burnex decide <run> <outcome>`) or sleeping for a rate-limit window. A
-  decision belongs to the user: show them the prompt and the outcomes and act
-  on their answer.
+  (`burnex decide <run> --show` prints the question, outcomes and evidence;
+  `burnex decide <run> <outcome>` answers), sleeping for a rate-limit window,
+  or pausing before a retry after a transient backend failure. A decision
+  belongs to the user: show them the prompt and the outcomes and act on their
+  answer.
+- A run whose process died (closed terminal, `kill -9`, reboot) is recorded as
+  interrupted — `failed` with `interrupted_at`, `оборван` in `burnex runs` —
+  by the first command that reads it; continue it with the printed
+  `burnex resume <run> --from <job>`.
 - Results of a `worktree` / `copy` run are not in the checkout until
   `burnex apply <run>`.
 
@@ -228,7 +283,7 @@ Read the one that matches the task; none is needed for a simple edit.
 | File | Read it when |
 |---|---|
 | [references/format.md](references/format.md) | you need exact fields: top level, job body vs wiring, each step kind, predicates, substitutions, workspace, sessions, context, budget, env, secrets |
-| [references/patterns.md](references/patterns.md) | you are building a pipeline — eight complete recipes, each checked with `burnex lint`, to adapt |
+| [references/patterns.md](references/patterns.md) | you are building a pipeline — thirteen complete recipes, each checked with `burnex lint`, to adapt (including matrix fan-out, a preview service at a gate, and prompt → product) |
 | [references/collaboration.md](references/collaboration.md) | the task involves `review`, `discuss` or `decision` steps and their strategy files |
 | [references/cli.md](references/cli.md) | you need a command or flag: authoring, running, observing, resuming, applying results, in-step helpers |
 | [references/runs.md](references/runs.md) | a run failed, hangs, or `resume` behaves unexpectedly; layout of the run directory |

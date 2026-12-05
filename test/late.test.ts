@@ -205,6 +205,33 @@ jobs:
     assert.doesNotMatch(text, /add-oauth/);
   });
 
+  it('раскрывает ${loop.*} проходом участника, экранированное оставляет литералом', () => {
+    const job = expandJob(
+      pipelineWith(`    env: { ROUND: "\${loop.iteration}" }
+    steps:
+      - id: show
+        run: [echo, "\${loop.id}:\${loop.iteration}/\${loop.max_iterations}", "$\${loop.iteration}"]`),
+    );
+
+    const resolved = resolveLate(job, { ...SCOPE, loop: { id: 'qa', iteration: 2, max_iterations: 5 } });
+    assert.deepEqual(asRun(resolved.steps[0] as never).command, ['echo', 'qa:2/5', '${loop.iteration}']);
+    assert.equal(resolved.env.ROUND, '2');
+  });
+
+  it('отказывает в ${loop.*} работе вне цикла, а не отдаёт его текстом', () => {
+    const job = expandJob(
+      pipelineWith(`    steps:
+      - id: show
+        run: [echo, "\${loop.iteration}"]`),
+    );
+
+    assert.throws(
+      () => resolveLate(job, SCOPE),
+      (error: Error & { hint?: string }) =>
+        /loop\.iteration/.test(error.message) && /не состоит в цикле/.test(error.hint ?? ''),
+    );
+  });
+
   it('отказывает при обращении к незавершённой работе', () => {
     const job = expandJob(
       pipelineWith(`    steps:

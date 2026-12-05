@@ -393,7 +393,7 @@ jobs:
     needs: [первая]
     steps:
       - id: read
-        run: [sh, -c, 'echo \${jobs.первая.data.slug} > итог.txt']
+        run: [sh, -c, 'echo "$1" > итог.txt', _, "\${jobs.первая.data.slug}"]
         expect: [{ exit_code: 0 }]
 `,
     });
@@ -420,7 +420,7 @@ jobs:
     needs: [первая]
     steps:
       - id: read
-        run: [sh, -c, 'echo \${jobs.первая.data.нет}']
+        run: [sh, -c, 'echo "$1"', _, "\${jobs.первая.data.нет}"]
         expect: [{ exit_code: 0 }]
 `,
     });
@@ -543,7 +543,7 @@ jobs:
     needs: [первая]
     steps:
       - id: read
-        run: [sh, -c, 'echo \${jobs.первая.data.slug} > итог.txt']
+        run: [sh, -c, 'echo "$1" > итог.txt', _, "\${jobs.первая.data.slug}"]
         expect: [{ exit_code: 0 }]
 `,
     });
@@ -689,7 +689,7 @@ jobs:
   slots:
     steps:
       - id: use
-        run: [sh, -c, 'echo \${jobs.slots.data.title}']
+        run: [sh, -c, 'echo "$1"', _, "\${jobs.slots.data.title}"]
         expect: [{ exit_code: 0 }]
 `);
     assert.equal(errors.length, 1);
@@ -754,7 +754,7 @@ jobs:
     needs: [slots]
     steps:
       - id: use
-        run: [sh, -c, 'echo \${jobs.slots.data.repo}']
+        run: [sh, -c, 'echo "$1"', _, "\${jobs.slots.data.repo}"]
         expect: [{ exit_code: 0 }]
 `,
     });
@@ -853,7 +853,7 @@ jobs:
     needs: [slots]
     steps:
       - id: use
-        run: [sh, -c, 'echo \${jobs.slots.data.repo}']
+        run: [sh, -c, 'echo "$1"', _, "\${jobs.slots.data.repo}"]
         expect: [{ exit_code: 0 }]
 `);
     assert.deepEqual(errors, []);
@@ -909,7 +909,7 @@ jobs:
     needs: [первая]
     steps:
       - id: read
-        run: [sh, -c, 'echo \${jobs.первая.data.slug} > итог.txt']
+        run: [sh, -c, 'echo "$1" > итог.txt', _, "\${jobs.первая.data.slug}"]
         expect: [{ exit_code: 0 }]
 `,
     });

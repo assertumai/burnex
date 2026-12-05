@@ -261,13 +261,20 @@ export class RunTrees {
     const opener = record === undefined ? undefined : job.id;
     const restore = this.resumeOf(key);
 
+    // Перенятый каталог сбрасывается к исходному состоянию прогона, а засев
+    // источника в нём не восстанавливается: каталог с засевом (личное дерево,
+    // голова именованного) заводится заново от источника — иначе работа,
+    // переисполняемая после переиспользованного источника, не увидела бы его
+    // файлов. Продолжение оборванной сессии (`reset` нет) перенимается как прежде.
+    const adopt = restore?.reset === true && seed.kind !== 'none' ? undefined : restore?.adopt;
+
     try {
       // Возобновление перенимает каталог дерева у исходного прогона: в нём
       // лежат и установленные зависимости, и сборка (решение 9).
-      if (restore?.adopt !== undefined && existsSync(restore.adopt.dir)) {
+      if (restore !== undefined && adopt !== undefined && existsSync(adopt.dir)) {
         this.slots.set(key, {
           mode,
-          dir: restore.adopt,
+          dir: adopt,
           adoptedFrom: restore.runId,
           ...(opener === undefined ? {} : { opener }),
         });

@@ -64,16 +64,15 @@ function commandPlugin(pluginName: string, command: string, description: string,
 }
 
 /**
- * Перечень команд общей справки, по одной строке на команду и на флаг, с
- * отступами, снятыми обрезкой: первая строка подсказки печатается с лишним
- * отступом (`reportError`), и сравнивать перечни построчно иначе не выйдет.
- * Заголовок «ошибка: …» отброшен — он говорит о причине печати, а не о
- * составе.
+ * Перечень команд полной справки (`burnex help --all`), по одной строке на
+ * команду и на флаг, с отступами флагов, снятыми обрезкой: состав и порядок
+ * команд сравниваются построчно.
  */
 async function helpLines(project: Project): Promise<readonly string[]> {
-  const outcome = await cli(project, []);
-  assert.equal(outcome.code, ExitCode.configError);
-  return outcome.stderr.split('\n').slice(1).map((line) => line.trim());
+  const outcome = await cli(project, ['help', '--all']);
+  assert.equal(outcome.code, ExitCode.ok);
+  assert.equal(outcome.stderr, '');
+  return outcome.stdout.split('\n').map((line) => line.trim());
 }
 
 /** Тот же перечень без блока одной команды: её строка и следующие за ней строки флагов. */

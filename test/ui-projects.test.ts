@@ -31,6 +31,17 @@ describe('реестр проектов витрины', () => {
     const overview = buildProjects(runsRoot);
     assert.equal(overview.registered, false);
     assert.equal(overview.projects.length, 0);
+    // Экран «Projects» видит то же, что остальные экраны, — проекты указателя как известные.
+    assert.deepEqual(overview.known.map((project) => project.path).sort(), [first, second]);
+  });
+
+  it('известные проекты — без добавленных: добавленный уходит из известных', () => {
+    const { runsRoot, first, second } = fixture();
+    addProject(runsRoot, first);
+    const overview = buildProjects(runsRoot);
+    assert.deepEqual(overview.projects.map((project) => project.path), [first]);
+    assert.deepEqual(overview.known.map((project) => project.path), [second]);
+    assert.equal(overview.known[0]?.runs, 1);
   });
 
   it('после добавления показывает только добавленные', () => {

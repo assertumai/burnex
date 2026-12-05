@@ -23,6 +23,7 @@
             "type": "string",
             "enum": [
               "string",
+              "text",
               "bool",
               "int"
             ]
@@ -42,6 +43,34 @@
                 "type": "boolean"
               }
             ]
+          },
+          "description": {
+            "type": "string",
+            "description": "Одна строка о смысле входа: форма запуска и таблица входов CLI"
+          },
+          "example": {
+            "type": "string",
+            "description": "Пример значения — подсказка в пустом поле формы и в примере команды"
+          },
+          "enum": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Допустимые значения входа типа string"
+          },
+          "min": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Нижняя граница входа типа int"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Верхняя граница входа типа int"
           }
         },
         "required": [
@@ -629,6 +658,111 @@
             "additionalProperties": false
           }
         ]
+      }
+    },
+    "services": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "auto"
+              },
+              {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            ]
+          },
+          "ready": {
+            "type": "object",
+            "properties": {
+              "http": {
+                "type": "string"
+              },
+              "tcp": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "log": {
+                "type": "string"
+              },
+              "delay": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "timeout": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "env": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false
       }
     },
     "steps": {
@@ -4000,6 +4134,133 @@
                   "on_expire": {
                     "type": "string",
                     "description": "Исход по истечении срока — имя из outcomes, не restart"
+                  },
+                  "show": {
+                    "type": "array",
+                    "description": "Что человек видит до решения (не больше 12 записей): image/file — путь или глоб в рабочем дереве работы, link — адрес, diff: true — сводка изменений дерева",
+                    "maxItems": 12,
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "image": {
+                              "type": "string",
+                              "description": "Картинки: путь или глоб относительно рабочего дерева"
+                            },
+                            "title": {
+                              "type": "string",
+                              "description": "Подпись материала для человека"
+                            }
+                          },
+                          "required": [
+                            "image"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "file": {
+                              "type": "string",
+                              "description": "Документ (markdown, текст, HTML, JSON) относительно рабочего дерева"
+                            },
+                            "title": {
+                              "type": "string",
+                              "description": "Подпись материала для человека"
+                            }
+                          },
+                          "required": [
+                            "file"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "link": {
+                              "type": "string",
+                              "description": "Адрес, открываемый в новой вкладке"
+                            },
+                            "title": {
+                              "type": "string",
+                              "description": "Подпись материала для человека"
+                            }
+                          },
+                          "required": [
+                            "link"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "diff": {
+                              "const": true,
+                              "description": "Сводка изменений рабочего дерева относительно HEAD"
+                            },
+                            "title": {
+                              "type": "string",
+                              "description": "Подпись материала для человека"
+                            }
+                          },
+                          "required": [
+                            "diff"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "choices": {
+                    "description": "Варианты, из которых человек выбирает один (не больше 24): перечень строк или объектов { id, label?, description? } либо ссылка ${jobs.<работа>.output.<список>} / ${steps.<шаг>.output.<список>}",
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    {
+                                      "type": "integer"
+                                    }
+                                  ]
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "description": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[^}]+\\}$",
+                        "description": "Ссылка на список выше по графу"
+                      }
+                    ]
+                  },
+                  "default_choice": {
+                    "type": "string",
+                    "description": "Вариант, применяемый вместе с on_expire по истечении срока — id из choices"
                   }
                 },
                 "required": [
@@ -4012,6 +4273,442 @@
             "required": [
               "id",
               "decision"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "env": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "context": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "reference",
+                            "auto"
+                          ]
+                        },
+                        "required": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "path"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "item_refs": {
+                          "type": "string"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "inline",
+                            "reference",
+                            "auto"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "item_refs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "knowledge": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "const": "index"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "scope": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  ]
+                                },
+                                "id": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  ]
+                                },
+                                "budget": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "knowledge"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "context_inherit": {
+                "type": "boolean"
+              },
+              "context_exclude": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "context_max_tokens": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "timeout": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "budget": {
+                "type": "object",
+                "properties": {
+                  "tokens": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "cost": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "wallclock": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "rate_limit_pct": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "on_exceed": {
+                    "type": "string",
+                    "enum": [
+                      "wait",
+                      "stop"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "expect": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "exit_code": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "exit_code"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "file_exists": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "file_exists"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "schema": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "schema"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "matches": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "matches"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "not_matches": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "not_matches"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "changed_only": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "changed_only"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "knowledge_valid": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "knowledge_valid"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "cmd": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "cmd"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "script": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        }
+                      },
+                      "required": [
+                        "script"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "judge": {
+                          "type": "string"
+                        },
+                        "hard": {
+                          "type": "boolean"
+                        },
+                        "agent": {
+                          "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "judge"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "attempts": {
+                "type": "object",
+                "properties": {
+                  "max": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "escalation": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "include_failure": {
+                          "type": "boolean"
+                        },
+                        "model": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "max"
+                ],
+                "additionalProperties": false
+              },
+              "secrets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                }
+              },
+              "merge_trees": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": "Работы со своим деревом (tree: own либо другое именованное дерево) или имена матриц — все экземпляры; сливаются в дерево этой работы по порядку"
+                  }
+                },
+                "required": [
+                  "from"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "merge_trees"
             ],
             "additionalProperties": false
           }

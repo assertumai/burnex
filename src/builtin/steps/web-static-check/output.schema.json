@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "dir": { "type": "string" },
+    "entry": { "type": "string" },
+    "files": { "type": "integer" },
+    "total_bytes": { "type": "integer" },
+    "references": { "type": "integer" },
+    "failures": { "type": "integer" },
+    "warnings": { "type": "integer" },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "level": { "enum": ["error", "warning"] },
+          "check": { "type": "string" },
+          "message": { "type": "string" },
+          "file": { "type": "string" }
+        },
+        "required": ["level", "check", "message"]
+      }
+    }
+  },
+  "required": ["dir", "entry", "files", "total_bytes", "failures", "warnings", "problems"]
+}

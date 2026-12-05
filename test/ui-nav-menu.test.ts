@@ -48,6 +48,18 @@ describe('ui-nav-menu: меню — содержимое routes.yml', () => {
     }
   });
 
+  it('разделы настройки поставки свёрнуты по умолчанию, слой пользователя вправе раскрыть свой', () => {
+    const collapsedOf = (home: string): string[] => {
+      const result = buildRouteTable({ home });
+      return buildNavMenu(result.table, result.navGroups).groups.filter((group) => group.collapsed).map((group) => group.id);
+    };
+    assert.deepEqual(collapsedOf(tempDir('nav-home-')), ['workspace', 'customize', 'system']);
+
+    const home = tempDir('nav-home-');
+    writeHomeRoutes(home, 'routes: []\nnav_groups:\n  - { id: system, collapsed: false }\n  - { id: agents, collapsed: true }\n');
+    assert.deepEqual(collapsedOf(home), ['agents', 'workspace', 'customize']);
+  });
+
   it('группа прежнего состава в слое пользователя остаётся необъявленной группой после объявленных', () => {
     const home = tempDir('nav-home-');
     writeHomeRoutes(home, 'routes:\n  - id: screen-usage\n    nav: { group: config }\n');

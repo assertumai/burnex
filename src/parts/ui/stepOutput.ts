@@ -5,6 +5,7 @@ import { findStepDir, isRunAlive, listLoopPasses } from '../pipeline/run/journal
 import { type RunPaths } from '../pipeline/run/journal/paths.js';
 import { MAX_FILE_BYTES, trimPartialUtf8 } from './file.js';
 import { participantDir, replyDir, threadTurnDir } from './reviewLayout.js';
+import { parseTranscript } from './transcript.js';
 
 /**
  * Вывод шага по логическому адресу: прогон, работа, шаг, попытка, смещение.
@@ -244,4 +245,79 @@ export function readStepOutput(
     ...(stdout === undefined ? {} : { stdout }),
     ...(stderr === undefined ? {} : { stderr }),
   };
+}
+
+/** Сколько байт с конца файла читается ради хвоста: строк нужно немного. */
+const TAIL_WINDOW_BYTES = 16 * 1024;
+
+/** Хвост вывода упавшего шага: какой поток и его последние строки. */
+export interface StepTail {
+  readonly stream: 'stderr' | 'stdout' | 'transcript';
+  readonly lines: readonly string[];
+}
+
+export function tailText(path: string): string {
+  if (!existsSync(path)) return '';
+  const bytes = statSync(path).size;
+  if (bytes === 0) return '';
+  const length = Math.min(bytes, TAIL_WINDOW_BYTES);
+  const window = readSlice(path, bytes - length, length);
+  const text = trimPartialUtf8(window, 'tail').toString('utf8');
+  // Окно, начатое с середины файла, почти наверняка начинается с середины
+  // строки: её обрубок причиной отказа не является и читателя только путает.
+  return length < bytes ? text.slice(text.indexOf('\n') + 1) : text;
+}
+
+function lastLines(text: string, count: number): string[] {
+  const lines = text.split(/\r?\n/);
+  while (lines.length > 0 && lines.at(-1)?.trim() === '') lines.pop();
+  return lines.slice(-count);
+}
+
+/**
+ * Последние строки вывода шага — для полосы отказа на странице прогона
+ * («что сломалось и почему» без похода в вывод шага). У командного шага
+ * причина в `stderr`, а при пустом — в `stdout`; у агентского `stdout` — лента
+ * записей бэкенда, и хвостом служит текст его последней реплики или итога.
+ * Нет каталога шага или обоих потоков — хвоста нет, и это не ошибка.
+ */
+export function readStepTail(
+  paths: RunPaths,
+  jobId: string,
+  stepId: string,
+  kind: 'agent' | 'run' | 'script' | 'plugin' | 'review' | 'discuss',
+  count: number,
+): StepTail | undefined {
+  if (kind === 'review' || kind === 'discuss') return undefined;
+  let dir: string | undefined;
+  let attempt: number | undefined;
+  try {
+    dir = findStepDir(paths, jobId, stepId);
+    attempt = dir === undefined ? undefined : listAttempts(dir).at(-1);
+  } catch {
+    // Та же гонка с удалением прогона, что у `readStepOutput`: хвост — украшение
+    // полосы отказа, и его отсутствие снимок не роняет.
+    return undefined;
+  }
+  if (dir === undefined || attempt === undefined) return undefined;
+  const suffix = attemptSuffix(attempt);
+
+  try {
+    if (kind === 'agent') {
+      const entries = parseTranscript(`${tailText(join(dir, `stdout${suffix}.log`))}\n`).entries;
+      const last = entries.findLast(
+        (entry) => (entry.kind === 'result' && entry.text !== undefined) || (entry.kind === 'reply' && !entry.thinking),
+      );
+      const text = last?.kind === 'result' ? last.text : last?.kind === 'reply' ? last.text : undefined;
+      const lines = text === undefined ? [] : lastLines(text, count);
+      return lines.length === 0 ? undefined : { stream: 'transcript', lines };
+    }
+
+    const stderr = lastLines(tailText(join(dir, `stderr${suffix}.log`)), count);
+    if (stderr.length > 0) return { stream: 'stderr', lines: stderr };
+    const stdout = lastLines(tailText(join(dir, `stdout${suffix}.log`)), count);
+    return stdout.length === 0 ? undefined : { stream: 'stdout', lines: stdout };
+  } catch {
+    return undefined;
+  }
 }

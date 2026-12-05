@@ -3,17 +3,20 @@
   align-items: center;
   justify-content: space-between;
   gap: .4rem;
+  min-height: var(--control-height);
   font: inherit;
-  font-size: .86rem;
+  font-size: var(--text-base);
   /* Та же подложка, что у поля (`input.css`): прежнее правило `input, select`
      рисовало выбор на `--panel` (нынешний `--card`). */
   background: var(--card);
   border: 1px solid var(--input);
   border-radius: var(--radius);
   color: var(--foreground);
-  padding: .2rem .4rem;
+  padding: 0 .6rem;
+  cursor: pointer;
 }
-.sc-select-trigger:focus { outline: 2px solid var(--ring); outline-offset: -1px; }
+.sc-select-trigger:hover:not(:disabled) { border-color: var(--primary); color: var(--foreground); }
+.sc-select-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .sc-select-trigger[data-placeholder] { color: var(--muted-foreground); }
 
 .sc-select-icon { color: var(--muted-foreground); font-size: .75rem; }
@@ -25,7 +28,7 @@
   border-radius: var(--radius);
   box-shadow: var(--popover-shadow);
   overflow: hidden;
-  z-index: 50;
+  z-index: var(--z-popover);
 }
 .sc-select-viewport { padding: .25rem; }
 

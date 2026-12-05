@@ -6,7 +6,14 @@ import { describe, it } from 'node:test';
 import { buildOverview } from '../src/parts/ui/overview.js';
 import { cleanupRun, removeRunWithStats } from '../src/parts/pipeline/run/cleanup.js';
 import { projectKey } from '../src/parts/pipeline/run/journal/paths.js';
+import { readStatus } from '../src/parts/pipeline/run/journal/reader.js';
+import type { StatusValue, StepRecord } from '../src/parts/pipeline/run/journal/schema.js';
 import { makeJournalBed, seedRun } from './helpers.js';
+
+/** Запись шага состояния: только то, что обзор читает, остальное — обязательный минимум схемы. */
+function step(id: string, index: number, status: StatusValue): StepRecord {
+  return { id, index, kind: 'run', key: `${id}-key`, status, attempts: [] };
+}
 
 describe('ui-dashboard: обзор всех проектов и прогонов', () => {
   // Сценарий: «Прогоны нескольких проектов в одном обзоре»
@@ -227,6 +234,97 @@ describe('ui-dashboard: обзор всех проектов и прогонов
     assert.equal(run?.awaiting?.[0]?.step, 'gate');
   });
 
+  it('идущий прогон называет работу и шаг, на которых он сейчас', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, {
+      runId: 'going',
+      status: 'running',
+      // Живой процесс: без него прогон считался бы оборванным, а у оборванного «сейчас» нет.
+      manifest: { pid: process.pid, started_at: new Date().toISOString() },
+      jobs: [
+        { id: 'prepare', status: 'success', steps: [step('fetch', 1, 'success')] },
+        { id: 'build', status: 'running', steps: [step('compile', 1, 'success'), step('bundle', 2, 'running')] },
+        { id: 'ship', status: 'pending', steps: [] },
+      ],
+    });
+
+    const run = buildOverview(runsRoot).projects[0]?.runs[0];
+    assert.equal(run?.abandoned, false);
+    assert.deepEqual(run?.current, { job: 'build', step: 'bundle' });
+    assert.equal(run?.failure, undefined);
+  });
+
+  it('оборванный прогон не выдаёт последний шаг за идущий', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, {
+      runId: 'lost',
+      status: 'running',
+      // Мёртвый владелец: pid, которого нет ни у одного процесса.
+      manifest: { started_at: new Date().toISOString(), pid: 999_999_999 },
+      jobs: [{ id: 'build', status: 'running', steps: [step('bundle', 1, 'running')] }],
+    });
+
+    const run = buildOverview(runsRoot).projects[0]?.runs[0];
+    // Обзор сверил прогон: обрыв записан, прогон не идёт, а отказ указывает
+    // на работу, которая шла.
+    assert.equal(run?.running, false);
+    assert.equal(run?.interrupted, true);
+    assert.equal(run?.current, undefined);
+    assert.equal(run?.failure?.job, 'build');
+  });
+
+  it('отказавший прогон называет работу, шаг и причину отказа', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, {
+      runId: 'broken',
+      status: 'failed',
+      jobs: [
+        { id: 'prepare', status: 'success', steps: [step('fetch', 1, 'success')] },
+        {
+          id: 'build',
+          status: 'failed',
+          reason: 'step bundle failed',
+          steps: [step('compile', 1, 'success'), { ...step('bundle', 2, 'failed'), reason: 'exit code 2' }],
+        },
+      ],
+    });
+
+    const run = buildOverview(runsRoot).projects[0]?.runs[0];
+    assert.deepEqual(run?.failure, { job: 'build', step: 'bundle', reason: 'exit code 2' });
+    assert.equal(run?.current, undefined);
+  });
+
+  it('отказ несёт закрытую причину шага, а прогон без исполненных работ — признак allSkipped', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, {
+      runId: 'caused',
+      status: 'failed',
+      jobs: [{ id: 'build', status: 'failed', steps: [{ ...step('bundle', 1, 'failed'), reason: 'код возврата 2', cause: 'expect_failed' }] }],
+    });
+    const skipped = seedRun(runsRoot, projectRoot, { runId: 'skipped', jobs: [{ id: 'docs', status: 'skipped', steps: [] }] });
+    const state = JSON.parse(readFileSync(skipped.paths.status, 'utf8')) as Record<string, unknown>;
+    writeFileSync(skipped.paths.status, JSON.stringify({ ...state, all_skipped: true }));
+
+    const runs = buildOverview(runsRoot).projects[0]?.runs ?? [];
+    const caused = runs.find((run) => run.runId.endsWith('caused'));
+    assert.equal(caused?.failure?.cause, 'expect_failed');
+    assert.equal('allSkipped' in (caused ?? {}), false);
+    assert.equal(runs.find((run) => run.runId.endsWith('skipped'))?.allSkipped, true);
+  });
+
+  it('денежный потолок прогона виден в обзоре, а без объявленного потолка поля нет', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, {
+      runId: 'capped',
+      budget: { tokens_used: 10, wallclock_ms: 5, cost_used_usd: 0.5, cost_limit_usd: 2 },
+    });
+    seedRun(runsRoot, projectRoot, { runId: 'free' });
+
+    const runs = buildOverview(runsRoot).projects[0]?.runs ?? [];
+    assert.equal(runs.find((run) => run.runId === 'capped')?.costLimitUsd, 2);
+    assert.equal(runs.find((run) => run.runId === 'free')?.costLimitUsd, undefined);
+  });
+
   it('прогон без ожиданий не несёт поля awaiting', () => {
     const { runsRoot, projectRoot } = makeJournalBed();
     seedRun(runsRoot, projectRoot, { runId: 'plain', status: 'running' });
@@ -388,18 +486,44 @@ describe('ui-dashboard: обзор всех проектов и прогонов
       status: 'running',
       manifest: { started_at: new Date().toISOString(), pid: process.pid },
     });
-    seedRun(runsRoot, projectRoot, {
-      runId: 'abandoned',
+    const dead = seedRun(runsRoot, projectRoot, {
+      runId: 'dead',
       status: 'running',
       manifest: { started_at: new Date().toISOString(), pid: 999_999_999 },
     });
 
     const runs = buildOverview(runsRoot).projects[0]?.runs ?? [];
 
-    assert.equal(runs.find((run) => run.runId === 'alive')?.running, true);
-    assert.equal(runs.find((run) => run.runId === 'alive')?.abandoned, false);
-    assert.equal(runs.find((run) => run.runId === 'abandoned')?.running, true);
-    assert.equal(runs.find((run) => run.runId === 'abandoned')?.abandoned, true);
+    const alive = runs.find((run) => run.runId === 'alive');
+    assert.equal(alive?.running, true);
+    assert.equal(alive?.abandoned, false);
+    assert.equal(alive?.interrupted, undefined);
+
+    // Прогон, чей процесс исчез, обзор идущим не называет: исход ему
+    // записывается при чтении, и дальше он — отказ с признаком обрыва.
+    const interrupted = runs.find((run) => run.runId === 'dead');
+    assert.equal(interrupted?.running, false);
+    assert.equal(interrupted?.status, 'failed');
+    assert.equal(interrupted?.interrupted, true);
+    assert.equal(interrupted?.abandoned, false);
+    assert.equal(readStatus(dead.paths).status, 'failed', 'исход записан в журнал, а не выведен на лету');
+  });
+
+  // Сценарий: «Владелец неизвестен»
+  it('прогон без записи о владельце остаётся идущим и помечен брошенным, исход ему не дописывается', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    const legacy = seedRun(runsRoot, projectRoot, {
+      runId: 'legacy',
+      status: 'running',
+      manifest: { started_at: new Date().toISOString() },
+    });
+
+    const run = buildOverview(runsRoot).projects[0]?.runs[0];
+
+    assert.equal(run?.running, true);
+    assert.equal(run?.abandoned, true);
+    assert.equal(run?.interrupted, undefined);
+    assert.equal(readStatus(legacy.paths).status, 'running');
   });
 
   // Сценарий: «Завершённый прогон не оборван»
@@ -490,5 +614,20 @@ describe('ui-dashboard: обзор всех проектов и прогонов
       false,
     );
     assert.ok(runs.some((r) => r.runId === 'kept'));
+  });
+
+  // Сценарий: «Возобновлённый отказ указывает на продолжение»
+  it('у отказа, продолженного возобновлением, есть continuedIn, у продолжения — resumedFrom', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    const parent = '2026-08-01T00-00-00Z-aaa';
+    seedRun(runsRoot, projectRoot, { runId: parent, status: 'failed' });
+    seedRun(runsRoot, projectRoot, { runId: '2026-08-02T00-00-00Z-bbb', manifest: { resumed_from: parent } });
+    seedRun(runsRoot, projectRoot, { runId: '2026-08-03T00-00-00Z-ccc', status: 'failed' });
+
+    const runs = buildOverview(runsRoot).projects[0]?.runs ?? [];
+    const byId = new Map(runs.map((run) => [run.shortId, run]));
+    assert.equal(byId.get('aaa')?.continuedIn, '2026-08-02T00-00-00Z-bbb');
+    assert.equal(byId.get('bbb')?.resumedFrom, parent);
+    assert.equal(byId.get('ccc')?.continuedIn, undefined);
   });
 });

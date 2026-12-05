@@ -1,4 +1,4 @@
-import { useState, type JSX } from 'react';
+import { useState, type JSX, type ReactNode } from 'react';
 
 import {
   deleteRuns,
@@ -15,28 +15,38 @@ import {
   type UsageRecordRemovalSummary,
   type UsageRecordSelection,
 } from '../api';
-import { fmtBytes, fmtDuration, fmtTime } from '../format';
+import { fmtBytes, fmtDuration } from '../format';
 import {
   Alert,
   AlertDescription,
-  AlertTitle,
   Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Checkbox,
+  ConfirmDialog,
+  EmptyState,
+  Field,
+  Icon,
   Input,
-  Label,
+  Page,
   PageHeader,
+  Section,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  statusBadgeVariant,
+  StatusBadge,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Truncate,
+  toast,
 } from '@burnex/ui';
+import { RelativeTime } from '../components/RelativeTime';
 import './cleanup.css';
 
 /**
@@ -48,14 +58,14 @@ import './cleanup.css';
  * признак между показом и подтверждением мог захватить новый прогон —
  * удалиться должно ровно то, что человек видел.
  *
- * Снятие статистики вместе с файлами — отдельная, отдельно вооружаемая
- * кнопка: умолчание «сохранить» отвечает и на вопрос, что происходит, когда
- * человек про статистику вообще не думал (Решение 10, 11).
+ * Снятие статистики вместе с файлами — отдельная кнопка со своим
+ * подтверждением: умолчание «сохранить» отвечает и на вопрос, что происходит,
+ * когда человек про статистику вообще не думал (Решение 10, 11).
  */
 
 const TRAITS: readonly { readonly id: CleanupTrait; readonly title: string; readonly hint: string }[] = [
-  { id: 'abandoned', title: 'abandoned', hint: 'state still says running, but the process is dead' },
-  { id: 'failed', title: 'failed', hint: 'failed, canceled, budget_exceeded' },
+  { id: 'abandoned', title: 'Abandoned', hint: 'The engine process died before recording an outcome' },
+  { id: 'failed', title: 'Failed', hint: 'Failed, canceled or budget exceeded' },
 ];
 
 const OUTCOME_TITLE: Readonly<Record<string, string>> = {
@@ -80,43 +90,100 @@ const STATS_TITLE: Readonly<Record<StatsOutcome, string>> = {
  */
 const ALL_PROJECTS = '__all__';
 
+type ProjectOption = { readonly key: string; readonly path?: string };
+
 /** Прогон в адресе `<проект>/<прогон>`: на экране проекта достаточно один раз. */
 function runIdOf(address: string): string {
   return address.slice(address.indexOf('/') + 1);
 }
 
-function Candidate({ run }: { readonly run: RunCandidate }): JSX.Element {
+/** Сколько прогонов словами: «1 run», «12 runs». */
+function runsWord(count: number): string {
+  return `${count} run${count === 1 ? '' : 's'}`;
+}
+
+function recordsWord(count: number): string {
+  return `${count} usage record${count === 1 ? '' : 's'}`;
+}
+
+/** Таблица отобранных прогонов: прогон, отметки, объём, конец и возраст. */
+export function CandidateTable({ runs }: { readonly runs: readonly RunCandidate[] }): JSX.Element {
   return (
-    <div className="run-row" title={run.address}>
-      <span className="run-id">{runIdOf(run.address)}</span>
-      <span className="marks">
-        {run.unreadable ? <Badge>unreadable</Badge> : null}
-        {run.hasUsageRecord ? null : <Badge>no record</Badge>}
-      </span>
-      <span className="small dim mono">{fmtBytes(run.sizeBytes)}</span>
-      <span className="small dim">{run.endedAt === undefined ? '—' : fmtTime(run.endedAt)}</span>
-      <span className="small dim mono">{fmtDuration(run.ageMs)} ago</span>
-    </div>
+    <Table sticky stack density="compact" className="cleanup-table">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Run</TableHead>
+          <TableHead>Statistics</TableHead>
+          <TableHead numeric>Size</TableHead>
+          <TableHead>Ended</TableHead>
+          <TableHead numeric>Age</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {runs.map((run) => (
+          <TableRow key={run.address} data-usage-record={run.hasUsageRecord ? 'yes' : 'no'}>
+            <TableCell>
+              <span className="cleanup-run">
+                <Truncate text={runIdOf(run.address)} mono />
+                {run.unreadable ? <Badge variant="warning">unreadable</Badge> : null}
+              </span>
+            </TableCell>
+            <TableCell data-label="Statistics">
+              {run.hasUsageRecord ? (
+                <span className="cleanup-stats">stays in history</span>
+              ) : (
+                <Badge variant="outline">no record</Badge>
+              )}
+            </TableCell>
+            <TableCell numeric data-label="Size">
+              {fmtBytes(run.sizeBytes)}
+            </TableCell>
+            <TableCell data-label="Ended">
+              <RelativeTime value={run.endedAt} />
+            </TableCell>
+            <TableCell numeric data-label="Age">
+              {fmtDuration(run.ageMs)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
-/**
- * Строка карандаша записи хранилища: та же сетка `.cleanup-list .run-row`,
- * что и у каталогов (Решение — не заводить отдельного класса ради одной
- * колонки; у записи нет объёма на диске, и её место в разметке остаётся
- * пустым, а не сдвигает остальные колонки).
- */
-function RecordCandidate({ record }: { readonly record: UsageRecordCandidate }): JSX.Element {
+/** Таблица отобранных записей хранилища: прогон, исход, конец и возраст. */
+export function RecordTable({ records }: { readonly records: readonly UsageRecordCandidate[] }): JSX.Element {
   return (
-    <div className="run-row" title={record.address}>
-      <span className="run-id">{runIdOf(record.address)}</span>
-      <span className="marks">
-        <Badge variant={statusBadgeVariant(record.status)}>{record.status}</Badge>
-      </span>
-      <span />
-      <span className="small dim">{fmtTime(record.endedAt)}</span>
-      <span className="small dim mono">{fmtDuration(record.ageMs)} ago</span>
-    </div>
+    <Table sticky stack density="compact" className="cleanup-table">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Run</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Ended</TableHead>
+          <TableHead numeric>Age</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {records.map((record) => (
+          <TableRow key={record.address}>
+            <TableCell>
+              <span className="cleanup-run">
+                <Truncate text={runIdOf(record.address)} mono />
+              </span>
+            </TableCell>
+            <TableCell data-label="Status">
+              <StatusBadge status={record.status} size="sm" />
+            </TableCell>
+            <TableCell data-label="Ended">
+              <RelativeTime value={record.endedAt} />
+            </TableCell>
+            <TableCell numeric data-label="Age">
+              {fmtDuration(record.ageMs)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -128,7 +195,7 @@ function RecordCandidate({ record }: { readonly record: UsageRecordCandidate }):
  * одинаковым `id`, и подпись нижнего раздела ставила бы курсор в поле
  * верхнего (design.md, Решение 5).
  */
-function AgeAndProjectFields({
+export function AgeAndProjectFields({
   idPrefix,
   olderThan,
   onOlderThan,
@@ -141,86 +208,208 @@ function AgeAndProjectFields({
   readonly onOlderThan: (value: string) => void;
   readonly project: string;
   readonly onProject: (value: string) => void;
-  readonly projects: readonly { readonly key: string; readonly path?: string }[];
+  readonly projects: readonly ProjectOption[];
 }): JSX.Element {
   const ageId = `${idPrefix}-cleanup-age`;
   const projectId = `${idPrefix}-cleanup-project`;
   return (
-    <>
-      <div className="field">
-        <Label className="label" htmlFor={ageId}>
-          older than
-        </Label>
-        <div className="field-body">
-          <Input
-            id={ageId}
-            className="mono cleanup-age"
-            value={olderThan}
-            placeholder="7d, 12h, 30m"
-            onChange={(event) => onOlderThan(event.target.value)}
-          />
-          <span className="small dim">empty — no age limit</span>
-        </div>
+    <div className="cleanup-fields">
+      <Field label="Older than" help="For example 7d, 12h or 30m.">
+        <Input
+          id={ageId}
+          className="mono cleanup-age"
+          value={olderThan}
+          placeholder="Any age"
+          onChange={(event) => onOlderThan(event.target.value)}
+        />
+      </Field>
+      <Field label="Project" htmlFor={projectId}>
+        <Select value={project === '' ? ALL_PROJECTS : project} onValueChange={(value) => onProject(value === ALL_PROJECTS ? '' : value)}>
+          <SelectTrigger id={projectId} className="cleanup-project">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
+            {projects.map((item) => (
+              <SelectItem key={item.key} value={item.key}>
+                {item.path ?? item.key}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+    </div>
+  );
+}
+
+/** Признаки исхода — группа флажков с подписью над ней, тем же видом, что подпись поля. */
+function TraitGroup({ children }: { readonly children: ReactNode }): JSX.Element {
+  return (
+    <fieldset className="cleanup-traits">
+      <legend className="sc-field-label">Outcome</legend>
+      <div className="cleanup-trait-list">{children}</div>
+    </fieldset>
+  );
+}
+
+/** Полоса «показать отбор»: кнопка и причина, по которой её нельзя нажать. */
+function PreviewBar({
+  busy,
+  disabledReason,
+  onPreview,
+}: {
+  readonly busy: boolean;
+  readonly disabledReason: string | undefined;
+  readonly onPreview: () => void;
+}): JSX.Element {
+  return (
+    <div className="cleanup-preview-bar">
+      <Button variant="secondary" disabled={busy || disabledReason !== undefined} onClick={onPreview}>
+        <Icon name="search" size={14} />
+        {busy ? 'Selecting…' : 'Preview selection'}
+      </Button>
+      {disabledReason === undefined ? null : <span className="cleanup-hint">{disabledReason}</span>}
+    </div>
+  );
+}
+
+export interface FilesPreviewProps {
+  readonly selection: RunSelection;
+  readonly busy: boolean;
+  readonly onDelete: () => void;
+  readonly onDeleteWithStats: () => void;
+  readonly onClear: () => void;
+}
+
+/**
+ * Показ отбора файлов до подтверждения: число прогонов, объём, судьба
+ * статистики словами и две отдельные кнопки — обычное удаление сохраняет
+ * статистику, снятие статистики — своё действие со своим подтверждением.
+ */
+export function FilesPreview({ selection, busy, onDelete, onDeleteWithStats, onClear }: FilesPreviewProps): JSX.Element {
+  const recordCount = selection.runs.filter((run) => run.hasUsageRecord).length;
+  return (
+    <div className="cleanup-preview" data-preview="files">
+      <div className="cleanup-summary" role="status">
+        <strong>
+          {runsWord(selection.count)} · {fmtBytes(selection.totalBytes)}
+        </strong>{' '}
+        {selection.count === 0 ? null : <span className="dim">selected · {recordsWord(recordCount)} in history</span>}
       </div>
 
-      <div className="field">
-        <Label className="label" htmlFor={projectId}>
-          project
-        </Label>
-        <div className="field-body">
-          <Select
-            value={project === '' ? ALL_PROJECTS : project}
-            onValueChange={(value) => onProject(value === ALL_PROJECTS ? '' : value)}
-          >
-            <SelectTrigger id={projectId} className="cleanup-project" aria-label="Project">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-              {projects.map((item) => (
-                <SelectItem key={item.key} value={item.key}>
-                  {item.path ?? item.key}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-    </>
+      {/* Прогоны, которых отбор не назвал и проверить не смог: у отбора по
+          сроку таких нет — срок берёт их по времени каталога, и они уже в
+          списке (`uncheckedCount` в `src/parts/pipeline/run/cleanup.ts`). */}
+      {selection.uncheckedCount === 0 ? null : (
+        <p className="cleanup-hint">
+          {selection.uncheckedCount} more run(s) are not listed — the journal is unreadable and the status could not be
+          checked. Traits say nothing about them; they are selected by age (the “Older than” field).
+        </p>
+      )}
+
+      {selection.count === 0 ? (
+        <EmptyState size="compact" icon="circle-check" title="No run matches the conditions" description="Nothing was deleted." />
+      ) : (
+        <>
+          <CandidateTable runs={selection.runs} />
+          <p className="cleanup-hint">
+            Deleting removes files only: the usage summary of{' '}
+            {recordCount === selection.count ? 'every run stays' : `${recordCount} of ${selection.count} is already stored and stays`}{' '}
+            in history.
+          </p>
+          <div className="cleanup-actions">
+            <Button variant="danger" disabled={busy} onClick={onDelete}>
+              <Icon name="trash-2" size={14} />
+              Delete {runsWord(selection.count)} · free {fmtBytes(selection.totalBytes)}
+            </Button>
+            <Button variant="destructive" disabled={busy || recordCount === 0} onClick={onDeleteWithStats}>
+              Delete files and statistics…
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={onClear}>
+              Clear
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function FilesOutcome({ summary }: { readonly summary: RemovalSummary }): JSX.Element {
+  const removed = summary.outcomes.filter((item) => item.outcome === 'removed').length;
+  return (
+    <details className="cleanup-outcome" open={removed !== summary.outcomes.length}>
+      <summary>
+        Last cleanup: freed {fmtBytes(summary.freedBytes)}, removed {removed} of {summary.outcomes.length}
+      </summary>
+      <Table stack density="compact" className="cleanup-table">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Run</TableHead>
+            <TableHead>Files</TableHead>
+            <TableHead>Statistics</TableHead>
+            <TableHead>Reason</TableHead>
+            <TableHead numeric>Size</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {summary.outcomes.map((item) => (
+            <TableRow key={item.address}>
+              <TableCell>
+                <span className="cleanup-run">
+                  <Truncate text={runIdOf(item.address)} mono />
+                </span>
+              </TableCell>
+              <TableCell data-label="Files">
+                <StatusBadge
+                  size="sm"
+                  kind={item.outcome === 'removed' ? 'success' : item.outcome === 'failed' ? 'failed' : 'skipped'}
+                  label={OUTCOME_TITLE[item.outcome] ?? item.outcome}
+                />
+              </TableCell>
+              <TableCell data-label="Statistics">{item.stats === undefined ? '' : STATS_TITLE[item.stats]}</TableCell>
+              <TableCell data-label="Reason" className="cleanup-reason">
+                {item.reason ?? ''}
+              </TableCell>
+              <TableCell numeric data-label="Size">
+                {item.sizeBytes === undefined ? '' : fmtBytes(item.sizeBytes)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </details>
   );
 }
 
 /** Удаление файлов прогонов: отбор, подтверждение, отдельная кнопка со статистикой. */
-function FilesSection({
-  projects,
-}: {
-  readonly projects: readonly { readonly key: string; readonly path?: string }[];
-}): JSX.Element {
+function FilesSection({ projects }: { readonly projects: readonly ProjectOption[] }): JSX.Element {
   const [traits, setTraits] = useState<readonly CleanupTrait[]>([]);
   const [olderThan, setOlderThan] = useState('');
   const [project, setProject] = useState('');
 
   const [selection, setSelection] = useState<RunSelection | undefined>(undefined);
-  const [dropStats, setDropStats] = useState(false);
+  const [confirming, setConfirming] = useState<'keep' | 'drop' | undefined>(undefined);
   const [summary, setSummary] = useState<RemovalSummary | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
-  const toggle = (trait: CleanupTrait): void => {
-    // Всякая правка условий обесценивает прежний отбор: оставить его на экране
-    // значило бы предложить подтвердить список, собранный по другим условиям.
+  // Всякая правка условий обесценивает прежний отбор: оставить его на экране
+  // значило бы предложить подтвердить список, собранный по другим условиям.
+  const invalidate = (): void => {
     setSelection(undefined);
     setSummary(undefined);
-    setTraits((current) =>
-      current.includes(trait) ? current.filter((item) => item !== trait) : [...current, trait],
-    );
+  };
+
+  const toggle = (trait: CleanupTrait): void => {
+    invalidate();
+    setTraits((current) => (current.includes(trait) ? current.filter((item) => item !== trait) : [...current, trait]));
   };
 
   const runSelect = (): void => {
     setBusy(true);
     setError(undefined);
     setSummary(undefined);
-    setDropStats(false);
     selectRuns({
       traits,
       ...(olderThan === '' ? {} : { olderThan }),
@@ -240,10 +429,20 @@ function FilesSection({
       stats,
     )
       .then((result) => {
+        const removed = result.outcomes.filter((item) => item.outcome === 'removed').length;
         setSummary(result);
         setSelection(undefined);
+        setConfirming(undefined);
+        toast({
+          title: `Deleted ${runsWord(removed)}, freed ${fmtBytes(result.freedBytes)}`,
+          description: stats === 'drop' ? 'Their usage statistics were removed too.' : 'Usage statistics stay in history.',
+          variant: removed === result.outcomes.length ? 'success' : 'default',
+        });
       })
-      .catch((failure: Error) => setError(failure.message))
+      .catch((failure: Error) => {
+        setError(failure.message);
+        toast({ title: 'Could not delete the runs', description: failure.message, variant: 'error' });
+      })
       .finally(() => setBusy(false));
   };
 
@@ -251,180 +450,128 @@ function FilesSection({
   const recordCount = selection?.runs.filter((run) => run.hasUsageRecord).length ?? 0;
 
   return (
-    <Card className="cleanup-card">
-      <CardHeader>
-        <CardTitle>Run files</CardTitle>
-        <CardDescription>traits combine with “or”; an age narrows them to older runs</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="field">
-          <span className="label">trait</span>
-          <div className="field-body wrap">
-            {TRAITS.map((trait) => (
-              <label key={trait.id} className="check" title={trait.hint}>
-                <input type="checkbox" checked={traits.includes(trait.id)} onChange={() => toggle(trait.id)} />
-                {trait.title}
-              </label>
-            ))}
-          </div>
-        </div>
-
+    <Section
+      title="Run files"
+      description="Free disk space. Outcomes combine with “or”; an age narrows them to older runs."
+    >
+      <Card className="cleanup-panel">
+        <TraitGroup>
+          {TRAITS.map((trait) => (
+            <Checkbox
+              key={trait.id}
+              label={trait.title}
+              description={trait.hint}
+              checked={traits.includes(trait.id)}
+              onChange={() => toggle(trait.id)}
+            />
+          ))}
+        </TraitGroup>
         <AgeAndProjectFields
           idPrefix="files"
           olderThan={olderThan}
           onOlderThan={(value) => {
             setOlderThan(value);
-            setSelection(undefined);
-            setSummary(undefined);
+            invalidate();
           }}
           project={project}
           onProject={(value) => {
             setProject(value);
-            setSelection(undefined);
-            setSummary(undefined);
+            invalidate();
           }}
           projects={projects}
         />
-
-        <div className="field">
-          <span className="label" />
-          <div className="field-body">
-            <Button disabled={busy || nothingAsked} onClick={runSelect}>
-              {busy && selection === undefined ? 'Selecting…' : 'Show selection'}
-            </Button>
-            {nothingAsked ? (
-              <span className="small dim">
-                pick a trait or an age: a selection without conditions would delete everything
-              </span>
-            ) : null}
-          </div>
-        </div>
-
+        <PreviewBar
+          busy={busy && selection === undefined}
+          disabledReason={nothingAsked ? 'Pick an outcome or an age: a selection without conditions would delete everything.' : undefined}
+          onPreview={runSelect}
+        />
         {error === undefined ? null : (
-          <Alert variant="destructive" className="cleanup-subhead">
-            {error}
+          <Alert variant="destructive" className="cleanup-error">
+            <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-
         {selection === undefined ? null : (
-          <>
-            <CardHeader className="cleanup-subhead">
-              <CardTitle>
-                To delete: {selection.count} · {fmtBytes(selection.totalBytes)}
-                {selection.count === 0 ? '' : ` · usage records: ${recordCount}`}
-              </CardTitle>
-            </CardHeader>
-
-            {/* Прогоны, которых отбор не назвал и проверить не смог: у отбора по
-                сроку таких нет — срок берёт их по времени каталога, и они уже в
-                списке (`uncheckedCount` в `src/parts/pipeline/run/cleanup.ts`). */}
-            {selection.uncheckedCount === 0 ? null : (
-              <p className="note dim">
-                {selection.uncheckedCount} more run(s) are not listed — the journal is unreadable and the
-                status could not be checked. Traits say nothing about them; they are selected by age (the
-                “older than” field).
-              </p>
-            )}
-
-            {selection.count === 0 ? (
-              <p className="note dim">No run matches the conditions. Nothing was deleted.</p>
-            ) : (
-              <>
-                <div className="run-list cleanup-list">
-                  {selection.runs.map((run) => (
-                    <Candidate key={run.address} run={run} />
-                  ))}
-                </div>
-                <p className="note dim">
-                  Deleting removes files only: the usage summary of{' '}
-                  {recordCount === selection.count
-                    ? 'every run stays'
-                    : `${recordCount} of ${selection.count} is already stored and stays`}{' '}
-                  in history.
-                </p>
-                <div className="field">
-                  <span className="label" />
-                  <div className="field-body">
-                    <Button variant="destructive" disabled={busy} onClick={() => confirm('keep')}>
-                      {busy
-                        ? 'Deleting…'
-                        : `Delete ${selection.count} run files and free ${fmtBytes(selection.totalBytes)}`}
-                    </Button>
-                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => setSelection(undefined)}>
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-                <div className="field">
-                  <span className="label" />
-                  <div className="field-body">
-                    <label className="check" title="Destructive: the usage summary of these runs will be gone for good">
-                      <input type="checkbox" checked={dropStats} onChange={(event) => setDropStats(event.target.checked)} />
-                      {/* Уйдут записи, а не прогоны: снятие ничего не дописывает,
-                          и у прогона без записи уносить нечего. */}
-                      together with usage statistics ({recordCount} records)
-                    </label>
-                    <Button variant="destructive" disabled={busy || !dropStats} onClick={() => confirm('drop')}>
-                      Delete files and statistics
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </>
+          <FilesPreview
+            selection={selection}
+            busy={busy}
+            onDelete={() => setConfirming('keep')}
+            onDeleteWithStats={() => setConfirming('drop')}
+            onClear={() => setSelection(undefined)}
+          />
         )}
+      </Card>
+      {summary === undefined ? null : <FilesOutcome summary={summary} />}
+      <ConfirmDialog
+        open={confirming !== undefined && selection !== undefined}
+        onOpenChange={(open) => (open ? undefined : setConfirming(undefined))}
+        title={
+          confirming === 'drop'
+            ? `Delete ${runsWord(selection?.count ?? 0)} and their statistics?`
+            : `Delete ${runsWord(selection?.count ?? 0)}?`
+        }
+        description={
+          confirming === 'drop'
+            ? `Frees ${fmtBytes(selection?.totalBytes ?? 0)} and removes ${recordsWord(recordCount)} from the usage history for good. This cannot be undone.`
+            : `Frees ${fmtBytes(selection?.totalBytes ?? 0)}. The run files cannot be restored; their usage statistics stay in history.`
+        }
+        confirmLabel={confirming === 'drop' ? 'Delete files and statistics' : 'Delete files'}
+        variant="danger"
+        busy={busy}
+        onConfirm={() => (confirming === undefined ? undefined : confirm(confirming))}
+      />
+    </Section>
+  );
+}
 
-        {summary === undefined ? null : (
-          <>
-            <CardHeader className="cleanup-subhead">
-              <CardTitle>Freed {fmtBytes(summary.freedBytes)}</CardTitle>
-              <CardDescription>
-                removed {summary.outcomes.filter((item) => item.outcome === 'removed').length} of{' '}
-                {summary.outcomes.length}
-              </CardDescription>
-            </CardHeader>
-            <div className="run-list outcome-list">
-              {summary.outcomes.map((item) => (
-                <div key={item.address} className="run-row" title={item.address}>
-                  <span className="run-id">{runIdOf(item.address)}</span>
-                  <span className="marks">
-                    <Badge variant={item.outcome === 'removed' ? 'success' : 'outline'}>
-                      files: {OUTCOME_TITLE[item.outcome] ?? item.outcome}
-                    </Badge>
-                    {item.stats === undefined ? null : (
-                      <Badge variant={item.stats === 'kept' ? 'success' : 'outline'}>
-                        statistics: {STATS_TITLE[item.stats]}
-                      </Badge>
-                    )}
-                  </span>
-                  <span className="small dim">{item.reason ?? ''}</span>
-                  <span className="small dim mono">
-                    {item.sizeBytes === undefined ? '' : fmtBytes(item.sizeBytes)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+export interface RecordsPreviewProps {
+  readonly selection: UsageRecordSelection;
+  readonly busy: boolean;
+  readonly onRemove: () => void;
+  readonly onClear: () => void;
+}
+
+export function RecordsPreview({ selection, busy, onRemove, onClear }: RecordsPreviewProps): JSX.Element {
+  return (
+    <div className="cleanup-preview" data-preview="records">
+      <div className="cleanup-summary" role="status">
+        <strong>{recordsWord(selection.count)}</strong> {selection.count === 0 ? null : <span className="dim">selected · run files are untouched</span>}
+      </div>
+      {selection.count === 0 ? (
+        <EmptyState size="compact" icon="circle-check" title="No record matches the conditions" description="Nothing was removed." />
+      ) : (
+        <>
+          <RecordTable records={selection.records} />
+          <div className="cleanup-actions">
+            <Button variant="danger" disabled={busy} onClick={onRemove}>
+              <Icon name="trash-2" size={14} />
+              Remove {recordsWord(selection.count)}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={onClear}>
+              Clear
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
 /** Снятие записей хранилища расхода — отдельная цель, файлов не касается. */
-function StatsSection({
-  projects,
-}: {
-  readonly projects: readonly { readonly key: string; readonly path?: string }[];
-}): JSX.Element {
+function StatsSection({ projects }: { readonly projects: readonly ProjectOption[] }): JSX.Element {
   const [failed, setFailed] = useState(false);
   const [olderThan, setOlderThan] = useState('');
   const [project, setProject] = useState('');
 
   const [selection, setSelection] = useState<UsageRecordSelection | undefined>(undefined);
+  const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState<UsageRecordRemovalSummary | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+
+  const invalidate = (): void => {
+    setSelection(undefined);
+    setSummary(undefined);
+  };
 
   const runSelect = (): void => {
     setBusy(true);
@@ -448,8 +595,13 @@ function StatsSection({
       .then((result) => {
         setSummary(result);
         setSelection(undefined);
+        setConfirming(false);
+        toast({ title: `Removed ${recordsWord(result.removed)}`, variant: 'success' });
       })
-      .catch((failure: Error) => setError(failure.message))
+      .catch((failure: Error) => {
+        setError(failure.message);
+        toast({ title: 'Could not remove the records', description: failure.message, variant: 'error' });
+      })
       .finally(() => setBusy(false));
   };
 
@@ -459,121 +611,73 @@ function StatsSection({
   const nothingAsked = !failed && olderThan === '' && project === '';
 
   return (
-    <Card className="cleanup-card">
-      <CardHeader>
-        <CardTitle>Usage records</CardTitle>
-        <CardDescription>
-          removes the usage summary; run files are untouched. An age and a project narrow the selection
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="field">
-          <span className="label">trait</span>
-          <div className="field-body wrap">
-            <label className="check" title="failed, canceled, budget_exceeded">
-              <input
-                type="checkbox"
-                checked={failed}
-                onChange={() => {
-                  setFailed((value) => !value);
-                  setSelection(undefined);
-                  setSummary(undefined);
-                }}
-              />
-              failed
-            </label>
-          </div>
-        </div>
-
+    <Section
+      title="Usage records"
+      description="Trim the usage history; run files are untouched. An outcome, an age and a project narrow the selection together."
+    >
+      <Card className="cleanup-panel">
+        <TraitGroup>
+          <Checkbox
+            label="Failed"
+            description="Failed, canceled or budget exceeded"
+            checked={failed}
+            onChange={() => {
+              setFailed((value) => !value);
+              invalidate();
+            }}
+          />
+        </TraitGroup>
         <AgeAndProjectFields
           idPrefix="stats"
           olderThan={olderThan}
           onOlderThan={(value) => {
             setOlderThan(value);
-            setSelection(undefined);
-            setSummary(undefined);
+            invalidate();
           }}
           project={project}
           onProject={(value) => {
             setProject(value);
-            setSelection(undefined);
-            setSummary(undefined);
+            invalidate();
           }}
           projects={projects}
         />
-
-        <div className="field">
-          <span className="label" />
-          <div className="field-body">
-            <Button disabled={busy || nothingAsked} onClick={runSelect}>
-              {busy && selection === undefined ? 'Selecting…' : 'Show selection'}
-            </Button>
-            {nothingAsked ? (
-              <span className="small dim">
-                pick a trait, an age or a project: a selection without conditions removes no records
-              </span>
-            ) : null}
-          </div>
-        </div>
-
+        <PreviewBar
+          busy={busy && selection === undefined}
+          disabledReason={nothingAsked ? 'Pick an outcome, an age or a project: a selection without conditions removes no records.' : undefined}
+          onPreview={runSelect}
+        />
         {error === undefined ? null : (
-          <Alert variant="destructive" className="cleanup-subhead">
-            {error}
+          <Alert variant="destructive" className="cleanup-error">
+            <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-
         {selection === undefined ? null : (
-          <>
-            <CardHeader className="cleanup-subhead">
-              <CardTitle>To remove: {selection.count} records</CardTitle>
-            </CardHeader>
-
-            {selection.count === 0 ? (
-              <p className="note dim">No record matches the conditions. Nothing was removed.</p>
-            ) : (
-              <>
-                <div className="run-list cleanup-list">
-                  {selection.records.map((record) => (
-                    <RecordCandidate key={record.address} record={record} />
-                  ))}
-                </div>
-                <div className="field">
-                  <span className="label" />
-                  <div className="field-body">
-                    <Button variant="destructive" disabled={busy} onClick={confirm}>
-                      {busy ? 'Removing…' : `Remove ${selection.count} records`}
-                    </Button>
-                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => setSelection(undefined)}>
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </>
+          <RecordsPreview selection={selection} busy={busy} onRemove={() => setConfirming(true)} onClear={() => setSelection(undefined)} />
         )}
-
-        {summary === undefined ? null : (
-          <>
-            <CardHeader className="cleanup-subhead">
-              <CardTitle>Records removed: {summary.removed}</CardTitle>
-            </CardHeader>
-            <div className="run-list outcome-list">
-              {summary.outcomes.map((item) => (
-                <div key={item.address} className="run-row" title={item.address}>
-                  <span className="run-id">{runIdOf(item.address)}</span>
-                  <span className="marks">
-                    <Badge variant={item.outcome === 'removed' ? 'success' : 'outline'}>
-                      {OUTCOME_TITLE[item.outcome] ?? item.outcome}
-                    </Badge>
-                  </span>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+      </Card>
+      {summary === undefined ? null : (
+        <details className="cleanup-outcome">
+          <summary>Last cleanup: removed {recordsWord(summary.removed)}</summary>
+          <ul className="cleanup-outcome-list">
+            {summary.outcomes.map((item) => (
+              <li key={item.address}>
+                <span className="mono">{runIdOf(item.address)}</span> — {OUTCOME_TITLE[item.outcome] ?? item.outcome}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <ConfirmDialog
+        open={confirming && selection !== undefined}
+        onOpenChange={setConfirming}
+        title={`Remove ${recordsWord(selection?.count ?? 0)}?`}
+        description="Their runs disappear from usage history and spending totals for good. Run files are not touched."
+        confirmLabel="Remove records"
+        variant="danger"
+        busy={busy}
+        onConfirm={confirm}
+      />
+    </Section>
   );
 }
 
@@ -581,20 +685,14 @@ export function Cleanup({ overview }: { readonly overview: Overview | undefined 
   const projects = overview?.projects ?? [];
 
   return (
-    <>
-      <PageHeader
-        title="Cleanup"
-        description="Free disk space by deleting run files, or trim the usage history by removing its records; every deletion is previewed first and applies only to the rows you saw."
-      />
-      <Alert className="cleanup-intro">
-        <AlertTitle>Vanished projects are cleaned up on their own</AlertTitle>
-        <AlertDescription>
-          Projects whose directory no longer exists are forgotten automatically when the daemon starts: their
-          run directories and usage records are removed.
-        </AlertDescription>
-      </Alert>
+    <Page>
+      <PageHeader title="Cleanup" description="Delete run files or trim usage history. Every deletion is previewed first and applies only to the rows you saw." />
       <FilesSection projects={projects} />
       <StatsSection projects={projects} />
-    </>
+      <p className="cleanup-footnote">
+        Projects whose folder no longer exists are forgotten automatically when the daemon starts: their run directories
+        and usage records are removed.
+      </p>
+    </Page>
   );
 }

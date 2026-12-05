@@ -8,27 +8,40 @@ import {
 } from '../api';
 import {
   Alert,
+  AlertDescription,
+  AlertTitle,
   Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  Checkbox,
   Combobox,
-  EmptyState,
+  ErrorState,
+  Field,
+  Icon,
   Input,
-  Label,
+  LoadingState,
+  Page,
   PageHeader,
+  SaveBar,
+  Section,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
+  Tooltip,
+  Truncate,
+  toast,
   type ComboboxOption,
 } from '@burnex/ui';
 import { AgentsPolicy } from './AgentsPolicy';
@@ -241,46 +254,47 @@ export function tierDraftProblem(
   return undefined;
 }
 
-interface ModelFieldProps {
-  readonly id: string;
-  readonly label: string;
-  readonly value: string;
-  readonly placeholder: string;
-  readonly sourceNote: string;
-  readonly options: readonly ComboboxOption[];
-  readonly knownValues?: readonly string[];
-  readonly onChange: (value: string) => void;
-}
-
 /**
  * Поле модели — Combobox со свободным вводом, а не закрытый список: перечень
  * неполон по устройству (design.md, решение 4), и запирать в нём выбор
  * значило бы сделать распознавание хуже свободного ввода (решение 8).
  * Набранное имя вне списка — обычное состояние, отмеченное бейджем `custom`.
  */
-function ModelField({ id, label, value, placeholder, sourceNote, options, knownValues, onChange }: ModelFieldProps): JSX.Element {
-  const trimmed = value.trim();
-  const custom = isCustomValue(trimmed, knownValues ?? options.map((option) => option.value));
-
+function ModelCombo({
+  id,
+  value,
+  placeholder,
+  options,
+  knownValues,
+  onChange,
+}: {
+  readonly id: string;
+  readonly value: string;
+  readonly placeholder: string;
+  readonly options: readonly ComboboxOption[];
+  readonly knownValues?: readonly string[];
+  readonly onChange: (value: string) => void;
+}): JSX.Element {
+  const custom = isCustomValue(value.trim(), knownValues ?? options.map((option) => option.value));
   return (
-    <div className="agent-field">
-      <Label htmlFor={id} className="agent-field-label mono">{label}</Label>
-      <div className="agent-field-body">
-        <div className="agent-field-row">
-          <Combobox
-            id={id}
-            mono
-            allowCustom
-            value={value}
-            options={options}
-            placeholder={placeholder}
-            emptyText="No listed model matches — the typed name is used as is"
-            onChange={onChange}
-          />
-          {custom ? <Badge variant="secondary">custom</Badge> : null}
-        </div>
-        <span className="small dim">{sourceNote}</span>
-      </div>
+    <div className="agent-combo">
+      <Combobox
+        id={id}
+        mono
+        allowCustom
+        value={value}
+        options={options}
+        placeholder={placeholder}
+        emptyText="No listed model matches — the typed name is used as is"
+        onChange={onChange}
+      />
+      {custom ? (
+        <Tooltip content="Not in the list the agent reported — saved as typed">
+          <Badge variant="secondary" tabIndex={0}>
+            custom
+          </Badge>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }
@@ -297,27 +311,40 @@ function ScopeNote({
 }): JSX.Element {
   // Отказ или пустой список — «пайплайнов не известно», а не ноль: ноль здесь
   // был бы неправдой, а не фактом (`ui-effective-model`, design.md Решение 3).
-  if (error === undefined && pipelines === undefined) return <>The scope is still being counted…</>;
+  if (error === undefined && pipelines === undefined) return <>Counting the steps it affects…</>;
   if (error !== undefined || pipelines === undefined || pipelines.length === 0) {
-    return <>No pipelines are known — there is nothing to count the scope from.</>;
+    return <>No pipelines are known, so the steps it affects cannot be counted.</>;
   }
   const scope = scopeOf(pipelines, settingsFile);
   return (
     <>
-      Across the pipelines known to the dashboard it affects <b>{scope.affected}</b> step(s) and leaves{' '}
-      <b>{scope.unaffected}</b> alone — they already declare a model
+      Affects <b>{scope.affected}</b> step(s) of the known pipelines; <b>{scope.unaffected}</b> declare their own model
       {scope.overridden === 0 ? null : (
         <>
-          ; <b>{scope.overridden}</b> more take the model from a closer file — the project or a plugin — and editing
-          here does not change them
+          , <b>{scope.overridden}</b> take it from a closer file (project or plugin)
         </>
       )}
       {scope.unparsed === 0 ? null : (
         <>
-          ; <b>{scope.unparsed}</b> pipeline(s) could not be parsed, their steps are not counted
+          , <b>{scope.unparsed}</b> pipeline(s) could not be parsed
         </>
       )}
       .
+    </>
+  );
+}
+
+/** Подпись вкладки с отметкой несохранённой правки: отметка — точка и слово для программы чтения. */
+function TabLabel({ label, dirty }: { readonly label: string; readonly dirty: boolean }): JSX.Element {
+  return (
+    <>
+      {label}
+      {dirty ? (
+        <>
+          <span className="agents-tab-dot" aria-hidden="true" />
+          <span className="sr-only"> (unsaved changes)</span>
+        </>
+      ) : null}
     </>
   );
 }
@@ -330,11 +357,11 @@ function ScopeNote({
  * модели по агентам; Policy — `agent_policy` и выбор агента на пайплайн и шаг.
  *
  * Default, Profiles, Backends и Tiers правят один глобальный файл одним `PUT
- * /api/settings`, поэтому черновик, `Save` и `Discard` у них общие и живут в
+ * /api/settings`, поэтому черновик и полоса сохранения у них общие и живут в
  * этом компоненте: смена вкладки меняет адрес, а не компонент, и черновик
- * переживает её (design.md Решение 4). Policy пишет другой маршрут и своими
- * кнопками на запись — общего `Save` на ней нет. Отправляются только
- * изменённые поля.
+ * переживает её (design.md Решение 4); вкладка с несохранённой правкой
+ * отмечена точкой. Policy пишет другой маршрут и своими кнопками на запись —
+ * полосы сохранения на ней нет. Отправляются только изменённые поля.
  */
 export function Agents({
   tab,
@@ -355,8 +382,8 @@ export function Agents({
   const [tierError, setTierError] = useState<string>();
   const [connect, setConnect] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
   const [models, setModels] = useState<ModelsResult>();
   const [modelsError, setModelsError] = useState<string>();
   const [modelsBusy, setModelsBusy] = useState(true);
@@ -388,13 +415,23 @@ export function Agents({
     }])));
   };
 
-  useEffect(() => {
-    fetchSettings().then(adopt).catch((failure: Error) => setError(failure.message));
-    // Один запрос на экран: Default считает по нему область действия модели,
-    // Policy показывает по нему политику и записи выбора.
+  const loadSettings = (): void => {
+    setLoadError(undefined);
+    fetchSettings().then(adopt).catch((failure: Error) => setLoadError(failure.message));
+  };
+
+  // Один запрос на экран: Default считает по нему область действия модели,
+  // Policy показывает по нему политику и записи выбора.
+  const loadPipelines = (): void => {
+    setPipelinesError(undefined);
     fetchPipelines()
       .then((data) => { setPipelines(data.pipelines); setProjectProfiles(data.projectProfiles ?? []); })
       .catch((failure: Error) => setPipelinesError(failure.message));
+  };
+
+  useEffect(() => {
+    loadSettings();
+    loadPipelines();
   }, []);
 
   // Списки — отдельным запросом (design.md, решение 5): пробы поднимают
@@ -410,7 +447,10 @@ export function Agents({
     setModelsError(undefined);
     if (refresh) setModels(undefined);
     fetchModels(refresh)
-      .then(setModels)
+      .then((data) => {
+        setModels(data);
+        if (refresh) toast({ title: 'Model lists reloaded', variant: 'success' });
+      })
       .catch((failure: Error) => setModelsError(failure.message))
       .finally(() => setModelsBusy(false));
   };
@@ -423,24 +463,33 @@ export function Agents({
     setLocalTab(onSelectTab(next) ? undefined : next);
   };
 
+  const reloadModels = (
+    <Tooltip content="Ask every agent CLI for its model list again" decorative>
+      <Button variant="ghost" onClick={() => loadModels(true)} disabled={modelsBusy}>
+        <Icon name="refresh-cw" />
+        {modelsBusy ? 'Listing models…' : 'Reload models'}
+      </Button>
+    </Tooltip>
+  );
+
   const header = (
     <PageHeader
       title="Agents"
-      description="Who runs the agent steps and with which model: defaults, backends, tiers and per-pipeline policy. Written to the global config file; project settings may override these values."
-      actions={
-        <Button variant="outline" size="sm" onClick={() => loadModels(true)} disabled={modelsBusy}>
-          {modelsBusy ? 'Listing models…' : 'Reload models'}
-        </Button>
-      }
+      description="Which agent and model run agent steps. Saved to your global config; project settings can override it."
+      actions={settings === undefined || activeTab === 'policy' || activeTab === 'profiles' ? undefined : reloadModels}
     />
   );
 
   if (settings === undefined) {
     return (
-      <>
+      <Page>
         {header}
-        {error === undefined ? <EmptyState title="Loading…" /> : <Alert variant="destructive">{error}</Alert>}
-      </>
+        {loadError === undefined ? (
+          <LoadingState variant="form" rows={3} label="Loading agent settings…" />
+        ) : (
+          <ErrorState title="Couldn't load agent settings" description={loadError} onRetry={loadSettings} />
+        )}
+      </Page>
     );
   }
 
@@ -466,11 +515,15 @@ export function Agents({
   const effortChanged = effort.trim() !== (settings.effort.value ?? '');
   const addedTiers = tierNames.filter((tier) => !settings.modelTiers.includes(tier));
   const profilePatch = profilesPatch(settings.profiles ?? [], profileDrafts);
-  const dirty = agent !== settings.agent.value || modelChanged || effortChanged || connect.size > 0 || removedTiers.length > 0 ||
-    addedTiers.length > 0 || Object.keys(backendPatch).length > 0 || profilePatch !== undefined;
+  const defaultDirty = agent !== settings.agent.value || modelChanged || effortChanged;
+  const backendsDirty = connect.size > 0;
+  const tiersDirty = removedTiers.length > 0 || addedTiers.length > 0 || Object.keys(backendPatch).length > 0;
+  const profilesDirty = profilePatch !== undefined;
+  const dirty = defaultDirty || backendsDirty || tiersDirty || profilesDirty;
   const selected = settings.backends.find((backend) => backend.name === agent);
   const canSelect = selected !== undefined && selectableAgent(selected, connect);
   const draftProblem = tierDraftProblem(tierNames, settings.modelTiers, draft) ?? profileDraftProblem(profileDrafts);
+  const blocked = draftProblem ?? (canSelect ? undefined : `Agent ${agent} is not available — connect it on the Backends tab`);
   const selectedDiscovery = models?.backends[agent];
   const selectedModels = selectedDiscovery?.status === 'ok' ? selectedDiscovery.models : [];
   const selectedModel = model.trim() || draft[agent]?.defaultModel.trim() || selected?.defaultModel || '';
@@ -478,7 +531,6 @@ export function Agents({
   const globalEffortOptions = effortOptions(selectedModels, selectedModel, effort);
 
   const updateModel = (name: string, value: string, tier?: ModelTier, field: keyof TierDraft = 'model'): void => {
-    setSaved(false);
     setDraft((previous) => {
       const current = previous[name]!;
       return { ...previous, [name]: tier === undefined
@@ -511,7 +563,6 @@ export function Agents({
     }])));
     setNewTier('');
     setTierError(undefined);
-    setSaved(false);
   };
 
   const removeTier = (tier: string): void => {
@@ -519,12 +570,10 @@ export function Agents({
     if (settings.modelTiers.includes(tier)) {
       setRemovedTiers((current) => [...new Set([...current, tier])]);
     }
-    setSaved(false);
   };
 
   const submit = (): void => {
     setSaving(true);
-    setSaved(false);
     setError(undefined);
     saveSettings({
       ...(agent === settings.agent.value ? {} : { agent }),
@@ -537,8 +586,14 @@ export function Agents({
       ...(removedTiers.length === 0 ? {} : { removeModelTiers: removedTiers }),
       ...(Object.keys(backendPatch).length === 0 ? {} : { backends: backendPatch }),
       ...(profilePatch === undefined ? {} : { profiles: profilePatch }),
-    }).then((data) => { adopt(data); setSaved(true); })
-      .catch((failure: Error) => setError(failure.message))
+    }).then((data) => {
+      adopt(data);
+      toast({ title: 'Agent settings saved', variant: 'success' });
+    })
+      .catch((failure: Error) => {
+        setError(failure.message);
+        toast({ title: 'Could not save agent settings', description: failure.message, variant: 'error' });
+      })
       .finally(() => setSaving(false));
   };
 
@@ -547,239 +602,307 @@ export function Agents({
     if (on) next.add(name);
     else next.delete(name);
     setConnect(next);
-    setSaved(false);
   };
 
   const defaultTab = (
-    <Card>
-      <CardHeader>
-        <CardTitle>Defaults for all projects</CardTitle>
-        <CardDescription>
+    <Section
+      title="Defaults for all projects"
+      description={
+        <>
           Used when a pipeline, job or step does not set <code>agent</code>, <code>model</code> or <code>effort</code>.
-          Written to <span className="mono">{settings.file}</span>.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="agent-field">
-          <Label htmlFor="default-agent" className="agent-field-label">agent</Label>
-          <div className="agent-field-body">
-            {/* Пустого пункта в списке нет: `defaults.agent` снятию не подлежит. */}
-            <Select value={agent} onValueChange={(value) => { setAgent(value); setSaved(false); }}>
-              <SelectTrigger id="default-agent" className="agent-select">
-                <SelectValue placeholder="not set" />
-              </SelectTrigger>
-              <SelectContent>
-                {settings.backends.map((backend) => (
-                  <SelectItem key={backend.name} value={backend.name}
-                    disabled={!selectableAgent(backend, connect)}>
-                    {backend.name}{!backend.available ? ' — plugin not connected' : !backend.enabled ? ' — disabled' : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="small dim">{settings.agent.source}</span>
-          </div>
-        </div>
+        </>
+      }
+    >
+      <div className="agents-form">
+        <Field label="Agent" help={settings.agent.source}>
+          {/* Пустого пункта в списке нет: `defaults.agent` снятию не подлежит. */}
+          <Select value={agent} onValueChange={setAgent}>
+            <SelectTrigger id="default-agent">
+              <SelectValue placeholder="Not set" />
+            </SelectTrigger>
+            <SelectContent>
+              {settings.backends.map((backend) => (
+                <SelectItem key={backend.name} value={backend.name} disabled={!selectableAgent(backend, connect)}>
+                  {backend.name}
+                  {!backend.available ? ' — plugin not connected' : !backend.enabled ? ' — disabled' : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
 
-        <div className="agent-field">
-          <Label htmlFor="default-model" className="agent-field-label mono">model</Label>
-          <div className="agent-field-body">
-            <Input
-              id="default-model"
-              className="mono"
-              value={model}
-              placeholder={selected?.defaultModel ?? 'backend model'}
-              onChange={(event) => { setModel(event.target.value); setSaved(false); }}
-            />
-            <span className="small dim">
+        <Field
+          label="Model"
+          help={
+            <>
               {settings.model.value === undefined
-                ? `not set — a step without its own model gets the backend model${selected?.defaultModel === undefined ? '' : `: ${selected.defaultModel}`}`
-                : settings.model.source}
-            </span>
-            <p className="note dim">
-              The value applies only to steps that do not declare a model themselves — neither in the step, nor in
-              the job, nor in the pipeline defaults.{' '}
+                ? `Not set — steps use the backend model${selected?.defaultModel === undefined ? '' : ` (${selected.defaultModel})`}. `
+                : `${settings.model.source}. `}
+              Only for steps that do not declare a model.{' '}
               <ScopeNote pipelines={pipelines} error={pipelinesError} settingsFile={settings.file} />
-            </p>
-          </div>
-        </div>
+            </>
+          }
+        >
+          <Input
+            id="default-model"
+            className="mono"
+            value={model}
+            placeholder={selected?.defaultModel ?? 'backend model'}
+            onChange={(event) => setModel(event.target.value)}
+          />
+        </Field>
 
-        <ModelField
-          id="default-effort"
-          label="effort"
-          value={effort}
-          placeholder={selectedModelDefaultEffort === undefined ? 'model default' : `model default: ${selectedModelDefaultEffort}`}
-          sourceNote={`${settings.effort.source}. An empty field lets the selected model and CLI choose.`}
-          options={globalEffortOptions}
-          knownValues={selectedModels.find((option) => option.name === selectedModel)?.efforts?.map((item) => item.name) ?? []}
-          onChange={(value) => { setEffort(value); setSaved(false); }}
-        />
+        <Field label="Effort" help={`${settings.effort.source}. Empty — the selected model and CLI choose.`} htmlFor="default-effort">
+          <ModelCombo
+            id="default-effort"
+            value={effort}
+            placeholder={selectedModelDefaultEffort === undefined ? 'model default' : `model default: ${selectedModelDefaultEffort}`}
+            options={globalEffortOptions}
+            knownValues={selectedModels.find((option) => option.name === selectedModel)?.efforts?.map((item) => item.name) ?? []}
+            onChange={setEffort}
+          />
+        </Field>
 
         {settings.model.value === undefined ? null : (
-          <Alert variant="warning" className="agent-model-warning">
-            A global <code>model</code> override <span className="mono">{settings.model.value}</span> ({settings.model.source}) takes
-            precedence over tiers and per-agent models. Clear the model field above and save to remove it.
+          <Alert variant="warning" role="status" className="agent-model-warning">
+            <AlertTitle>A global model overrides tiers</AlertTitle>
+            <AlertDescription>
+              <code>{settings.model.value}</code> ({settings.model.source}) takes precedence over tiers and per-agent
+              models. Clear the Model field and save to remove it.
+            </AlertDescription>
           </Alert>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Section>
   );
 
   const backendsTab = (
-    <div className="agent-cards">
-      {settings.backends.map((backend) => {
-        const discovery = models?.backends[backend.name];
-        const reason = discovery === undefined
-          ? (modelsError ?? 'Listing models…')
-          : unavailableReason(discovery);
-        return (
-          <Card key={backend.name} className="agent-card">
-            <CardHeader>
-              <div className="agent-card-head">
-                <CardTitle>{backend.name}</CardTitle>
-                {backend.name === settings.agent.value ? <Badge variant="success">default</Badge> : null}
-                {!backend.available ? <Badge>plugin not connected</Badge> : !backend.enabled ? <Badge>disabled</Badge> : null}
-                {discovery?.status === 'ok' ? <Badge variant="success">{discovery.models.length} models listed</Badge> : null}
-              </div>
-              {reason === undefined ? null : <CardDescription>{reason}</CardDescription>}
-            </CardHeader>
-            <CardContent>
-              <div className="ctx">$ {backend.command}</div>
-              <div className="ctx">
-                {backend.defaultModel === undefined
-                  ? 'backend model: the agent’s built-in model'
-                  : `backend model: ${backend.defaultModel} (${backend.defaultModelSource})`}
-              </div>
-              {connectOffered(backend) ? (
-                <label className="check agent-connect">
-                  <input type="checkbox" checked={connect.has(backend.name)} onChange={(event) => toggleConnect(backend.name, event.target.checked)} />
-                  {' '}Connect {backend.name}
-                  <span className="small dim">— adds the adapter shipped with Burnex; the CLI (<code>{backend.command}</code>) must be installed and signed in separately</span>
-                </label>
-              ) : null}
-            </CardContent>
-          </Card>
-        );
-      })}
-    </div>
-  );
-
-  const tiersTab = (
-    <>
-      <p className="small dim agent-note">
-        <code>agent</code>, <code>model</code>, <code>effort</code> and <code>model_tier</code> are inherited independently: step → job → pipeline → settings.
-        A tier selects its model and optional effort together. An explicit <code>model</code> disconnects the tier effort; an explicit <code>effort</code> wins.
-        The dropdown lists what the agent’s CLI reports and is not exhaustive — a typed name is saved as is.
-        Lists are read once and kept while the daemon runs; after installing an agent or changing its command, reload them.
-      </p>
-
-      <Card className="tier-manager">
-        <CardHeader>
-          <CardTitle>Shared tiers</CardTitle>
-          <CardDescription>
-            One ordered set is shown for every agent. A custom tier may be mapped for only the agents that need it.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="tier-list">
-            {tierNames.map((tier) => (
-              <span className="tier-chip" key={tier}>
-                <Badge variant={(MODEL_TIERS as readonly string[]).includes(tier) ? 'secondary' : 'default'}>{tier}</Badge>
-                {(MODEL_TIERS as readonly string[]).includes(tier) ? null : (
-                  <Button variant="ghost" size="sm" onClick={() => removeTier(tier)} aria-label={`Remove tier ${tier}`}>Remove</Button>
-                )}
-              </span>
-            ))}
-          </div>
-          <div className="tier-add">
-            <Input
-              value={newTier}
-              placeholder="review"
-              aria-label="New tier name"
-              onChange={(event) => { setNewTier(event.target.value); setTierError(undefined); }}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTier(); } }}
-            />
-            <Button type="button" variant="outline" onClick={addTier}>Add tier</Button>
-          </div>
-          {tierError === undefined ? null : <span className="small tier-error">{tierError}</span>}
-        </CardContent>
-      </Card>
-
-      <div className="agent-cards">
+    <Section
+      title="Backends"
+      count={settings.backends.length}
+      description="The agent CLIs Burnex can run. Connect a bundled one to make it selectable."
+    >
+      <div className="backend-list">
         {settings.backends.map((backend) => {
           const discovery = models?.backends[backend.name];
-          const listed: readonly ModelOption[] = discovery?.status === 'ok' ? discovery.models : [];
-          const current = draft[backend.name]!;
-          const options = modelOptions(listed, [
-            backend.defaultModel,
-            current.defaultModel,
-            ...tierNames.map((tier) => ownValue(backend.modelTiers, tier)?.model),
-          ]);
-
+          const reason = discovery === undefined
+            ? (modelsError ?? 'Listing models…')
+            : unavailableReason(discovery);
           return (
-            <Card key={backend.name} className="agent-card">
-              <CardHeader>
-                <div className="agent-card-head">
-                  <CardTitle>{backend.name}</CardTitle>
-                  {!backend.available ? <Badge>plugin not connected</Badge> : !backend.enabled ? <Badge>disabled</Badge> : null}
-                </div>
-              </CardHeader>
-              <CardContent>
-                <ModelField
-                  id={`agent-${backend.name}-model`}
-                  label="default model"
-                  value={current.defaultModel}
-                  placeholder="agent’s built-in model"
-                  sourceNote={`${backend.defaultModelSource}. An empty field removes the override.`}
-                  options={options}
-                  knownValues={listed.map((option) => option.name)}
-                  onChange={(value) => updateModel(backend.name, value)}
+            <Card key={backend.name} className="backend-card">
+              <div className="backend-card-head">
+                <h3 className="backend-name">{backend.name}</h3>
+                {backend.name === settings.agent.value ? <Badge variant="success">Default</Badge> : null}
+                {!backend.available ? <Badge>Not connected</Badge> : !backend.enabled ? <Badge>Disabled</Badge> : null}
+                {discovery?.status === 'ok' ? <span className="backend-meta">{discovery.models.length} models listed</span> : null}
+              </div>
+              <div className="backend-meta mono">$ {backend.command}</div>
+              <div className="backend-meta">
+                Model:{' '}
+                {backend.defaultModel === undefined
+                  ? 'the agent’s built-in model'
+                  : (
+                      <>
+                        <span className="mono">{backend.defaultModel}</span> ({backend.defaultModelSource})
+                      </>
+                    )}
+              </div>
+              {reason === undefined || !backend.available ? null : <div className="backend-meta">{reason}</div>}
+              {connectOffered(backend) ? (
+                <Checkbox
+                  className="backend-connect"
+                  checked={connect.has(backend.name)}
+                  onChange={(event) => toggleConnect(backend.name, event.target.checked)}
+                  label={`Connect ${backend.name} on save`}
+                  description={
+                    <>
+                      Adds the adapter shipped with Burnex. Install and sign in to the <code>{backend.command}</code> CLI
+                      separately.
+                    </>
+                  }
                 />
-                {tierNames.map((tier) => {
-                  const selection = ownValue(current.modelTiers, tier) ?? { model: '', effort: '' };
-                  const listedModel = listed.find((option) => option.name === selection.model.trim());
-                  return (
-                    <div className="tier-config" key={tier}>
-                      <ModelField
-                        id={`agent-${backend.name}-${tier}-model`}
-                        label={`${tier} model`}
-                        value={selection.model}
-                        placeholder={current.defaultModel.trim() || 'default model'}
-                        sourceNote={ownValue(backend.modelTierSources, tier) ?? 'not set — falls back to the default model'}
-                        options={options}
-                        knownValues={listed.map((option) => option.name)}
-                        onChange={(value) => updateModel(backend.name, value, tier, 'model')}
-                      />
-                      <ModelField
-                        id={`agent-${backend.name}-${tier}-effort`}
-                        label="effort"
-                        value={selection.effort}
-                        placeholder={listedModel?.defaultEffort === undefined ? 'model default' : `model default: ${listedModel.defaultEffort}`}
-                        sourceNote={ownValue(backend.modelTierEffortSources, tier) ?? 'not set — the selected model chooses its default'}
-                        options={effortOptions(listed, selection.model, selection.effort)}
-                        knownValues={listedModel?.efforts?.map((item) => item.name) ?? []}
-                        onChange={(value) => updateModel(backend.name, value, tier, 'effort')}
-                      />
-                    </div>
-                  );
-                })}
-              </CardContent>
+              ) : null}
             </Card>
           );
         })}
       </div>
+    </Section>
+  );
+
+  const tierCard = (backend: Settings['backends'][number]): JSX.Element => {
+    const discovery = models?.backends[backend.name];
+    const listed: readonly ModelOption[] = discovery?.status === 'ok' ? discovery.models : [];
+    const current = draft[backend.name]!;
+    const options = modelOptions(listed, [
+      backend.defaultModel,
+      current.defaultModel,
+      ...tierNames.map((tier) => ownValue(backend.modelTiers, tier)?.model),
+    ]);
+    const known = listed.map((option) => option.name);
+    return (
+      <Card key={backend.name} className="tier-card">
+        <div className="backend-card-head">
+          <h3 className="backend-name">{backend.name}</h3>
+          {!backend.available ? <Badge>Not connected</Badge> : !backend.enabled ? <Badge>Disabled</Badge> : null}
+          {discovery === undefined || discovery.status === 'ok' ? null : (
+            <span className="backend-meta">{unavailableReason(discovery)}</span>
+          )}
+        </div>
+        <Table stack className="tier-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Tier</TableHead>
+              <TableHead>Model</TableHead>
+              <TableHead>Effort</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell className="tier-name">Default</TableCell>
+              <TableCell data-label="Model">
+                <label className="sr-only" htmlFor={`agent-${backend.name}-model`}>
+                  {backend.name} default model
+                </label>
+                <ModelCombo
+                  id={`agent-${backend.name}-model`}
+                  value={current.defaultModel}
+                  placeholder="agent’s built-in model"
+                  options={options}
+                  knownValues={known}
+                  onChange={(value) => updateModel(backend.name, value)}
+                />
+                {backend.defaultModel === undefined ? null : <div className="tier-source">{backend.defaultModelSource}</div>}
+              </TableCell>
+              <TableCell data-label="Effort" className="tier-na">—</TableCell>
+            </TableRow>
+            {tierNames.map((tier) => {
+              const selection = ownValue(current.modelTiers, tier) ?? { model: '', effort: '' };
+              const listedModel = listed.find((option) => option.name === selection.model.trim());
+              const modelSource = ownValue(backend.modelTierSources, tier);
+              const effortSource = ownValue(backend.modelTierEffortSources, tier);
+              return (
+                <TableRow key={tier}>
+                  <TableCell className="tier-name mono">{tier}</TableCell>
+                  <TableCell data-label="Model">
+                    <label className="sr-only" htmlFor={`agent-${backend.name}-${tier}-model`}>
+                      {backend.name} {tier} model
+                    </label>
+                    <ModelCombo
+                      id={`agent-${backend.name}-${tier}-model`}
+                      value={selection.model}
+                      placeholder={current.defaultModel.trim() || 'default model'}
+                      options={options}
+                      knownValues={known}
+                      onChange={(value) => updateModel(backend.name, value, tier, 'model')}
+                    />
+                    {modelSource === undefined ? null : <div className="tier-source">{modelSource}</div>}
+                  </TableCell>
+                  <TableCell data-label="Effort">
+                    <label className="sr-only" htmlFor={`agent-${backend.name}-${tier}-effort`}>
+                      {backend.name} {tier} effort
+                    </label>
+                    <ModelCombo
+                      id={`agent-${backend.name}-${tier}-effort`}
+                      value={selection.effort}
+                      placeholder={listedModel?.defaultEffort === undefined ? 'model default' : `default: ${listedModel.defaultEffort}`}
+                      options={effortOptions(listed, selection.model, selection.effort)}
+                      knownValues={listedModel?.efforts?.map((item) => item.name) ?? []}
+                      onChange={(value) => updateModel(backend.name, value, tier, 'effort')}
+                    />
+                    {effortSource === undefined ? null : <div className="tier-source">{effortSource}</div>}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Card>
+    );
+  };
+
+  const connected = settings.backends.filter((backend) => backend.available);
+  const disconnected = settings.backends.filter((backend) => !backend.available);
+
+  const tiersTab = (
+    <>
+      <Section
+        title="Shared tiers"
+        count={tierNames.length}
+        description={
+          <>
+            Steps name a tier with <code>model_tier</code>; each agent maps it to a model and optional effort.
+          </>
+        }
+      >
+        <details className="learn-more">
+          <summary>Learn more</summary>
+          <p>
+            <code>agent</code>, <code>model</code>, <code>effort</code> and <code>model_tier</code> are inherited
+            independently: step → job → pipeline → settings. A tier selects its model and optional effort together. An
+            explicit <code>model</code> disconnects the tier effort; an explicit <code>effort</code> wins. The dropdown
+            lists what the agent’s CLI reports and is not exhaustive — a typed name is saved as is. Lists are read once and
+            kept while the daemon runs; after installing an agent or changing its command, reload them.
+          </p>
+        </details>
+        <div className="tier-list">
+          {tierNames.map((tier) => (
+            <span className="tier-chip" key={tier}>
+              <span className="mono">{tier}</span>
+              {(MODEL_TIERS as readonly string[]).includes(tier) ? null : (
+                <Tooltip content={`Remove tier ${tier}`} decorative>
+                  <Button variant="ghost" size="icon" className="tier-chip-remove" onClick={() => removeTier(tier)} aria-label={`Remove tier ${tier}`}>
+                    <Icon name="x" size={14} />
+                  </Button>
+                </Tooltip>
+              )}
+            </span>
+          ))}
+        </div>
+        <div className="tier-add">
+          <Field label="New tier" error={tierError} help="A custom tier may be mapped only for the agents that need it.">
+            <Input
+              value={newTier}
+              placeholder="review"
+              className="mono"
+              onChange={(event) => { setNewTier(event.target.value); setTierError(undefined); }}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addTier(); } }}
+            />
+          </Field>
+          <Button variant="secondary" onClick={addTier}>
+            <Icon name="plus" />
+            Add tier
+          </Button>
+        </div>
+      </Section>
+
+      <Section title="Models per agent" description="Empty fields fall back to the agent’s default model.">
+        <div className="tier-cards">{connected.map(tierCard)}</div>
+        {disconnected.length === 0 ? null : (
+          <details className="agents-more">
+            <summary>
+              {disconnected.length} more agent{disconnected.length === 1 ? '' : 's'} not connected
+            </summary>
+            <div className="tier-cards">{disconnected.map(tierCard)}</div>
+          </details>
+        )}
+      </Section>
     </>
   );
 
+  const discard = (): void => {
+    adopt(settings);
+    setError(undefined);
+  };
+
   return (
-    <>
+    <Page>
       {header}
       <Tabs value={activeTab} onValueChange={selectTab}>
         <TabsList aria-label="Agent settings">
-          <TabsTrigger value="default">Default</TabsTrigger>
-          <TabsTrigger value="profiles">Profiles</TabsTrigger>
-          <TabsTrigger value="backends">Backends</TabsTrigger>
-          <TabsTrigger value="tiers">Tiers</TabsTrigger>
+          <TabsTrigger value="default"><TabLabel label="Default" dirty={defaultDirty} /></TabsTrigger>
+          <TabsTrigger value="profiles"><TabLabel label="Profiles" dirty={profilesDirty} /></TabsTrigger>
+          <TabsTrigger value="backends"><TabLabel label="Backends" dirty={backendsDirty} /></TabsTrigger>
+          <TabsTrigger value="tiers"><TabLabel label="Tiers" dirty={tiersDirty} /></TabsTrigger>
           <TabsTrigger value="policy">Policy</TabsTrigger>
         </TabsList>
 
@@ -794,36 +917,40 @@ export function Agents({
               projectProfiles={projectProfiles}
               pipelines={pipelines}
               tiers={tierNames}
-              onDrafts={(next) => { setProfileDrafts(next); setSaved(false); }}
+              onDrafts={setProfileDrafts}
               onOpenDefault={() => selectTab('default')}
-              confirm={(message) => window.confirm(message)}
             />
           </TabsContent>
           <TabsContent value="backends">{backendsTab}</TabsContent>
           <TabsContent value="tiers">{tiersTab}</TabsContent>
           {activeTab === 'policy' ? null : (
             <>
-              <div className="agent-actions">
-                <Button disabled={!dirty || !canSelect || draftProblem !== undefined} onClick={submit}>{saving ? 'Saving…' : 'Save'}</Button>
-                {dirty ? <Button variant="ghost" size="sm" onClick={() => { adopt(settings); setSaved(false); setError(undefined); }}>Discard changes</Button> : null}
-                {saved && !dirty ? <span role="status" className="small dim">Saved</span> : null}
-                {dirty && activeTab !== 'tiers' && (removedTiers.length > 0 || addedTiers.length > 0 || Object.keys(backendPatch).length > 0) ? (
-                  <span className="small dim">includes unsaved changes on the Tiers tab</span>
-                ) : null}
-                {dirty && activeTab !== 'profiles' && profilePatch !== undefined ? (
-                  <span className="small dim">includes unsaved changes on the Profiles tab</span>
-                ) : null}
-              </div>
-              {draftProblem === undefined ? null : <Alert variant="warning">{draftProblem}</Alert>}
-              {error === undefined ? null : <Alert variant="destructive">{error}</Alert>}
+              {error === undefined ? null : (
+                <Alert variant="destructive" className="agents-save-error">
+                  <AlertTitle>Settings were not saved</AlertTitle>
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+              <SaveBar
+                dirty={dirty}
+                busy={saving}
+                onSave={submit}
+                onDiscard={discard}
+                blocked={blocked}
+                note={
+                  <>
+                    Saved to <Truncate text={settings.file} mono className="agents-save-file" />
+                  </>
+                }
+              />
             </>
           )}
         </fieldset>
 
         <TabsContent value="policy">
-          <AgentsPolicy settings={settings} pipelines={pipelines} error={pipelinesError} onPipelines={setPipelines} />
+          <AgentsPolicy settings={settings} pipelines={pipelines} error={pipelinesError} onPipelines={setPipelines} onRetry={loadPipelines} />
         </TabsContent>
       </Tabs>
-    </>
+    </Page>
   );
 }

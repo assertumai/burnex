@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { BurnexError } from '../../../../kernel/errors.js';
-import { isProcessAlive } from '../../../../kernel/process.js';
+import { isBeforeBoot, isProcessAlive } from '../../../../kernel/process.js';
 import { describeSchemaFailure } from '../../../../kernel/schema-failure.js';
 import { JOURNAL_FORMAT, probeJournalFormat } from './format.js';
 import {
@@ -407,39 +407,67 @@ export function readUsageSoft(paths: RunPaths): UsageSummaryResult {
 }
 
 /**
- * Прогон жив, если его состояние `running`, процесс с идентификатором из
- * манифеста существует и сам прогон начат после последней загрузки машины.
- * Манифест без `pid` (прежняя форма) считается неживым: сигнал 0 ничего не
- * убивает, только проверяет существование процесса — `ESRCH` означает «нет
- * такого процесса», а `EPERM` означает, что процесс есть, но принадлежит
- * другому пользователю, то есть жив.
+ * Что известно о процессе-владельце прогона:
+ *
+ * - `none` — прогон не идёт: его состояние терминально либо журнал не
+ *   читается, и говорить о владельце не приходится;
+ * - `alive` — состояние `running`, и процесс из записи о владельце существует;
+ * - `dead` — состояние `running`, а владелец доказуемо исчез: процесса с таким
+ *   `pid` нет, либо его отметка запуска не та (номер достался постороннему),
+ *   либо прогон начат до последней загрузки машины;
+ * - `unknown` — состояние `running`, записи о владельце нет (манифест прежней
+ *   формы без `pid`), и ничто не доказывает его смерть.
+ */
+export type RunLiveness = 'none' | 'alive' | 'dead' | 'unknown';
+
+/**
+ * Единственная точка вопроса «жив ли владелец прогона». Запись о владельце —
+ * `pid` и `process_start` манифеста; идёт ли прогон, решает `status.json`.
+ * Состояние не читается (его ещё нет — доли секунды между манифестом и
+ * первой записью состояния — либо оно записано формой, которой читатель не
+ * знает) — идущим считается прогон, чей манифест не несёт `finished_at`:
+ * иначе уборка, заставшая это окно, сочла бы стартующий прогон ничьим.
+ *
+ * Сигнал 0 ничего не убивает, только проверяет существование процесса —
+ * `ESRCH` означает «нет такого процесса», а `EPERM` означает, что процесс
+ * есть, но принадлежит другому пользователю, то есть жив.
  *
  * Сверка с загрузкой нужна против переиспользования идентификатора: прогон,
- * убитый вместе с машиной, навсегда остаётся в состоянии `running`, а его pid
- * после перезагрузки достаётся постороннему процессу — и планировщик молча
- * пропускал бы моменты, ссылаясь на прогон, которого нет. Внутри одной
- * загрузки переиспользование остаётся возможным, но требует, чтобы счётчик
- * pid успел обойти круг, и приводит лишь к пропуску моментов, а не к порче
- * журнала.
+ * убитый вместе с машиной, остаётся в состоянии `running`, а его pid после
+ * перезагрузки достаётся постороннему процессу. Внутри одной загрузки ту же
+ * подмену ловит отметка запуска (`process_start`): манифест прежней формы её
+ * не несёт, и занятый посторонним процессом pid такого прогона читается как
+ * живой — ошибка в безопасную сторону.
+ */
+export function runLiveness(paths: RunPaths, now: number = Date.now()): RunLiveness {
+  const { manifest } = readManifestSoft(paths);
+  if (manifest === undefined) return 'none';
+  const { status } = readStatusSoft(paths);
+  const running = status === undefined ? manifest.finished_at === undefined : status.status === 'running';
+  if (!running) return 'none';
+
+  const startedAt = Date.parse(manifest.started_at);
+  if (manifest.pid === undefined) return isBeforeBoot(startedAt, now) ? 'dead' : 'unknown';
+  return isProcessAlive(manifest.pid, startedAt, now, manifest.process_start) ? 'alive' : 'dead';
+}
+
+/**
+ * Прогон жив: его состояние `running`, и процесс-владелец существует
+ * (`runLiveness`). Манифест без `pid` (прежняя форма) живым не считается.
  */
 export function isRunAlive(paths: RunPaths, now: number = Date.now()): boolean {
-  let status: RunStatus;
-  try {
-    status = readStatus(paths);
-  } catch {
-    return false;
-  }
-  if (status.status !== 'running') return false;
+  return runLiveness(paths, now) === 'alive';
+}
 
-  let manifest: RunManifest;
-  try {
-    manifest = readManifest(paths);
-  } catch {
-    return false;
-  }
-  if (manifest.pid === undefined) return false;
-
-  return isProcessAlive(manifest.pid, Date.parse(manifest.started_at), now);
+/**
+ * Прогон, который нельзя трогать: его владелец жив либо его смерть не
+ * доказана. Уборка и возобновление спрашивают именно это, а не `isRunAlive`:
+ * снять каталог из-под процесса, о котором ничего не известно, хуже, чем
+ * оставить лишний прогон на диске.
+ */
+export function isRunGuarded(paths: RunPaths, now: number = Date.now()): boolean {
+  const liveness = runLiveness(paths, now);
+  return liveness === 'alive' || liveness === 'unknown';
 }
 
 /**
@@ -614,8 +642,10 @@ export function readExpectReports(
   paths: RunPaths,
   jobId: string,
   stepId: string,
+  /** Проход цикла; без него — последний, как у `findStepDir`. */
+  loopPass?: number,
 ): ExpectReport[] {
-  const dir = findStepDir(paths, jobId, stepId);
+  const dir = findStepDir(paths, jobId, stepId, undefined, undefined, loopPass);
   if (dir === undefined) return [];
   const file = join(dir, 'expect.json');
   if (!existsSync(file)) return [];

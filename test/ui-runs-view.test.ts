@@ -3,11 +3,18 @@ import { describe, it } from 'node:test';
 
 import {
   collectFilterValues,
+  continuations,
+  countQuickViews,
+  formatRunsQuery,
   lastPathSegment,
+  needsYou,
+  parseRunsQuery,
   runDuration,
+  runState,
   unknownPathLabel,
   viewRuns,
   DEFAULT_SORT,
+  EMPTY_FILTERS,
   type ProjectLike,
   type RunFilters,
   type RunLike,
@@ -258,5 +265,122 @@ describe('ui-runs-view: подпись проекта', () => {
     assert.equal(unknownPathLabel('p1'), 'p1 (path unknown)');
     const values = collectFilterValues([project('p1', [run({ runId: 'a' })])]);
     assert.equal(values.projects[0]?.label, 'p1 (path unknown)');
+  });
+});
+
+describe('ui-runs-view: прогон, который ждёт человека', () => {
+  const waiting = run({ runId: 'w', status: 'running', running: true, awaiting: [{}], startedAt: '2026-01-01T00:00:00Z' });
+  const working = run({ runId: 'r', status: 'running', running: true, startedAt: '2026-01-03T00:00:00Z' });
+  const lost = run({ runId: 'l', status: 'running', running: true, abandoned: true, startedAt: '2026-01-02T00:00:00Z' });
+  const failed = run({ runId: 'f', status: 'failed', startedAt: '2026-01-04T00:00:00Z' });
+  const overBudget = run({ runId: 'b', status: 'budget_exceeded', startedAt: '2026-01-05T00:00:00Z' });
+  const projects = [project('p1', [waiting, working, lost, failed, overBudget])];
+
+  it('состояние выводится поверх статуса журнала: ждёт, оборван, иначе — статус', () => {
+    assert.equal(needsYou(waiting), true);
+    assert.equal(needsYou(working), false);
+    assert.equal(runState(waiting), 'waiting');
+    assert.equal(runState(working), 'running');
+    assert.equal(runState(lost), 'interrupted');
+    assert.equal(runState(failed), 'failed');
+    assert.equal(runState(run({ runId: 'x' })), undefined);
+  });
+
+  it('в порядке по умолчанию ждущий стоит первым, хотя начат раньше всех', () => {
+    assert.deepEqual(
+      viewRuns(projects, {}, DEFAULT_SORT, 0).map((row) => row.run.runId),
+      ['w', 'b', 'f', 'r', 'l'],
+    );
+  });
+
+  it('выбранный человеком порядок ждущего наверх не выносит', () => {
+    assert.deepEqual(
+      viewRuns(projects, {}, { metric: 'startedAt', direction: 'asc' }, 0).map((row) => row.run.runId),
+      ['w', 'l', 'r', 'f', 'b'],
+    );
+  });
+
+  it('быстрые виды: ждут тебя, идут, отказали — оборванный не идёт, ждущий не работает', () => {
+    const ids = (view: RunFilters['view']): string[] =>
+      viewRuns(projects, { ...(view === undefined ? {} : { view }) }, DEFAULT_SORT, 0).map((row) => row.run.runId);
+    assert.deepEqual(ids('needs-you'), ['w']);
+    assert.deepEqual(ids('running'), ['r']);
+    assert.deepEqual(ids('failed'), ['b', 'f']);
+    assert.deepEqual(countQuickViews(projects), { 'needs-you': 1, running: 1, failed: 2 });
+  });
+});
+
+describe('ui-runs-view: поиск по тексту', () => {
+  const projects = [
+    project(
+      'k1',
+      [
+        run({ runId: '2026-01-01T00-00-00Z-aaa111', startedAt: '2026-01-01T00:00:00Z', shortId: 'aaa111', pipeline: 'deploy-site', description: 'Ship the landing page' }),
+        run({ runId: '2026-01-02T00-00-00Z-bbb222', startedAt: '2026-01-02T00:00:00Z', shortId: 'bbb222', pipeline: 'review', pipelineFile: 'flows/review.yml' }),
+      ],
+      '/Users/me/shop',
+    ),
+    project('k2', [run({ runId: '2026-01-03T00-00-00Z-ccc333', startedAt: '2026-01-03T00:00:00Z', shortId: 'ccc333', pipeline: 'deploy-api' })], '/Users/me/api'),
+  ];
+  const found = (query: string): string[] =>
+    viewRuns(projects, { query }, DEFAULT_SORT, 0).map((row) => row.run.shortId ?? '');
+
+  it('ищет по пайплайну, идентификатору прогона, проекту и описанию, без регистра', () => {
+    assert.deepEqual(found('DEPLOY'), ['ccc333', 'aaa111']);
+    assert.deepEqual(found('bbb2'), ['bbb222']);
+    assert.deepEqual(found('shop'), ['bbb222', 'aaa111']);
+    assert.deepEqual(found('landing'), ['aaa111']);
+    assert.deepEqual(found('flows/review'), ['bbb222']);
+  });
+
+  it('каждое слово запроса обязано найтись: слова сужают, а не расширяют', () => {
+    assert.deepEqual(found('deploy shop'), ['aaa111']);
+    assert.deepEqual(found('deploy nothing'), []);
+  });
+
+  it('пустой запрос и пробелы ничего не отбирают', () => {
+    assert.equal(found('   ').length, 3);
+  });
+});
+
+describe('ui-runs-view: вид списка в адресе', () => {
+  it('вид по умолчанию даёт пустую строку запроса — адрес остаётся чистым', () => {
+    assert.equal(formatRunsQuery({ filters: EMPTY_FILTERS, order: DEFAULT_SORT }), '');
+    assert.deepEqual(parseRunsQuery(''), { filters: {}, order: DEFAULT_SORT });
+  });
+
+  it('фильтры, поиск и порядок переживают запись в адрес и чтение из него', () => {
+    const state = {
+      filters: { project: 'k1', pipeline: 'file:flows/review.yml', status: 'failed', view: 'failed', query: 'deploy site' },
+      order: { metric: 'cost', direction: 'asc' },
+    } as const;
+    const query = formatRunsQuery(state);
+    assert.equal(query, 'q=deploy+site&view=failed&project=k1&pipeline=file%3Aflows%2Freview.yml&status=failed&sort=cost&dir=asc');
+    assert.deepEqual(parseRunsQuery(`?${query}`), state);
+  });
+
+  it('порядок по убыванию пишется без направления', () => {
+    assert.equal(formatRunsQuery({ filters: {}, order: { metric: 'tokens', direction: 'desc' } }), 'sort=tokens');
+    assert.deepEqual(parseRunsQuery('sort=tokens').order, { metric: 'tokens', direction: 'desc' });
+  });
+
+  it('незнакомые значения отбрасываются, а не ломают экран', () => {
+    assert.deepEqual(parseRunsQuery('?view=everything&sort=colour&dir=sideways&q='), { filters: {}, order: DEFAULT_SORT });
+  });
+});
+
+describe('ui-dashboard: продолжения возобновлённых прогонов', () => {
+  it('родителю достаётся новейший прямой потомок, самоссылка не считается', () => {
+    const map = continuations([
+      { runId: 'a' },
+      { runId: 'b', resumedFrom: 'a' },
+      { runId: 'c', resumedFrom: 'a' },
+      { runId: 'd', resumedFrom: 'c' },
+      { runId: 'e', resumedFrom: 'e' },
+    ]);
+    assert.equal(map.get('a'), 'c');
+    assert.equal(map.get('c'), 'd');
+    assert.equal(map.has('e'), false);
+    assert.equal(map.size, 2);
   });
 });

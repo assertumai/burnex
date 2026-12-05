@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "required": ["verdict", "reason"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["again", "ok"] },
+    "reason": { "type": "string" }
+  },
+  "additionalProperties": false
+}

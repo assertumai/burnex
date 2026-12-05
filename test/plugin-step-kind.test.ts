@@ -406,7 +406,7 @@ describe('step-kinds-registry: разбор документа', () => {
       (error: unknown) => {
         assert.ok(error instanceof BurnexError);
         assert.match(error.message, /http_prob/);
-        assert.match(error.hint ?? '', /agent, decision, discuss, http_probe, review, run, script, uses/);
+        assert.match(error.hint ?? '', /agent, decision, discuss, http_probe, merge_trees, review, run, script, uses/);
         assert.equal(error.at, 'jobs.build.steps.0');
         return true;
       },

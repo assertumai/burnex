@@ -370,7 +370,8 @@ describe('plugin-contributions: возобновление прогона с п�
       (error: unknown) => {
         assert.ok(error instanceof BurnexError);
         assert.match(error.message, /неизвестный ключ exit_cod/);
-        assert.equal(error.hint, 'Сверьтесь с docs/pipeline-format.md');
+        assert.match(error.hint ?? '', /Возможно, имелось в виду «exit_code»/);
+        assert.match(error.hint ?? '', /assertumai\.github\.io\/burnex\/ru\/reference\/pipeline-format\//);
         return true;
       },
     );
@@ -394,7 +395,8 @@ describe('plugin-contributions: возобновление прогона с п�
       (error: unknown) => {
         assert.ok(error instanceof BurnexError);
         assert.match(error.message, /неизвестный ключ exit_cod/);
-        assert.equal(error.hint, 'Сверьтесь с docs/pipeline-format.md');
+        assert.match(error.hint ?? '', /Возможно, имелось в виду «exit_code»/);
+        assert.match(error.hint ?? '', /assertumai\.github\.io\/burnex\/ru\/reference\/pipeline-format\//);
         return true;
       },
     );

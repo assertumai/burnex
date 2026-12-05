@@ -5,7 +5,9 @@ import { z } from 'zod';
 
 import {
   BacklogLockTimeoutError,
+  BacklogSlugSchema,
   checkNeeds,
+  insertItem,
   declaresNeeds,
   moveBetween,
   moveWithin,
@@ -340,6 +342,130 @@ const handleEdit: ApiHandler = async (req, res, env) => {
   sendJson(res, 200, { ok: true });
 };
 
+/** Статусы, с которыми пункт заводится, — те же, что у `backlog add`: исход и работу проставляет петля, не автор. */
+const CREATE_STATUSES = ['todo', 'postponed'] as const;
+
+const CreateBodySchema = z
+  .object({
+    project: z.string().min(1),
+    slug: BacklogSlugSchema,
+    status: z.enum(CREATE_STATUSES).optional(),
+    fields: z
+      .object({
+        title: z.string(),
+        why: z.string(),
+        done_when: z.string(),
+        group: z.string().optional(),
+        track: z.string().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+/**
+ * Завести пункт в конец `backlog.md` — то, что делает `burnex backlog add`, и
+ * тем же путём: `insertItem` под lock'ом очереди, запись только после разбора
+ * итогового файла целиком и проверки `needs` по паре файлов. Слаг, уже
+ * занятый в очереди или в архиве, — отказ `409`: второй пункт с тем же именем
+ * разбор отверг бы, и молча перезаписать чужой пункт доска не вправе.
+ */
+const handleCreate: ApiHandler = async (req, res, env) => {
+  let body: string;
+  try {
+    body = await readBody(req);
+  } catch {
+    sendJson(res, 413, { error: 'Request body is too large' });
+    return;
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body === '' ? '{}' : body) as unknown;
+  } catch {
+    sendJson(res, 400, { error: 'Request body is not valid JSON' });
+    return;
+  }
+
+  const parsed = CreateBodySchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue === undefined || issue.path.length === 0 ? '' : `${issue.path.join('.')}: `;
+    sendJson(res, 400, {
+      error: `Request body does not match the format: ${where}${issue?.message ?? 'project, slug, fields'}`,
+    });
+    return;
+  }
+
+  const { project: projectKey, slug, status = 'todo', fields } = parsed.data;
+
+  const project = shownProjects(env.runsRoot).find((entry) => entry.key === projectKey);
+  if (project?.path === undefined) {
+    sendJson(res, 400, { error: `Project ${projectKey} is unknown to the projects.json index` });
+    return;
+  }
+
+  // Порядок полей — тот же, что пишет `backlog add`: файл, заведённый с доски
+  // и из командной строки, читается одинаково.
+  const record: Record<string, string> = { status };
+  for (const [name, required] of [
+    ['title', true],
+    ['group', false],
+    ['track', false],
+    ['why', true],
+    ['done_when', true],
+  ] as const) {
+    const value = fields[name]?.trim() ?? '';
+    if (value !== '') {
+      record[name] = value;
+      continue;
+    }
+    if (required) {
+      sendJson(res, 400, { error: `Field “${name}” is required and cannot be empty`, field: name });
+      return;
+    }
+  }
+
+  const tasksFile = join(project.path, TASKS_FILE);
+  const archiveFile = join(project.path, ARCHIVE_FILE);
+
+  try {
+    const outcome = await withBacklogLockAsync(tasksFile, 'ui backlog add', () => {
+      const tasksText = readOrEmpty(tasksFile);
+      const archiveText = readOrEmpty(archiveFile);
+      if (holdsSlug(tasksFile, tasksText, slug)) return 'taken' as const;
+      if (holdsSlug(archiveFile, archiveText, slug)) return 'archived' as const;
+      const next = insertItem(tasksText, slug, record);
+      // Разбор всего файла заново — проверка перед записью, как у правки:
+      // негодный `track` отвергается до записи, а не ломает очередь.
+      const entries = parseBacklogFile(tasksFile, next);
+      if (declaresNeeds(entries)) checkNeeds(entries, parseBacklogFile(archiveFile, archiveText));
+      writeBacklogFile(tasksFile, next);
+      return 'created' as const;
+    }, boardLockWait.current);
+    if (outcome !== 'created') {
+      sendJson(res, 409, {
+        error: `Item ${slug} already exists in ${outcome === 'taken' ? TASKS_FILE : ARCHIVE_FILE}`,
+        field: 'slug',
+      });
+      return;
+    }
+  } catch (error) {
+    if (error instanceof BacklogLockTimeoutError) {
+      sendJson(res, 409, { error: error.message });
+      return;
+    }
+    if (isBurnexError(error)) {
+      sendJson(res, 400, { error: error.message, ...(error.at === undefined ? {} : { at: error.at }) });
+      return;
+    }
+    sendJson(res, 500, { error: `Could not add the item: ${(error as Error).message}` });
+    return;
+  }
+
+  // Пункт придёт в очередь обычным тактом наблюдателя событием `backlog`.
+  sendJson(res, 201, { ok: true, slug });
+};
+
 const AddColumnBodySchema = z
   .object({
     project: z.string().min(1),
@@ -418,5 +544,6 @@ export const row = screenRow(declaration.id, ['screens', 'api'], (ctx) => {
   ctx.screens.register(declaration);
   ctx.api.register('POST', '/api/backlog/move', handleMove);
   ctx.api.register('POST', '/api/backlog/item', handleEdit);
+  ctx.api.register('POST', '/api/backlog/items', handleCreate);
   ctx.api.register('POST', '/api/board/columns', handleAddColumn);
 });

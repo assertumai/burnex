@@ -1,0 +1,34 @@
+/* Уведомление о беде конфигурации: одно на каркас, янтарная кромка вместо
+   красной полосы — витрина работает дальше, нужно лишь поправить файл. */
+.config-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: start;
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--status-waiting);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.config-notice-icon { color: var(--status-waiting); margin-top: 2px; }
+.config-notice-title { margin: 0; font-size: var(--text-base); font-weight: 600; }
+.config-notice-text { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--muted-foreground); }
+.config-notice-place { margin: var(--space-1) 0 0; font-size: var(--text-xs); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.config-notice-details { margin-top: var(--space-2); font-size: var(--text-sm); }
+.config-notice-details summary { cursor: pointer; color: var(--muted-foreground); width: max-content; }
+.config-notice-details pre {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .config-notice { grid-template-columns: auto minmax(0, 1fr); }
+  .config-notice-action { grid-column: 2; justify-self: start; }
+}

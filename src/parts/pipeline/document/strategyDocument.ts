@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { BurnexError } from '../../../kernel/errors.js';
 import { homeRoot } from '../../../kernel/dirs.js';
 import { describeSchemaFailure } from '../../../kernel/schema-failure.js';
+import { checkSchema, type SchemaProblem } from './schemaProblems.js';
 import { checkProfileName, type AgentProfile } from '../config/agentProfiles.js';
 import type { ModelTier } from '../config/modelTiers.js';
 import { EffortSchema, ModelNameSchema, ModelTierSchema, type RawAgentProfile } from '../config/schema.js';
@@ -127,7 +128,8 @@ export function parseStrategyText<S extends z.ZodType<{ readonly profiles?: Reco
   if (!parsed.success) {
     const first = rejectFirst?.(parsed.error.issues);
     if (first !== undefined) throw first;
-    const failure = describeSchemaFailure(parsed.error);
+    const checked = checkSchema(schema, document);
+    const failure = checked.success ? describeSchemaFailure(parsed.error) : (checked.problems[0] as SchemaProblem);
     throw new StrategyError(failure.message, failure.at);
   }
   for (const name of Object.keys(parsed.data.profiles ?? {})) {

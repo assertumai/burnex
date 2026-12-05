@@ -11,6 +11,7 @@ import {
   type TreeAnchorer,
 } from '../domain/anchor/index.js';
 import { fingerprintInputs } from '../domain/anchor/fingerprint.js';
+import { describeMissingBinary, findExecutable } from '../backend/binary.js';
 import { effectivePermissions } from '../backend/permissions.js';
 import { resolveAdapter } from '../backend/registry.js';
 import { createBackendSlots, type BackendSlots } from '../backend/slots.js';
@@ -18,6 +19,7 @@ import {
   BACKEND_REFUSAL_PREDICATE,
   describeRefusal,
   extractRefusal,
+  hasBackendUnavailable,
   structuredOutputMode,
   sumUsage,
   type BackendAdapter,
@@ -35,9 +37,19 @@ import type { Config } from '../config/resolve.js';
 import { inline } from '../domain/text.js';
 import { formatDuration } from '../../../kernel/units.js';
 import { assembleContext, type UpstreamOutput } from '../domain/context/assemble.js';
-import { resolveLate, type JobScopeEntry, type LateWithheld } from '../document/late.js';
+import {
+  readsStepOutputs,
+  resolveLate,
+  resolveLateStep,
+  type JobScopeEntry,
+  type LateScope,
+  type LoopScopeEntry,
+  type LateWithheld,
+  type StepScopeEntry,
+} from '../document/late.js';
 import { ExitCode, BurnexError, isBurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
-import { createSessionRegistry, executeAgentStep } from './exec/agentStep.js';
+import { ownProcessStart } from '../../../kernel/process.js';
+import { STALLED_PREDICATE, createSessionRegistry, executeAgentStep } from './exec/agentStep.js';
 import { executeReviewStep, type DefenderChoice } from './exec/reviewStep.js';
 import { executeDiscussStep } from './exec/discussStep.js';
 import { defenderSession, type ForkReason, type FreshReason } from '../steps/review/defend.js';
@@ -51,14 +63,27 @@ import { namedSecrets, resolveBackendCredentials, resolveSecrets } from './secre
 import { executeRunStep } from './exec/runStep.js';
 import { runJudgePass } from './exec/judgePass.js';
 import { planAttempt } from './exec/attempts.js';
+import {
+  DEFAULT_BACKOFF,
+  backoffDelay,
+  createBackoffState,
+  type BackoffPolicy,
+  type BackoffState,
+} from './exec/backoff.js';
 import { isUnpricedCall, loadPriceCatalog, type PriceCatalog } from './budget/priceCatalog.js';
 import { runPluginStep } from './exec/pluginStep.js';
 import { evaluatePredicates, validateAgainstSchema, validateAgainstSchemaFile } from '../expect/evaluate.js';
 import { createKnowledgeSource } from '../domain/knowledge/source.js';
 import type { KnowledgeSource } from '../domain/knowledge/types.js';
-import { buildGraph, loopEntryPoints, loopExit, upstreamOutputs, type Graph } from '../domain/graph.js';
+import { buildGraph, loopEntryPoints, loopExit, loopMembersInOrder, upstreamOutputs, type Graph } from '../domain/graph.js';
 import { bookkeep } from './bookkeeping.js';
-import { buildIterationNote, type IterationNoteTruncation } from './iterationNote.js';
+import {
+  buildIterationNote,
+  buildLoopPassNote,
+  type IterationNoteTruncation,
+  type LoopPassMember,
+  type LoopPassSummary,
+} from './iterationNote.js';
 import { locateEngine, isEditableEngine, pinEngine, type EngineInfo, type EngineLocation } from './engine.js';
 import { HaltCause, type HaltCauseValue } from './halt.js';
 import { type CompletedJob as TreeCompletion } from './trees.js';
@@ -71,10 +96,11 @@ import { DecisionHalt, hasStepExecutor, type StepKindDecisionRequest, type StepK
 import { contributionOwner, formerStepKindOwner, stepKindNames, type Registry } from '../../../kernel/registry.js';
 import { preflight } from './preflight.js';
 import { createScope, type ResourceScope } from './scope.js';
-import { buildInterruptedNote, buildPreviousFailure } from './previousFailure.js';
+import { buildInterruptedNote, buildPreviousFailure, failedPredicates } from './previousFailure.js';
 import { createAwaitingState } from './awaitingState.js';
-import { computeWaitId, pipelineStepAddresses, toDecisionRecord } from './decision.js';
-import { carriedKey, collectPendingDecisions, type CarriedDecision } from './decisionCarry.js';
+import { computeWaitId, decisionRound, pipelineStepAddresses, toChoiceRecord, toDecisionRecord, toEvidenceRecords } from './decision.js';
+import { restartTargets } from './restartPoint.js';
+import { carriedKey, collectDecisionHistory, collectPendingDecisions, type CarriedDecision } from './decisionCarry.js';
 import { waitForDecision } from './decisionWait.js';
 import type { ResumePlan, SourceRun, StepPlan } from './resumePlan.js';
 import { computeStepKey, stepBackendCommands, upstreamForKey } from './stepKey.js';
@@ -89,11 +115,14 @@ import {
   resetJobOutputs,
   writeJobDataUnchecked,
 } from './journal/data.js';
-import { jobDir, jobOutputsPath, jobScratchDir, shortRunId } from './journal/paths.js';
+import { jobDir, jobOutputsPath, jobScratchDir, serviceLogDir, shortRunId, type RunPaths } from './journal/paths.js';
+import { allocatePorts, JobServices, serviceScope, serviceVariables } from './services.js';
 import { MAX_OUTPUT_KEYS, needsVarName, parseJobOutputs, type OutputPolicy } from './jobOutputs.js';
 import { findStepDir } from './journal/reader.js';
 import { appendUsageRecord, usageRecord } from './journal/usageStore.js';
-import { RunJournal } from './journal/writer.js';
+import { terminateRun } from './journal/recover.js';
+import { isJournalTemporary, RunJournal } from './journal/writer.js';
+import { ownRun } from './ownedRuns.js';
 import { jobLockHash, serializeLock } from '../document/lock.js';
 import { describeScriptUnresolved } from '../document/expand.js';
 import type {
@@ -108,6 +137,7 @@ import type {
   Job,
   Loop,
   Pipeline,
+  Predicate,
   ScriptUnresolved,
   Step,
 } from '../document/model.js';
@@ -126,6 +156,7 @@ import type {
   StepRecord,
   Usage,
 } from './journal/schema.js';
+import { isFailure } from './journal/schema.js';
 import { sharedTreeOf, treeKey } from './trees.js';
 import { isRetryableJobOutcome, schedule, type JobOutcome, type LoopOutcome, type LoopPass } from './scheduler.js';
 
@@ -232,6 +263,12 @@ export interface RunOptions {
    * подменяют порождение процесса.
    */
   readonly decisionPollIntervalMs?: number;
+  /**
+   * Расписание пауз перед повтором шага после отказа бэкенда — константы
+   * `DEFAULT_BACKOFF`, подменяемые изнутри ради проверок тем же приёмом, что
+   * `decisionPollIntervalMs`: настоящие паузы длятся минуты.
+   */
+  readonly backoff?: Partial<BackoffPolicy>;
 }
 
 export interface ResumeContext {
@@ -266,9 +303,10 @@ const EXIT_BY_STATUS: Record<string, ExitCodeValue> = {
 };
 
 /**
- * Код возврата прогона. Отказ аутентификации отличает неисполнимость
- * окружения от отказа самого пайплайна: он переопределяет код по причине, а
- * не по статусу работы, который у обоих одинаково `failed`. Отмена
+ * Код возврата прогона. Отказ аутентификации и недоступный бэкенд (CLI не
+ * запускается, временный сбой пережил повторы) отличают неисполнимость
+ * окружения от отказа самого пайплайна: они переопределяют код по причине, а
+ * не по статусу работы, который у всех одинаково `failed`. Отмена
  * пользователем остаётся самой внешней причиной — `overallStatus` ставит её
  * выше отказа, и код возврата не должен с ним расходиться.
  */
@@ -276,13 +314,65 @@ export function resolveExitCode(
   status: string,
   settled: readonly { readonly cause?: string }[],
 ): ExitCodeValue {
-  const authRefused =
+  const unavailable =
     status !== 'canceled' &&
-    settled.some((job) => job.cause === HaltCause.backendUnauthenticated);
-  return authRefused ? ExitCode.backendUnavailable : (EXIT_BY_STATUS[status] ?? ExitCode.jobFailed);
+    settled.some(
+      (job) => job.cause === HaltCause.backendUnauthenticated || job.cause === HaltCause.backendUnavailable,
+    );
+  return unavailable ? ExitCode.backendUnavailable : (EXIT_BY_STATUS[status] ?? ExitCode.jobFailed);
 }
 
+/**
+ * Прогон, уже заведённый на диске: по нему обёртка `runPipeline` записывает
+ * исход, если исполнение оборвалось исключением. `failed` поднимается после
+ * этой записи: работа, ещё шедшая в момент отказа, не вправе переписать
+ * терминальное состояние своим `running`.
+ */
+interface StartedRun {
+  paths?: RunPaths;
+  failed: boolean;
+}
+
+/**
+ * Исполнить пайплайн. Всякий заведённый прогон получает исход: исключение
+ * движка вне работы (планирование, запись состояния, проверки перед первой
+ * работой) завершает журнал отказом с названной причиной и только потом
+ * уходит вызывающему; конец процесса посреди прогона записывается обрывом
+ * (`ownedRuns.ts`).
+ */
 export async function runPipeline(options: RunOptions): Promise<RunResult> {
+  const started: StartedRun = { failed: false };
+  let release: (() => void) | undefined;
+  try {
+    return await executePipeline(options, started, (paths) => {
+      started.paths = paths;
+      release = ownRun(paths);
+    });
+  } catch (error) {
+    if (started.paths !== undefined) {
+      started.failed = true;
+      try {
+        terminateRun(started.paths, {
+          kind: 'errored',
+          detail: error instanceof Error ? error.message : String(error),
+          exitCode: isBurnexError(error) ? error.exitCode : ExitCode.jobFailed,
+        });
+      } catch {
+        // Журнал не пишется (диск полон, каталог снят): исход запишет сверка
+        // по мёртвому pid, когда процесс уйдёт (`reconcileRun`).
+      }
+    }
+    throw error;
+  } finally {
+    release?.();
+  }
+}
+
+async function executePipeline(
+  options: RunOptions,
+  started: StartedRun,
+  onStarted: (paths: RunPaths) => void,
+): Promise<RunResult> {
   const { pipeline } = options.expanded;
   const { config } = options;
 
@@ -396,6 +486,10 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
   });
   journal.writeLock(lock);
 
+  // Отметка запуска процесса — вторая половина записи о владельце: по ней
+  // читатель отличает этот процесс от постороннего, которому ОС позже отдаст
+  // тот же pid.
+  const processStart = ownProcessStart();
   let manifest: RunManifest = {
     run_id: journal.paths.runId,
     pipeline: pipeline.name,
@@ -426,8 +520,10 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
     // прогон от брошенного по факту существования этого процесса, а не по
     // свежести записи в журнале (шаг агента легко молчит час).
     pid: process.pid,
+    ...(processStart === undefined ? {} : { process_start: processStart }),
   };
   journal.writeManifest(manifest);
+  onStarted(journal.paths);
   journal.event({ kind: 'run.started', pipeline: pipeline.name, run_id: journal.paths.runId });
 
   // Движок фиксируется здесь: каталог прогона и журнал уже на диске (снимку
@@ -496,7 +592,15 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
   const loops = new Map<string, LoopRuntime>(
     pipeline.loops.map((loop) => [
       loop.id,
-      { loop, startedAt: undefined, iterations: 0, previous: new Map(), outcome: undefined, executed: false },
+      {
+        loop,
+        startedAt: undefined,
+        iterations: 0,
+        previous: new Map(),
+        previousPass: undefined,
+        outcome: undefined,
+        executed: false,
+      },
     ]),
   );
 
@@ -592,6 +696,7 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
       );
       const deadline =
         request.deadlineMs === undefined ? undefined : new Date(Date.now() + request.deadlineMs).toISOString();
+      const rounds = awaitingDecisions.rounds(identity.job, identity.step);
       const awaitingEntry: AwaitingDecision = {
         wait_id: waitId,
         job: identity.job,
@@ -601,6 +706,15 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
         since,
         ...(deadline === undefined ? {} : { deadline }),
         ...(request.onExpire === undefined ? {} : { on_expire: request.onExpire }),
+        ...(request.evidence === undefined ? {} : { evidence: toEvidenceRecords(request.evidence, journal.paths.dir) }),
+        ...(rounds.length === 0 ? {} : { history: [...rounds] }),
+        ...(request.choices === undefined ? {} : { choices: request.choices.map(toChoiceRecord) }),
+        ...(request.defaultChoice === undefined ? {} : { default_choice: request.defaultChoice }),
+        // Точки перезапуска — только те, с которых возобновление встанет:
+        // решение с другой точкой отвергается, пока ожидание открыто.
+        ...(Object.values(outcomes).some((spec) => spec.effect === 'restart')
+          ? { restart_targets: restartTargets(pipeline, identity) }
+          : {}),
       };
 
       const endWait = awaitingDecisions.begin(awaitingEntry);
@@ -674,7 +788,11 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
         by,
         ...(decision.reason === undefined ? {} : { reason: decision.reason }),
         ...(decision.restartFrom === undefined ? {} : { restart_from: decision.restartFrom }),
+        ...(decision.restartRequested === undefined ? {} : { restart_requested: decision.restartRequested }),
+        ...(decision.restartNote === undefined ? {} : { restart_note: decision.restartNote }),
+        ...(decision.choice === undefined ? {} : { choice: decision.choice }),
       });
+      awaitingDecisions.remember(identity.job, identity.step, decisionRound(decision, by));
       if (by === 'deadline') {
         journal.event({
           kind: 'decision.expired',
@@ -691,6 +809,8 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
         by,
         ...(decision.reason === undefined ? {} : { reason: decision.reason }),
         ...(decision.restartFrom === undefined ? {} : { restartFrom: decision.restartFrom }),
+        ...(decision.restartNote === undefined ? {} : { restartNote: decision.restartNote }),
+        ...(decision.choice === undefined ? {} : { choice: decision.choice }),
       };
 
       if (decision.effect === 'continue') return result;
@@ -711,7 +831,9 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
   };
 
   requireAdapters(context);
+  requireBackendBinaries(context);
   warnAboutDegradedBackends(context);
+  warnAboutIgnoredPermissions(context);
   warnAboutUnpricedCalls(context);
   requireStrictPermissionsSupport(context);
   requireMcpSupport(context);
@@ -731,6 +853,9 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
    * в `budget` состояния не расходится (design.md, Решение 8).
    */
   const writeStatus = (status: StatusValue, partial: boolean): void => {
+    // Исход уже записан обёрткой по исключению движка: работа, доживающая
+    // после него, состояние больше не меняет.
+    if (started.failed) return;
     // Перерасход бюджета останавливает прогон так же, как отказ, и точка
     // возобновления нужна ровно так же: без неё прогон, упёршийся в потолок,
     // остался бы единственным законченным исходом без подсказки, как его
@@ -804,6 +929,11 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
       ...(decisionLatch.value?.record.effect === 'restart' && decisionLatch.value.record.restart_from !== undefined
         ? { restart_from: decisionLatch.value.record.restart_from }
         : {}),
+      // Успех, в котором не исполнилась ни одна работа: условия пропустили
+      // все. Код выхода тот же, что у успеха, — различие несёт это поле.
+      ...(status === 'success' && records.size > 0 && [...records.values()].every((record) => record.status === 'skipped')
+        ? { all_skipped: true as const }
+        : {}),
       updated_at: new Date().toISOString(),
     };
     journal.writeStatus(runStatus);
@@ -835,6 +965,19 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
     restoreForResume(options.resume, journal, options.cwd, anchorKind, config.project.nestedRepos);
     carryOverRunDir(options.resume, journal);
     carryOverDecisions(options.resume, journal, carriedDecisions);
+    // История кругов шага решения переживает возобновление: открытое заново
+    // ожидание показывает и ответы, данные в прошлых прогонах цепочки.
+    try {
+      for (const past of collectDecisionHistory(options.resume.source.paths)) {
+        awaitingDecisions.remember(past.job, past.step, past.round);
+      }
+    } catch (error) {
+      journal.event({
+        kind: 'bookkeeping.failed',
+        operation: 'перенос истории решений',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
   writeStatus('running', true);
   // Дерево по умолчанию — до первой работы, от исходного состояния. После
@@ -941,6 +1084,11 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
         writeStatus('running', true);
       },
       });
+  } catch (error) {
+    // Планирование оборвалось исключением: работы, ещё идущие рядом, получают
+    // отмену — исход прогона запишет обёртка, и продолжать им незачем.
+    runController.abort();
+    throw error;
   } finally {
     trees.disposeUnused();
     await runResources.dispose();
@@ -1004,6 +1152,8 @@ interface LoopRuntime {
   iterations: number;
   /** Каталоги и якоря участников, исполнявшихся в прошлом проходе: из них берётся дерево точки входа. */
   previous: ReadonlyMap<string, CompletedJob>;
+  /** Итоги участников прошлого прохода: из них агентским шагам этого собирается выдержка. */
+  previousPass: LoopPassSummary | undefined;
   outcome: LoopOutcome | undefined;
   /**
    * В проходе исполнился хотя бы один шаг участника, а не переиспользовался:
@@ -1100,6 +1250,11 @@ export interface RunContext extends RunOptions {
   /** Циклы прогона по идентификатору; без объявленных циклов пусто. */
   readonly loops: ReadonlyMap<string, LoopRuntime>;
   /**
+   * Переменные сервисов работы (`BURNEX_SERVICE_<ИМЯ>_URL`, `_PORT`). Есть
+   * только на контексте работы, объявившей сервисы с портом.
+   */
+  readonly serviceEnv?: Readonly<Record<string, string>>;
+  /**
    * Проход цикла, в котором исполняется работа. Заполнен на контексте
    * участника; у работ вне цикла отсутствует, и читатели берут «не в цикле».
    */
@@ -1194,6 +1349,78 @@ function requireAdapters(context: RunContext): void {
   const needed = backendsInUse(context.expanded.pipeline, context.config.defaults.agent);
 
   for (const name of needed) adapterOf(name, context);
+}
+
+/**
+ * CLI каждого бэкенда, который прогону предстоит звать, обязан запускаться:
+ * иначе отсутствие команды обнаружилось бы на первом вызове этого бэкенда —
+ * возможно, после шагов, уже потративших токены на другом. Проверяется
+ * исполняемый файл, названный адаптером (`BackendAdapter.binary`); адаптер,
+ * который его не назвал, проверки не получает.
+ *
+ * Бэкенд шага, который возобновление переносит без исполнения, не нужен.
+ * `PATH`, переопределённый окружением пайплайна, работы или шага, проверку
+ * снимает: искать по чужому `PATH` значило бы отказать прогону, который
+ * запустился бы. Отказ запуска посреди прогона называет то же самое.
+ */
+function requireBackendBinaries(context: RunContext): void {
+  const { pipeline } = context.expanded;
+  const pathOverridden =
+    pipeline.envFiles.length > 0 ||
+    'PATH' in pipelineEnv(pipeline, context) ||
+    pipeline.jobs.some((job) => 'PATH' in job.env || job.steps.some((step) => 'PATH' in step.env));
+  if (pathOverridden) return;
+
+  const needed = new Set<string>();
+  const judgesOf = (predicates: readonly Predicate[]): void => {
+    for (const predicate of predicates) {
+      if (predicate.kind === 'judge') needed.add(predicate.agent ?? context.config.defaults.agent);
+    }
+  };
+  for (const job of pipeline.jobs) {
+    for (const step of job.steps) {
+      const decision = planFor(context, job.id, step.id)?.decision.kind;
+      if (decision === 'reuse' || decision === 'skip') continue;
+      for (const { call } of agentCallsOf(step)) needed.add(call.agent);
+      judgesOf(step.expect);
+    }
+    judgesOf(job.until?.check ?? []);
+  }
+
+  const basePath = (context.baseEnv ?? process.env).PATH;
+  for (const name of needed) {
+    const binary = adapterOf(name, context).binary;
+    if (binary === undefined) continue;
+    const pathEnv = context.config.backends[name]?.env.PATH ?? basePath;
+    if (findExecutable(binary, pathEnv, context.cwd) !== undefined) continue;
+    const missing = describeMissingBinary(name, binary);
+    throw new BurnexError(missing.message, { exitCode: ExitCode.backendUnavailable, hint: missing.hint });
+  }
+}
+
+/**
+ * Права, которые адаптер примет и не применит (`BackendAdapter
+ * .ignoredPermissions`), называются до первого шага — один раз на бэкенд и
+ * состав полей. Прогон из-за этого не останавливается: адаптер объявил
+ * совместимость намеренно, а молчать о недействующей границе нельзя.
+ */
+function warnAboutIgnoredPermissions(context: RunContext): void {
+  const reported = new Set<string>();
+  for (const { call, address } of agentCallsIn(context.expanded.pipeline)) {
+    const permissions = effectivePermissions(call.permissions, context.config.backends[call.agent]?.permissions);
+    if (permissions === undefined) continue;
+    const ignored = adapterOf(call.agent, context).ignoredPermissions?.(permissions) ?? [];
+    if (ignored.length === 0) continue;
+    const key = `${call.agent}\u0000${ignored.join(',')}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    context.journal.event({
+      kind: 'backend.degraded',
+      backend: call.agent,
+      capability: 'permissions',
+      detail: `бэкенд не применяет permissions: ${ignored.join(', ')} (первый такой шаг — ${address})`,
+    });
+  }
 }
 
 function warnAboutDegradedBackends(context: RunContext): void {
@@ -1575,9 +1802,23 @@ async function runJob(
   // частей в чужих репозиториях — ровно ту утечку, ради которой заведён учёт.
   context.refreshStatus();
 
+  // Порты сервисов выделяются до раскрытия подстановок: `${services.*}` и
+  // `${service.*}` раскрываются в тот же проход, что и прочие отложенные.
+  const declaredServices = declared.services ?? [];
+  let servicePorts: ReadonlyMap<string, number>;
+  try {
+    servicePorts = await allocatePorts(declaredServices);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { status: 'failed', reason: `порт сервиса выделить не удалось: ${detail}`, cause: HaltCause.spawnFailed };
+  }
+
+  // Область позднего раскрытия хранится до шагов: шаг, читающий выходы
+  // предыдущих шагов (`${steps.*}`), раскрывается ею же перед исполнением.
+  let lateScope: LateScope;
   try {
     const lateEnv = substitutableEnv(declared.env, context);
-    job = resolveLate(declared, {
+    lateScope = {
       jobs: (scope.jobs ?? {}) as Readonly<Record<string, JobScopeEntry>>,
       run: {
         id: journal.paths.runId,
@@ -1587,7 +1828,10 @@ async function runJob(
       },
       env: lateEnv.env,
       withheld: lateEnv.withheld,
-    }, context.registry);
+      services: serviceScope(declaredServices, servicePorts),
+      ...(scope.loop === undefined ? {} : { loop: scope.loop as LoopScopeEntry }),
+    };
+    job = resolveLate(declared, lateScope, context.registry);
   } catch (error) {
     // Подсказка входит в причину: именно в ней отказ секретной подстановки
     // называет секрет и говорит, что делать.
@@ -1644,6 +1888,28 @@ async function runJob(
   // предикат зеленел бы на сломанной памяти дорожки и краснел бы на чужой,
   // ещё не сведённой. По той же причине и отбор идёт по дереву работы: знание
   // дорожки — это знание её копии, а не главного дерева.
+  //
+  // Сервисы работы поднимаются ниже, внутри исполнения, а здесь заводятся:
+  // их сигнал отказа входит в сигнал работы — шаг, идущий под умершим
+  // обязательным сервисом, прерывается, а не доживает до своего таймаута.
+  const serviceEnv = serviceVariables(declaredServices, servicePorts);
+  const jobServices =
+    job.services === undefined
+      ? undefined
+      : new JobServices({
+          job: job.id,
+          services: job.services,
+          ports: servicePorts,
+          cwd: prepared.dir,
+          runDir: journal.paths.dir,
+          logDir: (service) => serviceLogDir(journal.paths, job.id, service.name, loopPass?.iteration),
+          env: (service) => jobEnv(job, { ...context, cwd: prepared.dir, serviceEnv }, service.env),
+          event: (event) => journal.event(event),
+          ...(context.signal === undefined ? {} : { signal: context.signal }),
+          masker: journal.masker,
+        });
+  // Страховка на случай исключения мимо исполнения: снятие идемпотентно.
+  if (jobServices !== undefined) resources.defer('снятие сервисов работы', () => jobServices.stop());
   const jobContext: RunContext = {
     ...context,
     cwd: prepared.dir,
@@ -1652,6 +1918,13 @@ async function runJob(
       root: prepared.dir,
       specDir: context.config.project.spec.dir,
     }),
+    ...(Object.keys(serviceEnv).length === 0 ? {} : { serviceEnv }),
+    ...(jobServices === undefined
+      ? {}
+      : {
+          signal:
+            context.signal === undefined ? jobServices.signal : AbortSignal.any([context.signal, jobServices.signal]),
+        }),
   };
   const anchorState: AnchorState = {
     anchorer: undefined,
@@ -1700,6 +1973,7 @@ async function runJob(
 
       const outcome = await runJobSteps(job, declared, attemptContext, anchorState, {
         jobStartedAt,
+        lateScope,
         ...(job.until === undefined ? {} : { iteration }),
         ...(jobAttempt === undefined ? {} : { jobAttempt }),
         ...(previousCheck === undefined ? {} : { previousCheck }),
@@ -1763,8 +2037,20 @@ async function runJob(
     });
   };
 
-  const outcome = await (async (): Promise<JobOutcome> => {
+  const executed = await (async (): Promise<JobOutcome> => {
     try {
+      // Сервисы поднимаются до первого шага и живут всю работу: через попытки,
+      // итерации `until` и ожидание решения. Работа, все шаги которой
+      // переиспользуются возобновлением, их не поднимает — шагам, которые
+      // их ждали бы, исполняться нечего.
+      if (jobServices !== undefined && servicesNeeded(job, context, firstPass)) {
+        const started = await jobServices.start();
+        if (started.kind === 'failed') {
+          return { status: 'failed', reason: started.reason, cause: HaltCause.spawnFailed };
+        }
+        if (started.kind === 'canceled') return { status: 'canceled', reason: 'прогон отменён', cause: HaltCause.canceled };
+      }
+
       // Работа без `attempts` проходит цикл ровно один раз и ничем не отличается
       // от прежней: ни уровня попытки в раскладке, ни событий, ни номера в
       // ключе сессии.
@@ -1813,6 +2099,9 @@ async function runJob(
     if (openAttempt !== undefined) closeAttempt(openAttempt, errored);
     return startedAttempts === 0 ? errored : finishAttempts(errored, startedAttempts);
     } finally {
+    // Сервисы снимаются до передачи дерева следующей работе: сервер,
+    // держащий файлы дерева, не должен жить в чужой работе.
+    await jobServices?.stop();
     // Каталог и последний якорь записываются независимо от исхода: голова
     // может продолжить дерево даже упавшей работы, а работа без единого
     // снятого якоря пропускается по цепочке (`resolveSeedSource`). Каталоги
@@ -1826,6 +2115,13 @@ async function runJob(
     await context.trees.completed(job);
     }
   })();
+
+  // Выход обязательного сервиса посреди работы — её отказ с его причиной,
+  // а не отмена шага, которую он вызвал. Настоящая отмена прогона важнее.
+  const outcome: JobOutcome =
+    jobServices?.failure !== undefined && context.signal?.aborted !== true
+      ? { status: 'failed', reason: jobServices.failure, cause: HaltCause.spawnFailed }
+      : executed;
 
   try {
     writebackLiveFiles({
@@ -1844,6 +2140,16 @@ async function runJob(
     };
   }
   return outcome;
+}
+
+/**
+ * Нужны ли работе её сервисы: не нужны только тогда, когда возобновление
+ * переиспользует все её шаги, а проверки `until`, которой сервис мог бы
+ * понадобиться, у работы нет.
+ */
+function servicesNeeded(job: Job, context: RunContext, firstPass: boolean): boolean {
+  if (!firstPass || job.until !== undefined) return true;
+  return !job.steps.every((step) => planFor(context, job.id, step.id)?.decision.kind === 'reuse');
 }
 
 /** Цикл участника для переменных окружения шага и его проверок; у работы вне цикла пусто. */
@@ -1896,6 +2202,52 @@ function loopReseed(context: RunContext, job: Job, pass: LoopPass): { job: strin
 }
 
 /**
+ * Итоги прошедшего прохода для выдержки следующему (`buildLoopPassNote`):
+ * статус, причина и непройденные проверки упавшего участника, выход и данные
+ * успешного. Берутся из записей работ и журнала до того, как
+ * `resetLoopParticipants` их сбросит.
+ */
+function passSummary(context: RunContext, runtime: LoopRuntime): LoopPassSummary {
+  const { loop } = runtime;
+  const iteration = runtime.iterations - 1;
+  const members: LoopPassMember[] = [];
+  for (const job of loopMembersInOrder(context.graph, loop)) {
+    const record = context.records.get(job.id);
+    if (record === undefined || record.status === 'pending' || record.status === 'running') continue;
+    const output = context.outputs.find((item) => item.job === job.id)?.value;
+    const step = isFailure(record.status)
+      ? record.steps.find((item) => item.status !== 'success' && item.status !== 'skipped')
+      : undefined;
+    const failed =
+      step === undefined
+        ? []
+        : bookkeep({ journal: context.journal, job: job.id }, 'сбор выдержки о прошлом проходе', () =>
+            failedPredicates(context.journal.paths, job.id, step, iteration),
+          ) ?? [];
+    const lastCheck = (record.last_check ?? [])
+      .filter((item) => !item.passed && item.hard)
+      .map((item) => ({ predicate: item.predicate, detail: item.detail ?? 'не пройдена' }));
+    members.push({
+      id: job.id,
+      status: record.status,
+      ...(record.cause === undefined ? {} : { cause: record.cause }),
+      ...(record.reason === undefined ? {} : { reason: record.reason }),
+      ...(step === undefined ? {} : { step: { id: step.id, ...(step.reason === undefined ? {} : { reason: step.reason }) } }),
+      ...(failed.length + lastCheck.length === 0 ? {} : { failed: [...failed, ...lastCheck] }),
+      ...(record.status === 'success' && output !== undefined ? { output } : {}),
+      ...(record.data === undefined ? {} : { data: record.data }),
+    });
+  }
+  return {
+    loop: loop.id,
+    iteration,
+    maxIterations: loop.maxIterations,
+    ...(loop.while === undefined ? {} : { while: loop.while }),
+    members,
+  };
+}
+
+/**
  * Начало прохода N > 1: у каждого участника сбрасывается то, что иначе
  * просочилось бы из прошлого прохода, — записи шагов, данные, опубликованный
  * выход, — и расход шагов запечатывается. Дерево остаётся: в этом смысл цикла.
@@ -1904,6 +2256,8 @@ function loopReseed(context: RunContext, job: Job, pass: LoopPass): { job: strin
 function resetLoopParticipants(context: RunContext, runtime: LoopRuntime): void {
   const { journal } = context;
   const members = runtime.loop.jobs.filter((id) => context.graph.byId.has(id));
+  // Итоги снимаются до сброса: ниже записи и выходы участников уходят.
+  runtime.previousPass = passSummary(context, runtime);
 
   // Дерево прошлого прохода запоминается и снимается из общих завершённых:
   // иначе участник, пропущенный в этом проходе, отдавал бы дерево позапрошлого.
@@ -2071,7 +2425,12 @@ function pipelineEnv(pipeline: Pipeline, context: RunContext): Readonly<Record<s
   return Object.keys(context.envOverrides).length === 0 ? pipeline.env : { ...pipeline.env, ...context.envOverrides };
 }
 
-function jobEnv(job: Job, context: RunContext): Record<string, string> {
+/**
+ * Окружение уровня работы: для проверки цикла и для сервиса работы (`own` —
+ * его `env`, слоем на месте шага). Ни то, ни другое не шаг и секретов не
+ * называет.
+ */
+function jobEnv(job: Job, context: RunContext, own: Readonly<Record<string, string>> = {}): Record<string, string> {
   const { pipeline } = context.expanded;
   const { env } = buildStepEnv({
     // Проверка цикла не шаг и секретов не называет: переменные всех
@@ -2081,7 +2440,7 @@ function jobEnv(job: Job, context: RunContext): Record<string, string> {
     envFiles: pipeline.envFiles,
     pipeline: pipelineEnv(pipeline, context),
     job: job.env,
-    step: {},
+    step: own,
     injected: injectedVariables({
       runId: context.journal.paths.runId,
       runDir: context.journal.paths.dir,
@@ -2096,6 +2455,7 @@ function jobEnv(job: Job, context: RunContext): Record<string, string> {
       artifacts: context.journal.paths.artifacts,
       scratch: jobScratchDir(context.journal.paths, job.id),
       needs: needsVariables(context, job).variables,
+      ...(context.serviceEnv === undefined ? {} : { services: context.serviceEnv }),
     }),
     deny: pipeline.envDeny,
     cwd: context.projectRoot,
@@ -2177,17 +2537,152 @@ type WaitOutcome =
   | { readonly kind: 'canceled' }
   | { readonly kind: 'stopped'; readonly exceeded: Exceeded };
 
+/** Исход сна до сброса окна; `why` — почему ожидание не состоялось, без имени области. */
+type WindowSleep =
+  | { readonly kind: 'resumed' }
+  | { readonly kind: 'canceled' }
+  | { readonly kind: 'stopped'; readonly why: string };
+
+function backoffPolicy(context: RunContext): BackoffPolicy {
+  return { ...DEFAULT_BACKOFF, ...context.backoff };
+}
+
+/**
+ * Сон до сброса окна лимита — общий для упора, измеренного прогоном
+ * (`rate_limit_pct`), и для отказа бэкенда по лимиту подписки.
+ *
+ * Известный момент сброса в будущем — сон до него (не короче
+ * `minWindowWaitMs`), в пределах `defaults.max_wait`; сон вычитается из
+ * `wallclock`. Момент не сообщён либо уже прошёл — нарастающая пауза по
+ * расписанию `window`: без неё переисполнение упиралось бы в то же окно
+ * немедленно и без предела. Такая пауза — догадка, а не сообщённое окно, и из
+ * `wallclock` не вычитается. Число ожиданий подряд ограничено в обоих
+ * случаях: окно, не освободившееся за столько ожиданий, отдаётся отказом.
+ * Сон прерывается сигналом прогона немедленно.
+ */
+async function sleepForWindow(
+  resetAt: number | undefined,
+  context: RunContext,
+  where: StepAddress,
+  state: BackoffState,
+  waiting: { readonly scope: string; readonly threshold?: number },
+): Promise<WindowSleep> {
+  const policy = backoffPolicy(context);
+  const maxWaitMs = context.config.defaults.maxWaitMs;
+  const now = Date.now();
+  const unknown =
+    resetAt === undefined
+      ? 'бэкенд не сообщил момент сброса окна лимита'
+      : `сообщённый момент сброса окна лимита уже прошёл (${new Date(resetAt).toISOString()})`;
+
+  state.windowWaits += 1;
+  if (state.windowWaits > policy.window.retries) {
+    const blind = state.blindWindowWaits > 0 ? `${unknown}; ` : '';
+    return {
+      kind: 'stopped',
+      why: `${blind}окно лимита не освободилось за ${policy.window.retries} ожиданий подряд`,
+    };
+  }
+
+  if (resetAt === undefined || resetAt <= now) {
+    state.blindWindowWaits += 1;
+    const waitMs = backoffDelay(policy.window, state.blindWindowWaits);
+    if (context.usage.wouldExceedMaxWait(waitMs, maxWaitMs)) {
+      return { kind: 'stopped', why: `${unknown}; предел ожидания ${formatDuration(maxWaitMs)} исчерпан` };
+    }
+    return pauseForBackend('rate_limit', waitMs, state.blindWindowWaits, policy.window.retries, context, where);
+  }
+
+  const waitMs = Math.max(resetAt - now, policy.minWindowWaitMs);
+  if (context.usage.wouldExceedMaxWait(waitMs, maxWaitMs)) {
+    return {
+      kind: 'stopped',
+      why: `предел ожидания ${formatDuration(maxWaitMs)} исчерпан; сброс сообщён на ${new Date(resetAt).toISOString()}`,
+    };
+  }
+
+  const endWait = context.beginWait(new Date(now + waitMs).toISOString());
+  context.journal.event({
+    kind: 'budget.waiting',
+    scope: waiting.scope,
+    job: where.job,
+    step: where.step,
+    dimension: 'rate_limit',
+    // Отсутствует, когда ожидание вызвано отказом бэкенда, а не превышением
+    // объявленного `rate_limit_pct`: измеренного порога тут нет.
+    ...(waiting.threshold === undefined ? {} : { threshold: waiting.threshold }),
+    resets_at: resetAt,
+    wait_ms: waitMs,
+  });
+
+  const started = Date.now();
+  const canceled = await sleepInterruptibly(waitMs, context.signal);
+  const actualMs = Date.now() - started;
+
+  context.usage.recordWait(started, started + actualMs);
+  endWait();
+  if (canceled) return { kind: 'canceled' };
+
+  context.journal.event({ kind: 'budget.resumed', job: where.job, step: where.step, actual_ms: actualMs });
+  return { kind: 'resumed' };
+}
+
+/**
+ * Пауза перед повтором шага после отказа бэкенда без известного момента
+ * сброса. Состояние прогона на диске называет момент пробуждения до начала
+ * сна, событие — чего ждём, которая это пауза подряд и до какого момента.
+ * Пауза из `wallclock` не вычитается: потолок времени остаётся жёстким.
+ */
+async function pauseForBackend(
+  refusalClass: 'rate_limit' | 'transient',
+  waitMs: number,
+  retry: number,
+  maxRetries: number,
+  context: RunContext,
+  where: StepAddress,
+): Promise<{ readonly kind: 'resumed' } | { readonly kind: 'canceled' }> {
+  const until = Date.now() + waitMs;
+  const endWait = context.beginWait(new Date(until).toISOString());
+  context.journal.event({
+    kind: 'backend.waiting',
+    job: where.job,
+    step: where.step,
+    class: refusalClass,
+    retry,
+    max_retries: maxRetries,
+    wait_ms: waitMs,
+    until,
+  });
+
+  const started = Date.now();
+  const canceled = await sleepInterruptibly(waitMs, context.signal);
+  endWait();
+  if (canceled) return { kind: 'canceled' };
+
+  context.journal.event({
+    kind: 'backend.resumed',
+    job: where.job,
+    step: where.step,
+    actual_ms: Date.now() - started,
+  });
+  return { kind: 'resumed' };
+}
+
 /**
  * Ждать сброса окна лимита, упёршегося в потолок с `on_exceed: wait`.
  *
- * Вырождается в остановку, если ждать нечего — момент сброса не сообщён,
- * отстоит дальше предела ожидания, или суммарное ожидание за прогон уже
- * исчерпало предел. Сон прерывается сигналом прогона немедленно.
+ * Вырождается в остановку, если ждать нечего — бэкенд не сообщил момент
+ * сброса, момент отстоит дальше предела ожидания, суммарное ожидание за прогон
+ * уже исчерпало предел либо окно не освободилось за допустимое число ожиданий
+ * подряд (`sleepForWindow`). Паузы наугад здесь, в отличие от отказа бэкенда,
+ * нет: превышение измерено прогоном, и каждое переисполнение заново дошло бы
+ * до того же процента, оплатив дорогу к нему.
  */
 async function waitForReset(
   exceeded: Exceeded,
   context: RunContext,
-  where?: StepAddress,
+  where: StepAddress,
+  state: BackoffState,
 ): Promise<WaitOutcome> {
   if (exceeded.resetsAt === undefined) {
     return {
@@ -2200,50 +2695,15 @@ async function waitForReset(
     };
   }
 
-  const now = Date.now();
-  const waitMs = exceeded.resetsAt - now;
-  // Момент сброса в прошлом сном не считается: следующая попытка либо
-  // покажет упавший процент, либо упрётся снова — в пределах общего предела.
-  if (waitMs <= 0) return { kind: 'resumed' };
-
-  const maxWaitMs = context.config.defaults.maxWaitMs;
-  if (context.usage.wouldExceedMaxWait(waitMs, maxWaitMs)) {
-    return {
-      kind: 'stopped',
-      exceeded: {
-        ...exceeded,
-        onExceed: 'stop',
-        waitDegeneration: `предел ожидания ${formatDuration(maxWaitMs)} исчерпан; сброс сообщён на ${new Date(exceeded.resetsAt).toISOString()}`,
-      },
-    };
-  }
-
-  const wakeAt = new Date(exceeded.resetsAt).toISOString();
-  const endWait = context.beginWait(wakeAt);
-  context.journal.event({
-    kind: 'budget.waiting',
+  const slept = await sleepForWindow(exceeded.resetsAt, context, where, state, {
     scope: exceeded.scope,
-    ...(where === undefined ? {} : { job: where.job, step: where.step }),
-    dimension: 'rate_limit',
     threshold: exceeded.limit,
-    resets_at: exceeded.resetsAt,
-    wait_ms: waitMs,
   });
-
-  const started = Date.now();
-  const canceled = await sleepInterruptibly(waitMs, context.signal);
-  const actualMs = Date.now() - started;
-
-  context.usage.recordWait(started, started + actualMs);
-  endWait();
-  if (canceled) return { kind: 'canceled' };
-
-  context.journal.event({
-    kind: 'budget.resumed',
-    ...(where === undefined ? {} : { job: where.job, step: where.step }),
-    actual_ms: actualMs,
-  });
-  return { kind: 'resumed' };
+  if (slept.kind !== 'stopped') return slept;
+  return {
+    kind: 'stopped',
+    exceeded: { ...exceeded, onExceed: 'stop', waitDegeneration: slept.why },
+  };
 }
 
 /** Исход попытки, упёршейся в неустранимый отказ бэкенда — шага или судьи. */
@@ -2268,69 +2728,31 @@ function resolveOnExceedForRateLimit(job: Job, step: Step, context: RunContext):
 /**
  * Ждать сброса окна лимита, когда бэкенд отказал упором в лимит подписки, а
  * не когда прогон сам измерил превышение `rate_limit_pct`. Механика та же,
- * что у `waitForReset` (предел `defaults.max_wait`, немедленное прерывание
- * сигналом отмены, невычитание сна из `wallclock`), но `used`/`limit`
- * измеренного процента здесь нет и подделывать их нечем: отказ бэкенда не
- * есть измеренная доля окна.
+ * что у `waitForReset` (`sleepForWindow`), но `used`/`limit` измеренного
+ * процента здесь нет и подделывать их нечем: отказ бэкенда не есть измеренная
+ * доля окна.
  */
 async function waitForBackendRateLimit(
   refusal: BackendRefusal,
   scopeName: string,
   where: StepAddress,
   context: RunContext,
+  state: BackoffState,
 ): Promise<{ readonly kind: 'resumed' } | { readonly kind: 'canceled' } | { readonly kind: 'stopped'; readonly reason: string }> {
-  if (refusal.resetAt === undefined) {
-    return {
-      kind: 'stopped',
-      reason: `${scopeName}: бэкенд не сообщил момент сброса окна лимита — ${refusal.message}`,
-    };
-  }
-
-  const now = Date.now();
-  const waitMs = refusal.resetAt - now;
-  if (waitMs <= 0) return { kind: 'resumed' };
-
-  const maxWaitMs = context.config.defaults.maxWaitMs;
-  if (context.usage.wouldExceedMaxWait(waitMs, maxWaitMs)) {
-    return {
-      kind: 'stopped',
-      reason: `${scopeName}: предел ожидания ${formatDuration(maxWaitMs)} исчерпан; сброс сообщён на ${new Date(refusal.resetAt).toISOString()} — ${refusal.message}`,
-    };
-  }
-
-  const wakeAt = new Date(refusal.resetAt).toISOString();
-  const endWait = context.beginWait(wakeAt);
-  context.journal.event({
-    kind: 'budget.waiting',
-    scope: scopeName,
-    job: where.job,
-    step: where.step,
-    dimension: 'rate_limit',
-    resets_at: refusal.resetAt,
-    wait_ms: waitMs,
-  });
-
-  const started = Date.now();
-  const canceled = await sleepInterruptibly(waitMs, context.signal);
-  const actualMs = Date.now() - started;
-
-  context.usage.recordWait(started, started + actualMs);
-  endWait();
-  if (canceled) return { kind: 'canceled' };
-
-  context.journal.event({
-    kind: 'budget.resumed',
-    job: where.job,
-    step: where.step,
-    actual_ms: actualMs,
-  });
-  return { kind: 'resumed' };
+  const slept = await sleepForWindow(refusal.resetAt, context, where, state, { scope: scopeName });
+  if (slept.kind !== 'stopped') return slept;
+  return { kind: 'stopped', reason: `${scopeName}: ${slept.why} — ${refusal.message}` };
 }
 
 /**
- * Обработать неустранимый отказ бэкенда — общий путь для шага и судьи внутри
- * него. Событие журнала пишется здесь же: причина видна без чтения
- * `stdout.log` шага.
+ * Обработать отказ бэкенда, у которого есть класс, — общий путь для шага и
+ * судьи внутри него. Событие журнала пишется здесь же: причина видна без
+ * чтения `stdout.log` шага.
+ *
+ * Политика по классам: отказ аутентификации, переполнение окна контекста и
+ * некорректный запрос окончательны; временный сбой повторяется с нарастающей
+ * паузой, пока не исчерпано расписание `transient`; упор в окно лимита ждёт
+ * сброса, когда объявлен `on_exceed: wait`.
  */
 async function resolveBackendRefusal(
   refusal: BackendRefusal,
@@ -2339,6 +2761,7 @@ async function resolveBackendRefusal(
   attempt: number,
   context: RunContext,
   base: Pick<StepOutcome, 'attempts' | 'results' | 'session'>,
+  state: BackoffState,
 ): Promise<RefusalOutcome> {
   context.journal.event({
     kind: 'backend.refused',
@@ -2363,11 +2786,51 @@ async function resolveBackendRefusal(
     };
   }
 
+  if (refusal.class === 'context_overflow' || refusal.class === 'invalid_request') {
+    return {
+      kind: 'final',
+      outcome: { ...base, status: 'failed', reason: describeRefusal(refusal), cause: HaltCause.backendRejected },
+    };
+  }
+
+  const where: StepAddress = { job: job.id, step: step.id };
+
+  if (refusal.class === 'transient') {
+    const schedule = backoffPolicy(context).transient;
+    state.transientRetries += 1;
+    if (state.transientRetries > schedule.retries) {
+      return {
+        kind: 'final',
+        outcome: {
+          ...base,
+          status: 'failed',
+          reason: `${describeRefusal(refusal)}; повторы с паузами исчерпаны (${schedule.retries})`,
+          cause: HaltCause.backendUnavailable,
+        },
+      };
+    }
+    const paused = await pauseForBackend(
+      'transient',
+      backoffDelay(schedule, state.transientRetries),
+      state.transientRetries,
+      schedule.retries,
+      context,
+      where,
+    );
+    if (paused.kind === 'canceled') {
+      return { kind: 'final', outcome: { ...base, status: 'canceled' } };
+    }
+    // Расход оборванной попытки запечатывается перед переисполнением — по той
+    // же причине, что и после ожидания окна (см. ниже).
+    context.usage.sealStep(job.id, step.id);
+    return { kind: 'retry' };
+  }
+
   const scopeName = `${job.id}/${step.id}`;
   const mode = resolveOnExceedForRateLimit(job, step, context);
   const waited =
     mode === 'wait'
-      ? await waitForBackendRateLimit(refusal, scopeName, { job: job.id, step: step.id }, context)
+      ? await waitForBackendRateLimit(refusal, scopeName, where, context, state)
       : ({
           kind: 'stopped',
           reason: `${scopeName}: упор в окно лимита подписки бэкенда — ${refusal.message}`,
@@ -2394,6 +2857,36 @@ async function resolveBackendRefusal(
       cause: HaltCause.backendRateLimited,
     },
   };
+}
+
+/**
+ * Шаг, чьё переисполнение после паузы упёрлось в потолок бюджета: пауза из
+ * `wallclock` не вычитается, и тратить вызов, чтобы узнать об исчерпании по
+ * его первому сообщению о расходе, незачем. `undefined` — потолки свободны,
+ * шаг переисполняется.
+ */
+function exceededAfterPause(
+  context: RunContext,
+  job: Job,
+  step: Step,
+  scopes: BudgetScope[],
+  alreadyReported: boolean,
+  base: Pick<StepOutcome, 'attempts' | 'results' | 'session'>,
+): StepOutcome | undefined {
+  const found = context.usage.check(scopes);
+  if (found === undefined) return undefined;
+  if (!alreadyReported) {
+    context.journal.event({
+      kind: 'budget.exceeded',
+      scope: found.scope,
+      job: job.id,
+      step: step.id,
+      dimension: found.dimension,
+      used: found.used,
+      limit: found.limit,
+    });
+  }
+  return { ...base, status: 'budget_exceeded', reason: describeExceeded(found), exceeded: found };
 }
 
 /** Сон, прерываемый сигналом отмены. Возвращает true, если прерван. */
@@ -2437,6 +2930,8 @@ interface IterationOptions {
   readonly jobAttempt?: number;
   /** Результаты непрошедшего `check` предыдущей итерации. */
   readonly previousCheck?: readonly PredicateResult[];
+  /** Область позднего раскрытия работы — для шагов, читающих `${steps.*}`. */
+  readonly lateScope: LateScope;
 }
 
 async function runJobSteps(
@@ -2530,6 +3025,8 @@ async function runJobSteps(
   const jobContextSent = new Set<string>();
   const steps: StepRecord[] = [];
   let lastStructuredOutput: unknown;
+  /** Выходы шагов этого исполнения работы — пространство `${steps.*}` следующих шагов. */
+  const stepOutputs: Record<string, StepScopeEntry> = {};
   let outputFromStep: unknown;
   /** `output.from` назвал переиспользованный шаг, а его выход не перенёсся. */
   let outputFromStepMissing = false;
@@ -2539,7 +3036,7 @@ async function runJobSteps(
   const { collision } = needsVariables(context, job);
   if (collision !== undefined) return { status: 'failed', reason: collision, terminal: true };
 
-  for (const [position, step] of job.steps.entries()) {
+  for (const [position, lateStep] of job.steps.entries()) {
     // Ключ шага держится на нераскрытом определении: отложенные подстановки
     // пространства `run` уникальны для каждого прогона, и раскрытый текст
     // сделал бы ключ невоспроизводимым. Соответствие — позиционное:
@@ -2551,17 +3048,17 @@ async function runJobSteps(
     const declaredStep = declared.steps[position];
     if (declaredStep === undefined) {
       throw new Error(
-        `внутренняя ошибка: шагу ${job.id}/${step.id} не найдено соответствие в нераскрытом определении работы`,
+        `внутренняя ошибка: шагу ${job.id}/${lateStep.id} не найдено соответствие в нераскрытом определении работы`,
       );
     }
 
-    const stepDirPath = journal.prepareStep(job.id, step.index, step.id, iteration, jobAttempt, loopPass?.iteration);
+    const stepDirPath = journal.prepareStep(job.id, lateStep.index, lateStep.id, iteration, jobAttempt, loopPass?.iteration);
 
     // План возобновления описывает исполнение исходного прогона. Повтор работы
     // его не продолжает: переиспользовать шаг во второй попытке значило бы
     // собрать дерево, которого не было ни в одной попытке.
     const planned =
-      (jobAttempt !== undefined && jobAttempt > 1) || !firstPass ? undefined : planFor(context, job.id, step.id);
+      (jobAttempt !== undefined && jobAttempt > 1) || !firstPass ? undefined : planFor(context, job.id, lateStep.id);
     if (planned?.decision.kind === 'skip') {
       // План перенёс пропуск из исходного прогона и на этом основании
       // переиспользует работы ниже. Раз работа всё же исполняется, её условие
@@ -2583,7 +3080,7 @@ async function runJobSteps(
       journal.event({
         kind: 'step.reused',
         job: job.id,
-        step: step.id,
+        step: lateStep.id,
         source: reused.reused_from as string,
       });
       context.records.set(job.id, {
@@ -2591,25 +3088,26 @@ async function runJobSteps(
         steps: [...steps],
       });
       // Запись шага уже несёт его выходы из исходного прогона: дописывать её незачем.
-      const { violation: dataViolation } = foldPublished(context, job, step, reused);
+      const { violation: dataViolation } = foldPublished(context, job, lateStep, reused);
       if (dataViolation !== undefined) return { status: 'failed', reason: dataViolation, terminal: true };
       if (
-        (step.kind === 'agent' ||
-          step.kind === 'review' ||
-          step.kind === 'discuss' ||
-          (step.kind === 'run' && step.outputSchemaPath !== undefined) ||
-          step.kind === 'script' ||
-          step.kind === 'plugin') &&
+        (lateStep.kind === 'agent' ||
+          lateStep.kind === 'review' ||
+          lateStep.kind === 'discuss' ||
+          (lateStep.kind === 'run' && lateStep.outputSchemaPath !== undefined) ||
+          lateStep.kind === 'script' ||
+          lateStep.kind === 'plugin') &&
         planned.decision.record.status === 'success'
       ) {
         // Переиспользованный шаг не исполнялся, структурированного вывода у
         // него в этом прогоне нет: он переносится из исходного прогона —
         // единственный источник `output.from` при частичном переиспользовании
         // работы, когда выход работы целиком не перенесён.
-        const transferred = transferStepOutput(context, job.id, step.id, stepDirPath);
+        const transferred = transferStepOutput(context, job.id, lateStep.id, stepDirPath);
+        if (transferred !== undefined) stepOutputs[lateStep.id] = { output: transferred };
         lastStructuredOutput =
           transferred ?? context.resume?.plan.outputs.get(job.id) ?? lastStructuredOutput;
-        if (job.output?.from === step.id) {
+        if (job.output?.from === lateStep.id) {
           // Перенос мог не удаться: файла выхода в исходном прогоне нет или он
           // не разбирается. Отметку нужно сохранить — иначе ниже сработает
           // запасной `lastStructuredOutput`, и работа опубликует как свой выход
@@ -2624,6 +3122,29 @@ async function runJobSteps(
           : { kind: reused.anchor_kind ?? context.anchorKind, id: reused.tree_id };
       anchorState.lastAnchor = treeAnchor;
       continue;
+    }
+
+    // Шаг, читающий выходы предыдущих шагов, раскрывается только теперь — когда
+    // они есть. Отказ (шаг ещё не дал выхода, поля нет) — отказ работы до
+    // запуска шага, тем же путём, что и отказ раскрытия всей работы.
+    let step: Step = lateStep;
+    if (readsStepOutputs(lateStep)) {
+      try {
+        step = resolveLateStep(job, lateStep, position, { ...iterationOptions.lateScope, steps: stepOutputs }, context.registry);
+      } catch (error) {
+        const detail =
+          error instanceof BurnexError && error.hint !== undefined
+            ? `${error.message} (${error.hint})`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        return {
+          status: 'failed',
+          reason: `шаг ${lateStep.id}: подстановку раскрыть не удалось: ${detail}`,
+          cause: HaltCause.spawnFailed,
+          terminal: true,
+        };
+      }
     }
 
     // Продолжение оборванной сессии: засев реестра и отметок об отправленном
@@ -2907,6 +3428,7 @@ async function runJobSteps(
       outcome.structured !== undefined
     ) {
       lastStructuredOutput = outcome.structured;
+      stepOutputs[step.id] = { output: outcome.structured };
       // Шаг `script` уже записал этот файл сам — байт в байт, как и было
       // (design.md, решение 5). Переписать его здесь — заново сериализовать
       // то же значение — значило бы потерять форматирование скрипта.
@@ -3351,6 +3873,9 @@ async function runCommandStep(
     journal.writeStepJson(stepDirPath, 'input.json', step.input ?? {});
   }
 
+  // Счёт пауз — на всё исполнение шага, а не на одно его переисполнение.
+  const backoff = createBackoffState();
+
   for (;;) {
     let exceeded: ReturnType<UsageAccumulator['check']>;
     let judgeCallCount = 0;
@@ -3477,6 +4002,7 @@ async function runCommandStep(
             attempt: plan.attempt,
             timeoutMs: target.timeoutMs,
             stallTimeoutMs: config.defaults.stallTimeoutMs,
+            stallAction: config.defaults.stallAction,
             signal: abort.controller.signal,
             onStall,
             env: stepEnv(step, job, plan.attempt, context, stepDirPath, 'check'),
@@ -3536,9 +4062,15 @@ async function runCommandStep(
         result.attempts.at(-1)?.attempt ?? result.attempts.length,
         context,
         { attempts: result.attempts, results: result.results },
+        backoff,
       );
-      if (resolved.kind === 'retry') continue;
-      return resolved.outcome;
+      if (resolved.kind === 'final') return resolved.outcome;
+      const over = exceededAfterPause(context, job, step, budgetScopes(), exceeded !== undefined, {
+        attempts: result.attempts,
+        results: result.results,
+      });
+      if (over !== undefined) return over;
+      continue;
     }
 
     // Пропущенный шаг судей не звал и расхода не нёс: ожидать сброса окна ради
@@ -3553,7 +4085,7 @@ async function runCommandStep(
         return { status: 'canceled', attempts: result.attempts, results: result.results };
       }
       context.usage.sealStep(job.id, step.id);
-      const waited = await waitForReset(abort.waitTrigger, context, { job: job.id, step: step.id });
+      const waited = await waitForReset(abort.waitTrigger, context, { job: job.id, step: step.id }, backoff);
       if (waited.kind === 'resumed') continue;
       if (waited.kind === 'stopped') {
         return {
@@ -3616,6 +4148,9 @@ async function runAgentStep(
    */
   let interruptedNotePending = planFor(context, job.id, step.id)?.decision.kind === 'continue';
 
+  // Счёт пауз — на всё исполнение шага, а не на одно его переисполнение.
+  const backoff = createBackoffState();
+
   for (;;) {
   let exceeded: ReturnType<UsageAccumulator['check']>;
   let judgeCallCount = 0;
@@ -3658,6 +4193,7 @@ async function runAgentStep(
       sessionAlias: sessionKey(step.agent, step.session),
       backendSlots: context.backendSlots,
       stallTimeoutMs: config.defaults.stallTimeoutMs,
+      stallAction: config.defaults.stallAction,
       signal: abort.controller.signal,
       env: (plan) => stepEnv(step, job, plan.attempt, context, stepDirPath),
       buildPrompt: (_plan, previousFailure) => {
@@ -3836,6 +4372,7 @@ async function runAgentStep(
           attempt: plan.attempt,
           timeoutMs: target.timeoutMs,
           stallTimeoutMs: config.defaults.stallTimeoutMs,
+          stallAction: config.defaults.stallAction,
           signal: abort.controller.signal,
           onStall,
           env: stepEnv(step, job, plan.attempt, context, stepDirPath, 'check'),
@@ -3961,9 +4498,16 @@ async function runAgentStep(
       result.attempts.at(-1)?.attempt ?? result.attempts.length,
       context,
       { attempts: result.attempts, results: result.results, ...sessionField },
+      backoff,
     );
-    if (resolved.kind === 'retry') continue;
-    return resolved.outcome;
+    if (resolved.kind === 'final') return resolved.outcome;
+    const over = exceededAfterPause(context, job, step, budgetScopes(), exceeded !== undefined, {
+      attempts: result.attempts,
+      results: result.results,
+      ...sessionField,
+    });
+    if (over !== undefined) return over;
+    continue;
   }
 
   if (abort.waitTrigger !== undefined) {
@@ -3980,7 +4524,7 @@ async function runAgentStep(
       };
     }
     context.usage.sealStep(job.id, step.id, participant);
-    const waited = await waitForReset(abort.waitTrigger, context, { job: job.id, step: step.id });
+    const waited = await waitForReset(abort.waitTrigger, context, { job: job.id, step: step.id }, backoff);
     if (waited.kind === 'resumed') continue;
     if (waited.kind === 'stopped') {
       return {
@@ -4455,6 +4999,7 @@ export function stepEnv(
       // Слой injected: `env:` работы и шага чужой выход не перекрывает, а `env_deny`
       // его не вычёркивает — производитель уже отклонил похожие на секрет имена.
       needs: needsVariables(context, job).variables,
+      ...(context.serviceEnv === undefined ? {} : { services: context.serviceEnv }),
     }),
     deny: pipeline.envDeny,
     cwd: context.projectRoot,
@@ -4509,7 +5054,11 @@ function causeOf(
 
   const failed = results.at(-1)?.find((item) => !item.passed && item.hard);
   if (failed?.predicate === 'timeout') return HaltCause.timeout;
+  // Молчание, оборванное движком, — тот же исход, что таймаут: шаг не уложился
+  // в отведённое время, только мерилось оно тишиной, а не часами.
+  if (failed?.predicate === STALLED_PREDICATE) return HaltCause.timeout;
   if (failed?.predicate === 'spawn_failed') return HaltCause.spawnFailed;
+  if (hasBackendUnavailable(results.at(-1) ?? [])) return HaltCause.backendUnavailable;
   return HaltCause.expectFailed;
 }
 
@@ -4860,7 +5409,9 @@ function carryOverRunDir(resume: ResumeContext, journal: RunJournal): void {
 
   try {
     for (const entry of readdirSync(resume.source.paths.dir)) {
-      if (own.has(entry)) continue;
+      // Временный файл оборванной записи журнала — мусор исходного прогона, а
+      // не состояние шага: ехать из прогона в прогон ему незачем.
+      if (own.has(entry) || isJournalTemporary(entry)) continue;
       cpSync(join(resume.source.paths.dir, entry), join(paths.dir, entry), { recursive: true });
       journal.event({ kind: 'run_dir.carried', path: entry, source: resume.source.manifest.run_id });
     }
@@ -4916,6 +5467,7 @@ function carryOverDecisions(
       outcome: entry.record.outcome,
       ...(entry.record.reason === undefined ? {} : { reason: entry.record.reason }),
       ...(entry.record.restart_from === undefined ? {} : { restart_from: entry.record.restart_from }),
+      ...(entry.record.choice === undefined ? {} : { choice: entry.record.choice }),
     });
   }
 }
@@ -4997,6 +5549,10 @@ function restoreTree(options: {
  * непрошедшего `check` **непосредственно предшествующей** итерации. Копить
  * результаты нескольких прошлых итераций незачем: они описывают состояние,
  * которого уже нет.
+ *
+ * Шагу участника цикла по группе работ в проходе N > 1 тем же правилом
+ * подкладываются итоги прохода N − 1 (`buildLoopPassNote`) — первой записью,
+ * раньше выдержки `until`: проход объемлет итерации работы.
  */
 function withIterationNote(
   context: RunContext,
@@ -5009,15 +5565,25 @@ function withIterationNote(
   onTruncated: (truncation: IterationNoteTruncation) => void,
 ): { entries: readonly ContextEntry[]; hasNote: boolean } {
   const entries = takeFailureNote(context, jobId, stepId, own, interrupted);
-  if (previousCheck === undefined) return { entries, hasNote: false };
+  const limit = context.config.context.noteMaxTokens;
+  const notes: ContextEntry[] = [];
 
-  const failed = previousCheck.filter((item) => !item.passed && item.hard);
-  if (failed.length === 0) return { entries, hasNote: false };
+  const pass = context.loopPass;
+  const previousPass = pass === undefined ? undefined : context.loops.get(pass.loop.id)?.previousPass;
+  if (pass !== undefined && previousPass !== undefined && previousPass.iteration === pass.iteration - 1) {
+    const { text, truncation } = buildLoopPassNote(previousPass, limit);
+    if (truncation !== undefined) onTruncated(truncation);
+    notes.push({ kind: 'text', text });
+  }
 
-  const { text, truncation } = buildIterationNote(failed, context.config.context.noteMaxTokens);
-  if (truncation !== undefined) onTruncated(truncation);
+  const failed = previousCheck?.filter((item) => !item.passed && item.hard) ?? [];
+  if (failed.length > 0) {
+    const { text, truncation } = buildIterationNote(failed, limit);
+    if (truncation !== undefined) onTruncated(truncation);
+    notes.push({ kind: 'text', text });
+  }
 
-  return { entries: [{ kind: 'text', text }, ...entries], hasNote: true };
+  return { entries: [...notes, ...entries], hasNote: notes.length > 0 };
 }
 
 /**

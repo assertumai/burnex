@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Content plan",
+  "type": "object",
+  "properties": {
+    "content": {
+      "type": "object",
+      "properties": {
+        "screens": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "purpose": { "type": "string" },
+              "elements": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["id", "purpose", "elements"],
+            "additionalProperties": false
+          }
+        },
+        "items": {
+          "description": "Levels, sections, cards or other repeated content units, in play/reading order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+              "kind": { "type": "string" },
+              "title_key": { "type": "string" },
+              "data": { "type": "object" }
+            },
+            "required": ["id", "kind", "title_key", "data"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["screens", "items"],
+      "additionalProperties": false
+    },
+    "strings": {
+      "description": "Every user-visible string in the base language, keyed by a stable dotted key. Placeholders as {name}.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "notes": { "type": "string" }
+  },
+  "required": ["content", "strings", "notes"],
+  "additionalProperties": false
+}

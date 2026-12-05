@@ -30,6 +30,11 @@ import { row as mergeLanes } from '../pipeline/commands/merge-lanes.js';
 import { row as assertClean } from '../pipeline/commands/assert-clean.js';
 import { row as project } from '../pipeline/commands/project.js';
 import { row as migrateStepcast } from '../pipeline/commands/migrate-stepcast.js';
+import { row as runs } from '../pipeline/commands/runs.js';
+import { row as doctor } from './commands/doctor.js';
+import { row as completion } from './commands/completion.js';
+import { row as schedule } from '../ui/commands/schedule.js';
+import { row as cancel } from '../pipeline/commands/cancel.js';
 
 /**
  * Перечень строк встроенных команд CLI (`plugin-tree`, design.md изменения
@@ -49,12 +54,16 @@ import { row as migrateStepcast } from '../pipeline/commands/migrate-stepcast.js
  * снимаясь каскадом вместе со строкой `pipeline`. Восемнадцать доменных:
  * `run`, `resume`, `lint`, `status`, `logs`, `diff`, `decide`, `usage`,
  * `context`, `schema`, `gc`, `apply`, `propose`, `backlog`, `knowledge`,
- * `merge-lanes`, `assert-clean`, `project`. Восемь ядерных, без `inject`:
- * `plugins`, `package`, `config`, `up`, `down`, `update`, `widgets`, `data`, `render`, `init` — они читают
- * либо ничего доменного (`widgets`, `up`, `down` знают витрину, не пайплайн; `update` — способ установки движка),
+ * `merge-lanes`, `assert-clean`, `project`, а с ними `runs` — перечень
+ * прогонов — и `cancel` — остановка идущего прогона. Ядерные, без `inject`:
+ * `plugins`, `package`, `config`, `up`, `down`, `update`, `widgets`, `data`, `render`, `init`, `doctor`, `completion`, `schedule` — они читают
+ * либо ничего доменного (`widgets`, `up`, `down`, `schedule` знают витрину и её сервис, не пайплайн; `update` — способ установки движка),
  * либо обязаны работать именно тогда, когда состав сломан (`plugins`,
  * `config`, `package` — перечень пакетов нужен как раз для того, чтобы увидеть
- * пакет, сломавший работу). `data`, `render`, `down`, `init`, `update` и `migrate-stepcast` среди ядерных дополнительно независимы
+ * пакет, сломавший работу; `doctor` — диагностика окружения, которой отказ
+ * состава — одна из строк отчёта). Новые команды дописываются в конец: порядок
+ * перечня — порядок строк дерева и полной справки (`burnex help --all`), а
+ * место в обзорной справке задают `group` и `order` описания команды. `data`, `render`, `down`, `init`, `update` и `migrate-stepcast` среди ядерных дополнительно независимы
  * от конфигурации (Решение 4, Решение 5) — граница проводится по порядку
  * исполнения, а не по домену: они исполняются раньше, чем состав существует,
  * и потребителем того, чего ещё нет, быть не могут.
@@ -90,6 +99,11 @@ export const COMMAND_ROWS: readonly CommandRow[] = [
   assertClean,
   project,
   migrateStepcast,
+  runs,
+  doctor,
+  completion,
+  schedule,
+  cancel,
 ];
 
 /** Id строк команд — то, чем `parts/pipeline/config/resolve.ts` заводит семя дерева наравне с `BUILTIN_ROW_IDS`. */

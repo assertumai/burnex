@@ -9,7 +9,7 @@ import { findStepDir, readStatus, readEvents } from '../src/parts/pipeline/run/j
 import { runPipeline, type RunResult } from '../src/parts/pipeline/run/runner.js';
 import { readSourceRun } from '../src/parts/pipeline/run/resumePlan.js';
 import { buildPreviousFailure } from '../src/parts/pipeline/run/previousFailure.js';
-import { buildIterationNote } from '../src/parts/pipeline/run/iterationNote.js';
+import { buildIterationNote, buildLoopPassNote } from '../src/parts/pipeline/run/iterationNote.js';
 import type { PredicateResult } from '../src/parts/pipeline/run/journal/schema.js';
 import { makeProject, type Project } from './helpers.js';
 import { tempDir } from './tmp.js';
@@ -288,6 +288,57 @@ describe('step-context: усечение выдержки о прошлой ит
     assert.match(result.text, /болтливый/);
     assert.match(result.text, /короткий/);
     assert.match(result.text, /проблема тут/);
+  });
+});
+
+describe('step-context: выдержка о прошлом проходе цикла по группе работ', () => {
+  it('пункт на участника: отказ с проверками, выход и данные успешного, пропуск', () => {
+    const { text, truncation } = buildLoopPassNote(
+      {
+        loop: 'qa',
+        iteration: 1,
+        maxIterations: 3,
+        while: "jobs.review.output.verdict == 'again'",
+        members: [
+          {
+            id: 'e2e',
+            status: 'failed',
+            cause: 'expect_failed',
+            step: { id: 'playwright', reason: 'проверка не прошла' },
+            failed: [{ predicate: 'exit_code == 0', detail: 'получено 1' }],
+          },
+          { id: 'build', status: 'failed', cause: 'timeout', step: { id: 'compile', reason: 'превышен timeout 5m' } },
+          { id: 'review', status: 'success', output: { verdict: 'again' }, data: { score: '3' } },
+          { id: 'fix', status: 'skipped', reason: 'if: false' },
+        ],
+      },
+      4000,
+    );
+
+    assert.equal(truncation, undefined);
+    assert.match(text, /^# Проход 1 цикла qa не сошёлся/);
+    assert.match(text, /условие продолжения `jobs\.review\.output\.verdict == 'again'` осталось истинным/);
+    // Причина шага, упавшего на проверке, не повторяется над самими проверками.
+    assert.match(text, /- `e2e` — failed \(expect_failed\): шаг `playwright`\n {2}- `exit_code == 0`: получено 1/);
+    assert.doesNotMatch(text, /проверка не прошла/);
+    assert.match(text, /- `build` — failed \(timeout\): шаг `compile`: превышен timeout 5m/);
+    assert.match(text, /- `review` — success: выход: \{"verdict":"again"\}\nданные: \{"score":"3"\}/);
+    assert.match(text, /- `fix` — skipped: if: false/);
+    assert.match(text, /проход 2 из 3/);
+  });
+
+  it('укладывается в предел заметок: многословный выход усекается, каркас остаётся', () => {
+    const output = { log: Array.from({ length: 400 }, (_, i) => `запись ${i}`).join('\n') };
+    const { text, truncation } = buildLoopPassNote(
+      { loop: 'l', iteration: 2, maxIterations: 4, members: [{ id: 'work', status: 'success', output }] },
+      200,
+    );
+
+    assert.ok(truncation !== undefined);
+    assert.ok(truncation.finalTokens <= 200, `выдержка в ${truncation.finalTokens} ток. превысила предел`);
+    assert.match(text, /# Проход 2 цикла l не сошёлся/);
+    assert.match(text, /в проходе есть участник со статусом failed/);
+    assert.match(text, /Учти итоги прошлого прохода\.$/);
   });
 });
 

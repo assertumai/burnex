@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: example
+
+# Потолок прогона: по его исчерпании прогон останавливается.
+budget:
+  wallclock: 10m
+
+jobs:
+  build:
+    description: Командный шаг, показывающий структуру файла
+    steps:
+      - id: check
+        run: [echo, ok]
+        expect:
+          - exit_code: 0
+
+  example:
+    description: Работа, вынесенная в отдельный файл через uses
+    needs: [build]
+    uses: .burnex/jobs/example.yml

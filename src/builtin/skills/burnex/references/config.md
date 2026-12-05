@@ -21,8 +21,12 @@ burnex plugins                       # which backends and predicates are loaded
 
 Priority, weakest first: built-in → plugin defaults → home → project →
 pipeline document → CLI flags. Exceptions: `env_deny`, `context.deny` and
-`plugins` accumulate across layers; `limits` can only be tightened by a lower
-layer, never raised.
+`plugins` accumulate across layers; `limits` can only be tightened, never
+raised — except that the home file `~/.burnex/config.yml` (and only it) may
+raise `limits.tokens`, `limits.cost` and `limits.wallclock` above the
+built-in values. The project file, plugin defaults and CLI flags cannot;
+`burnex config` shows a raised ceiling and any ignored request next to the
+value's source.
 
 Only the project file may declare `project.*`. Only the home file may declare
 `runs.root`, `backends.*.command` and `backends.<id>.credentials`.
@@ -42,7 +46,8 @@ defaults:
   concurrency: 1
   fail_fast: true
   step_timeout: 30m            # applies to steps without their own timeout
-  stall_timeout: 5m            # silence detector (event only)
+  stall_timeout: 5m            # silence detector
+  stall_action: notify         # notify (event only) | kill (terminate the silent agent call, retry per attempts)
   max_wait: 6h                 # total sleep for on_exceed: wait
 limits: { tokens: 20M, cost: $100, wallclock: 4h, concurrency: 8, attempts: 5, iterations: 10 }
 env_deny: ["*_TOKEN", "*_SECRET", "*_PASSWORD", "*_KEY", "*_CREDENTIALS", "AWS_*", "KUBECONFIG"]
@@ -56,6 +61,35 @@ plugins: [burnex/backends/codex]   # also burnex/backends/cursor, burnex/backend
 
 `limits` is enforced by `burnex lint`: a pipeline whose `budget`,
 `attempts.max` or `max_iterations` exceeds them is rejected, not clamped.
+A long pipeline that needs more than `wallclock: 4h` or `cost: $100` is not a
+pipeline bug: the machine owner raises the ceiling in `~/.burnex/config.yml`
+(`limits: { wallclock: 12h, cost: 300 }`) — ask them; do not edit the project
+config or shrink the budget to make lint pass.
+
+A backend that ships with the package but is not enabled (`codex`,
+`cursor-agent`, `copilot`, `antigravity`) makes lint fail with "Неизвестный
+бэкенд …" and a hint naming the exact line to add, e.g.
+`plugins: [burnex/backends/codex]` in `.burnex/config.yml` or
+`~/.burnex/config.yml`.
+
+## Notifications (`notify`)
+
+The run process reports `decision_waiting`, `run_failed`, `run_finished` and
+`budget_exceeded`; the daemon reports `schedule_skipped`. A failed delivery
+never fails the run (see `~/.burnex/notify.log`).
+
+```yaml
+notify:
+  command: "osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title \"burnex\"' -e 'end run' \"$BURNEX_NOTIFY_MESSAGE\""
+  # webhook: https://hooks.example.com/…   # JSON body POST; masked in burnex config
+  events: [decision_waiting, run_failed]
+  timeout: 10s
+```
+
+The command gets the event JSON on stdin and `BURNEX_NOTIFY_EVENT`,
+`BURNEX_NOTIFY_MESSAGE`, `BURNEX_NOTIFY_URL` in its environment. Schedule
+settings `ui.triggers.max_catchup_hours` and `ui.triggers.keep_awake` belong to
+`~/.burnex/config.yml` only.
 
 ## Project facts (`.burnex/config.yml`)
 

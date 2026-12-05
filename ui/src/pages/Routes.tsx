@@ -1,7 +1,7 @@
 import type { JSX } from 'react';
 
 import type { RouteTable } from '../../../src/parts/ui/routes.ts';
-import { Alert, AlertDescription, AlertTitle, PageHeader } from '@burnex/ui';
+import { Alert, EmptyState, Icon, Page, Section } from '@burnex/ui';
 import './routes.css';
 
 /** Файл слоя, в который витрина пишет маршруты по умолчанию, — для подсказок на странице. */
@@ -33,26 +33,39 @@ export interface RoutesNoticeProps {
  */
 export function RoutesNotice({ pathname, table, buildError, layerFile }: RoutesNoticeProps): JSX.Element {
   const hasRoot = table.some((route) => route.path === '/');
+  const noStart = pathname === '/' && !hasRoot;
   return (
     <div className="routes-notice">
-      <Alert variant="warning">
-        <AlertTitle>No route matches this address</AlertTitle>
-        <AlertDescription>
-          <p className="routes-notice-line">
-            Opened <code>{pathname}</code>
-          </p>
-          {pathname === '/' && !hasRoot ? (
-            <p className="routes-notice-line">No start page: no route declares the path “/”.</p>
-          ) : null}
-          {table.length === 0 ? (
-            <p className="routes-notice-line">
-              No active routes — all are disabled by user layers. Layer file: <code>{layerFile}</code>
-            </p>
-          ) : null}
-        </AlertDescription>
-      </Alert>
+      <EmptyState
+        icon="compass"
+        title={noStart ? 'No start page' : table.length === 0 ? 'No active routes' : 'Page not found'}
+        description={
+          <>
+            <span className="routes-notice-line">
+              No route matches this address: <code>{pathname}</code>
+            </span>
+            {noStart ? (
+              <span className="routes-notice-line">No start page: no route declares the path “/”.</span>
+            ) : null}
+            {table.length === 0 ? (
+              <span className="routes-notice-line">
+                No active routes — all are disabled by user layers. Layer file: <code>{layerFile}</code>
+              </span>
+            ) : null}
+          </>
+        }
+        action={
+          hasRoot && pathname !== '/' ? (
+            // Полная загрузка корня, а не переход роутера: перечень стоит и там, где ядро ещё не подняло маршруты.
+            <a className="sc-button sc-button--primary sc-button--default" href="/">
+              <Icon name="house" />
+              Go to Home
+            </a>
+          ) : undefined
+        }
+      />
       {buildError === undefined ? null : (
-        <Alert variant="destructive" className="routes-listing-error">
+        <Alert variant="destructive" className="route-alert">
           Route table was not rebuilt: {buildError}
         </Alert>
       )}
@@ -73,21 +86,23 @@ export type RoutesListingProps = RoutesNoticeProps;
  */
 export function RoutesListing({ pathname, table, buildError, layerFile }: RoutesListingProps): JSX.Element {
   return (
-    <div className="routes-listing">
-      <PageHeader
-        title="Routes"
-        description="Every path the dashboard currently resolves and the target it opens; enable the Routes screen to edit them."
-      />
+    <Page className="routes-listing">
+      <h1 className="sr-only">Page not found</h1>
       <RoutesNotice pathname={pathname} table={table} buildError={buildError} layerFile={layerFile} />
       {table.length === 0 ? null : (
-        <ul className="routes-plain-list">
-          {table.map((route) => (
-            <li key={route.id}>
-              <code>{route.path}</code> → {route.target.kind}:{route.target.id}
-            </li>
-          ))}
-        </ul>
+        <Section title="Addresses that open" count={table.length}>
+          <ul className="routes-plain-list">
+            {table.map((route) => (
+              <li key={route.id}>
+                <code>{route.path}</code>
+                <span className="dim">
+                  {route.target.kind} {route.target.id}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Section>
       )}
-    </div>
+    </Page>
   );
 }

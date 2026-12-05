@@ -60,6 +60,25 @@ describe('ui-daemon: запись причины завершения', () => {
     assert.equal(lines.at(-1), `${STAMP} демон завершился с кодом 0`);
   });
 
+  it('уборка за демоном идёт и на сигнале, и на выходе, а её отказ завершения не меняет', () => {
+    const proc = new FakeProcess();
+    const stops: string[] = [];
+    installExitLog({
+      write: () => undefined,
+      proc: proc as unknown as ExitLogProcess,
+      onStop: () => {
+        stops.push('stop');
+        throw new Error('EACCES');
+      },
+    });
+
+    proc.emit('SIGTERM');
+    assert.deepEqual(stops, ['stop']);
+    assert.deepEqual(proc.killed, ['SIGTERM'], 'отказ уборки сигнал не глотает');
+    proc.emit('exit', 0);
+    assert.deepEqual(stops, ['stop', 'stop']);
+  });
+
   it('недоступный лог не мешает завершению по сигналу', () => {
     const proc = new FakeProcess();
     installExitLog({

@@ -9,6 +9,11 @@
 export {
   mergeToolOutcomes,
   parseTranscript,
+  toolSummary,
+  trajectory,
+  type Trajectory,
+  type TranscriptTurn,
+  type TurnItem,
   type ParsedTranscript,
   type ResultEntry,
   type RawEntry,

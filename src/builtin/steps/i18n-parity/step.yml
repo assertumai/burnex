@@ -1,0 +1,33 @@
+version: 1
+kind: step
+name: i18n-parity
+description: >-
+  Сверка файлов локализации <dir>/<язык>.json с базовым языком: недостающие и
+  лишние ключи, пустые значения, расхождение подстановок {name}.
+file: ./main.mjs
+params:
+  type: object
+  properties:
+    dir:
+      type: string
+      description: Каталог с файлами <язык>.json относительно рабочего дерева работы.
+    base:
+      type: string
+      default: en
+      description: Базовый язык — эталон набора ключей.
+    langs:
+      description: Ожидаемые языки списком или строкой через запятую; без него — все найденные файлы.
+      anyOf:
+        - type: string
+        - type: array
+          items: { type: string }
+    report:
+      type: string
+      description: Путь в рабочем дереве, куда положить сводку JSON.
+    fail_on_findings:
+      type: boolean
+      default: true
+      description: Завершать шаг отказом, если найдена хоть одна ошибка.
+  required: [dir]
+  additionalProperties: false
+output_schema: ./output.schema.json

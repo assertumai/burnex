@@ -4,7 +4,9 @@ import type { z } from 'zod';
 
 import { BurnexError } from '../../../kernel/errors.js';
 import { isEngineVariable } from '../../../kernel/env-names.js';
-import { describeSchemaFailure } from '../../../kernel/schema-failure.js';
+import { docsUrl } from './docs.js';
+import { locateInFile } from './position.js';
+import { checkSchema, type SchemaProblem } from './schemaProblems.js';
 import { SECRET_ENV_PATTERN, SECRET_NAME_PATTERN, WIRING_KEYS } from './schema.js';
 
 export { describeSchemaFailure, type SchemaFailure } from '../../../kernel/schema-failure.js';
@@ -28,11 +30,100 @@ export function readYamlDocument(path: string): unknown {
   try {
     return parseYaml(text);
   } catch (error) {
-    throw new BurnexError(`Документ не разбирается как YAML: ${(error as Error).message}`, {
-      file: path,
-      cause: error,
+    throw yamlSyntaxError('Документ', path, error);
+  }
+}
+
+/**
+ * Отказ разбора YAML: место — позицией `строка:колонка`, по которой печать
+ * собирает `файл:строка:колонка`, а слова разборщика — подсказкой и одной
+ * строкой. Сообщение библиотеки само несёт позицию и фрагмент текста с
+ * пустыми строками вокруг; в заголовке диагностики им не место.
+ */
+export function yamlSyntaxError(subject: string, path: string, error: unknown): BurnexError {
+  const position = (error as { linePos?: readonly { line: number; col: number }[] }).linePos?.[0];
+  const reason = ((error as Error).message.split('\n')[0] ?? '').replace(/ at line \d+, column \d+:?$/, '').trim();
+  return new BurnexError(`${subject} не разбирается как YAML`, {
+    file: path,
+    ...(position === undefined ? {} : { at: `${position.line}:${position.col}` }),
+    ...(reason === '' ? {} : { hint: `Разборщик YAML: ${reason}` }),
+    cause: error,
+  });
+}
+
+/** Одно замечание о документе: текст, место и, если нашлась, позиция в исходном тексте. */
+export interface DocumentProblem {
+  readonly message: string;
+  readonly at?: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly hint?: string;
+}
+
+/**
+ * Отказ схемы документа. Ошибка одна — раскрытие без годного документа не
+ * продолжить, — но замечаний в ней столько, сколько в документе лишних
+ * ключей: `burnex lint` печатает каждое отдельной диагностикой, а остальные
+ * команды — первое, с перечнем оставшихся в подсказке.
+ */
+export class DocumentSchemaError extends BurnexError {
+  readonly problems: readonly DocumentProblem[];
+
+  constructor(subject: string, file: string, problems: readonly DocumentProblem[], reference: string) {
+    const first = problems[0] as DocumentProblem;
+    const rest = problems.length - 1;
+    super(`${subject} не соответствует схеме: ${first.message}`, {
+      file,
+      ...(first.at === undefined ? {} : { at: first.at }),
+      hint: [
+        first.hint,
+        rest > 0
+          ? `Ещё замечаний: ${rest} — ${problems
+              .slice(1)
+              .map((problem) => (problem.at === undefined ? problem.message : `${problem.at}: ${problem.message}`))
+              .join('; ')}`
+          : undefined,
+        `Справочник: ${reference}`,
+      ]
+        .filter((part) => part !== undefined)
+        .join('. '),
+    });
+    this.name = 'DocumentSchemaError';
+    // Адрес справочника один на весь отказ и стоит при последнем замечании:
+    // повторённый под каждым лишним ключом, он заслонял бы сами замечания.
+    this.problems = problems.map((problem, index) => {
+      const hint = [problem.hint, index === rest ? `Справочник: ${reference}` : undefined]
+        .filter((part) => part !== undefined)
+        .join('. ');
+      return {
+        ...problem,
+        message: `${subject} не соответствует схеме: ${problem.message}`,
+        ...(hint === '' ? {} : { hint }),
+      };
     });
   }
+}
+
+/**
+ * Замечания схемы, привязанные к тексту файла: позиция лишнего ключа — его
+ * собственная строка, позиция остального — узел по пути замечания.
+ */
+export function locateProblems(file: string, problems: readonly SchemaProblem[]): DocumentProblem[] {
+  const located = problems.map((problem): DocumentProblem => {
+    const position = problem.path === undefined ? undefined : locateInFile(file, problem.path, problem.key);
+    return {
+      message: problem.message,
+      ...(problem.at === undefined ? {} : { at: problem.at }),
+      ...(position === undefined ? {} : { line: position.line, column: position.column }),
+      ...(problem.suggestion === undefined ? {} : { hint: `Возможно, имелось в виду «${problem.suggestion}»` }),
+    };
+  });
+  // Порядок чтения файла, а не порядок обхода схемы: замечания чинят сверху вниз.
+  const order = (problem: DocumentProblem): number => (problem.line ?? Infinity) * 1e6 + (problem.column ?? 0);
+  return located
+    .map((problem, index) => ({ problem, index }))
+    .sort((left, right) => order(left.problem) - order(right.problem) || left.index - right.index)
+    .map(({ problem }) => problem);
 }
 
 /** Проверить документ схемой, привязав ошибку к файлу и месту внутри него. */
@@ -41,15 +132,9 @@ export function validateDocument<T extends z.ZodType>(
   document: unknown,
   file: string,
 ): z.infer<T> {
-  const parsed = schema.safeParse(document);
-  if (parsed.success) return parsed.data;
-
-  const failure = describeSchemaFailure(parsed.error);
-  throw new BurnexError(`Документ не соответствует схеме: ${failure.message}`, {
-    file,
-    ...(failure.at === undefined ? {} : { at: failure.at }),
-    hint: 'Сверьтесь с docs/pipeline-format.md',
-  });
+  const checked = checkSchema(schema, document);
+  if (checked.success) return checked.data;
+  throw new DocumentSchemaError('Документ', file, locateProblems(file, checked.problems), docsUrl('pipeline-format'));
 }
 
 /**

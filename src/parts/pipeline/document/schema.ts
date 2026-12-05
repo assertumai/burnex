@@ -10,6 +10,7 @@ import {
   RelativeRepoPathSchema,
 } from '../config/schema.js';
 import { BurnexError } from '../../../kernel/errors.js';
+import { paramDeclarationIssues } from './params.js';
 import { isEngineVariable } from '../../../kernel/env-names.js';
 
 /**
@@ -180,6 +181,33 @@ const SecretDeclarationSchema = z
 const StepSecretsShape = {
   secrets: z.array(SecretNameSchema).optional(),
 };
+
+/**
+ * Объявление входа пайплайна (`inputs`) и параметра работы (`params`): правила
+ * у них одни (`params.ts`). `description`, `example`, `enum`, `min` и `max`
+ * описывают вход для человека — форма запуска витрины и таблица входов CLI
+ * строятся из них, — а `enum` и границы ещё и проверяются при запуске.
+ * Согласованность самого объявления (умолчание из перечня, `enum` только у
+ * строки) проверяет `paramDeclarationIssues`: так отказ называет ключ
+ * объявления, а не всплывает при первом запуске без значения.
+ */
+export const ParamSchema = z
+  .object({
+    type: z.enum(['string', 'text', 'bool', 'int']),
+    required: z.boolean().optional(),
+    default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+    description: z.string().describe('Одна строка о смысле входа: форма запуска и таблица входов CLI').optional(),
+    example: z.string().describe('Пример значения — подсказка в пустом поле формы и в примере команды').optional(),
+    enum: z.array(z.string()).min(1).describe('Допустимые значения входа типа string').optional(),
+    min: z.number().int().describe('Нижняя граница входа типа int').optional(),
+    max: z.number().int().describe('Верхняя граница входа типа int').optional(),
+  })
+  .strict()
+  .superRefine((param, ctx) => {
+    for (const issue of paramDeclarationIssues(param)) {
+      ctx.addIssue({ code: 'custom', message: issue.message, path: [issue.key] });
+    }
+  });
 
 /**
  * Форма имени переиспользуемого шага (design.md, решение 2): один сегмент из
@@ -826,14 +854,6 @@ export function buildDocumentSchemas(
     ...pluginStepKinds.map((kind) => PluginStepSchema(kind.keys)),
   ]);
 
-  const ParamSchema = z
-    .object({
-      type: z.enum(['string', 'bool', 'int']),
-      required: z.boolean().optional(),
-      default: z.union([z.string(), z.number(), z.boolean()]).optional(),
-    })
-    .strict();
-
   const UntilSchema = z
     .object({
       max_iterations: count.optional(),
@@ -844,6 +864,37 @@ export function buildDocumentSchemas(
   const OutputSchema = z
     .object({ from: z.string().optional(), schema: z.string().optional() })
     .strict();
+
+  /**
+   * Проба готовности сервиса. Ключи пробы схема делает необязательными
+   * намеренно: «ровно одна проба» проверяет раскрытие, называя сервис и
+   * путь ключа, а не безымянная ошибка объединения.
+   */
+  const ServiceReadySchema = z
+    .object({
+      http: z.string().optional(),
+      tcp: amount.optional(),
+      log: z.string().optional(),
+      delay: amount.optional(),
+      timeout: amount.optional(),
+    })
+    .strict();
+
+  const ServiceSchema = z
+    .object({
+      run: z.union([z.string(), z.array(z.string()).min(1)]),
+      port: z.union([z.literal('auto'), count]).optional(),
+      ready: ServiceReadySchema.optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      cwd: z.string().optional(),
+      optional: z.boolean().optional(),
+    })
+    .strict();
+
+  const ServicesSchema = z.record(
+    z.string().regex(LOOP_NAME_PATTERN, 'имя сервиса — слаг: строчные буквы, цифры и дефисы'),
+    ServiceSchema,
+  );
 
   /** Тело работы — общая часть для отдельного файла и описания на месте. */
   const JobBodyShape = {
@@ -876,6 +927,7 @@ export function buildDocumentSchemas(
     attempts: JobAttemptsSchema.optional(),
     permissions: PermissionsSchema.optional(),
     mcp: McpSchema.optional(),
+    services: ServicesSchema.optional(),
     steps: z.array(StepSchema).min(1),
   };
 
@@ -922,6 +974,15 @@ export function buildDocumentSchemas(
      * схема: здесь она не видна без соседнего поля `on`.
      */
     budget_exempt: z.boolean().optional(),
+    /**
+     * Статическая матрица: оси в списки значений (или в строку через запятую —
+     * так приходит вход пайплайна). Ключ обвязки: размножить работу решает тот,
+     * кто собирает пайплайн. Имена осей, значения и предел экземпляров
+     * проверяет разбор (`matrix.ts`) — с сообщением, называющим работу.
+     */
+    matrix: z
+      .record(z.string(), z.union([z.array(z.union([z.string(), z.number(), z.boolean()])).min(1), z.string()]))
+      .optional(),
   };
 
   const JobUseSchema = z
@@ -1051,6 +1112,7 @@ export function buildDocumentSchemas(
     JobDocumentSchema,
     JobEntrySchema,
     LoopSchema,
+    ServicesSchema,
     PipelineDocumentSchema,
   };
 }
@@ -1088,6 +1150,7 @@ export type RawParam = z.infer<BuiltinSchemas['ParamSchema']>;
 export type RawScheduleTrigger = z.infer<BuiltinSchemas['ScheduleTriggerEntrySchema']>;
 export type RawTriggers = z.infer<BuiltinSchemas['TriggersSchema']>;
 export type RawLoop = z.infer<BuiltinSchemas['LoopSchema']>;
+export type RawServices = z.infer<BuiltinSchemas['ServicesSchema']>;
 export type RawProject = z.infer<BuiltinSchemas['ProjectSchema']>;
 
 /** Ключи обвязки, недопустимые внутри документа работы. */
@@ -1101,4 +1164,5 @@ export const WIRING_KEYS = [
   'display',
   'session_group',
   'budget_exempt',
+  'matrix',
 ] as const;

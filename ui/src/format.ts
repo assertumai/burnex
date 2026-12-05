@@ -6,4 +6,24 @@
  * путь импорта, тот же, что у `router.tsx` над `routes.ts`.
  */
 
-export { costTitle, fmtBytes, fmtCost, fmtDuration, fmtMoney, fmtSpan, fmtTime, fmtTokens, pluralRuns } from '../../src/parts/ui/format';
+export {
+  costTitle,
+  fmtBytes,
+  fmtCost,
+  fmtDuration,
+  fmtMoney,
+  fmtRelative,
+  fmtSpan,
+  fmtTime,
+  fmtTokens,
+  pluralRuns,
+} from '../../src/parts/ui/format';
+
+/**
+ * Источник значения конфигурации словами витрины. Встроенное умолчание демон
+ * называет русским словом своего журнала конфигурации — браузер говорит
+ * по-английски; путь файла остаётся путём.
+ */
+export function configSourceLabel(file: string): string {
+  return file === 'встроенное умолчание' ? 'built-in default' : file;
+}

@@ -1,38 +1,135 @@
-/* Экран «Review strategies» (`ui-review-strategies`): список слева, редактор справа. */
-.strategy-layout { display: grid; grid-template-columns: minmax(14rem, 18rem) 1fr; gap: 1.5rem; align-items: start; }
-.strategy-sidebar { position: sticky; top: 1rem; }
-.strategy-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
-.strategy-list button { width: 100%; text-align: left; display: flex; flex-direction: column; gap: .15rem; padding: .5rem .65rem;
-  border: 1px solid var(--border); border-radius: var(--radius, 6px); background: var(--card, transparent); color: inherit; cursor: pointer; font: inherit; }
-.strategy-list button:hover { border-color: var(--ring, var(--border)); }
-.strategy-list button.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+/*
+ * Экраны стратегий (`ui-review-strategies`, `ui-discussion-strategies`):
+ * список слева, редактор справа. Слой стратегии — тихой меткой, а не
+ * акцентной пилюлей; выбранная строка — подложкой и чертой акцента.
+ */
+.strategy-layout { display: grid; grid-template-columns: minmax(13rem, 16rem) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.strategy-sidebar { position: sticky; top: var(--space-4); }
+.strategy-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .15rem; }
+.strategy-list button {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  padding: .5rem .65rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 2px 0 0 transparent;
+}
+.strategy-list button:hover { background: var(--secondary); }
+.strategy-list button.active { background: var(--accent); box-shadow: inset 2px 0 0 var(--primary); }
 .strategy-list li.shadowed button { opacity: .6; }
-.strategy-list-head { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
-.strategy-main { min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
-.strategy-head { display: flex; flex-direction: column; gap: .3rem; }
-.strategy-layers { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
-.strategy-layers label { overflow-wrap: anywhere; }
-.strategy-head .mono.small { overflow-wrap: anywhere; }
-.strategy-title { margin: 0; font-size: 1.15rem; }
-.strategy-editor { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
-.strategy-section { font-size: 1rem; margin: .4rem 0 0; display: inline; }
-.strategy-segmented { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius, 6px); overflow: hidden; }
-.strategy-segmented button { border: 0; background: transparent; color: inherit; padding: .35rem .9rem; cursor: pointer; font: inherit; }
-.strategy-segmented button + button { border-left: 1px solid var(--border); }
-.strategy-segmented button.active { background: var(--primary); color: var(--primary-foreground, #fff); }
-.strategy-editor .strategy-number { width: 6rem; flex: 0 0 6rem; }
-.strategy-editor input[type='range'] { flex: 1; min-width: 6rem; }
-.strategy-course { list-style: none; display: flex; flex-wrap: wrap; gap: .4rem; padding: 0; margin: .9rem 0 0; }
-.strategy-course li { border: 1px solid var(--border); border-radius: 999px; padding: .2rem .7rem; font-size: .85rem; }
-.strategy-course li + li::before { content: '→'; margin-right: .5rem; color: var(--muted-foreground); }
-.strategy-aggregator { border-color: var(--primary); }
-.strategy-add .sc-card-content { display: flex; align-items: center; justify-content: center; min-height: 6rem; padding-top: 1.2rem; }
-.strategy-profiles summary { cursor: pointer; }
-.strategy-usage { margin: 0; padding-left: 1.2rem; }
-.strategy-field-error { color: var(--destructive); font-size: .85rem; }
-.strategy-text { white-space: pre-wrap; font-family: var(--mono); font-size: .85rem; border: 1px solid var(--border); border-radius: var(--radius, 6px); padding: .8rem; margin: 0; overflow-x: auto; }
-.strategy-editor textarea { width: 100%; font: inherit; }
+.strategy-list-head { display: flex; gap: var(--space-2); align-items: baseline; justify-content: space-between; min-width: 0; }
+.strategy-list-name { font-weight: 600; font-size: var(--text-base); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strategy-list button.active .strategy-list-name { color: var(--accent-foreground); }
+.strategy-list-meta { display: inline-flex; align-items: center; gap: .25rem; font-size: var(--text-xs); color: var(--muted-foreground); }
+.strategy-list-meta.broken { color: var(--status-failed); }
+/* Слой — тихой меткой, словом: акцентный цвет занят выбором. */
+.strategy-layer { flex: none; font-size: var(--text-xs); color: var(--muted-foreground); text-transform: lowercase; }
+
+.strategy-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.strategy-head { display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border); }
+.strategy-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.strategy-head-text { min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+.strategy-title-row { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.strategy-title { margin: 0; font-size: var(--text-lg); font-weight: 650; letter-spacing: -.01em; }
+.strategy-meta { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; font-size: var(--text-xs); color: var(--muted-foreground); }
+.strategy-meta .sc-tooltip { min-width: 0; }
+.strategy-usage-count { flex: none; white-space: nowrap; }
+.strategy-path { max-width: 36rem; color: var(--muted-foreground); }
+/* Удаление — тихое действие шапки: приглушено, цвет отказа — на наведении. */
+.sc-button.strategy-delete { color: var(--muted-foreground); }
+.sc-button.strategy-delete:hover:not(:disabled) { color: var(--status-failed); background: var(--status-failed-bg); }
+.strategy-create-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-4); }
+.strategy-readonly, .strategy-parse-error { margin: 0; }
+
+.strategy-editor { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-5); }
+.strategy-part { display: flex; flex-direction: column; gap: var(--space-3); }
+.strategy-section { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-md); font-weight: 650; }
+.strategy-part-description { margin: -.4rem 0 0; font-size: var(--text-sm); color: var(--muted-foreground); }
+.strategy-part-description code { font-family: var(--mono); }
+
+/* Блок роли: карточка с заголовком роли и полями сеткой. */
+.strategy-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: var(--space-3); }
+.strategy-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--card);
+}
+.strategy-block-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.strategy-block-title { margin: 0; font-size: var(--text-base); font-weight: 650; }
+.strategy-block-description { margin: .15rem 0 0; font-size: var(--text-xs); color: var(--muted-foreground); line-height: 1.5; max-width: 48rem; }
+.strategy-block-description code { font-family: var(--mono); }
+.strategy-participant { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-3); }
+.strategy-select { width: 100%; min-width: 0; }
+.strategy-model { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.strategy-model > .sc-input { width: 100%; min-width: 0; }
+.strategy-file-ref { display: inline-flex; align-items: center; gap: .35rem; font-size: var(--text-sm); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.sc-button.strategy-add { align-self: flex-start; }
+
+.strategy-segmented { display: inline-flex; align-self: flex-start; padding: 2px; gap: 2px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--card); }
+.strategy-segmented button {
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  padding: .2rem .7rem;
+  min-height: calc(var(--control-height-sm) - 4px);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+.strategy-segmented button:hover:not(:disabled) { color: var(--foreground); }
+.strategy-segmented button.active { background: var(--secondary); color: var(--foreground); font-weight: 600; box-shadow: var(--shadow-1); }
+.strategy-segmented button:disabled { opacity: .45; cursor: not-allowed; }
+
+.strategy-rounds { display: flex; align-items: center; gap: var(--space-3); max-width: 24rem; }
+.strategy-rounds input[type='range'] { flex: 1; min-width: 6rem; accent-color: var(--primary); }
+.strategy-editor .strategy-number { width: 5rem; min-width: 0; flex: 0 0 5rem; }
+
+/* Схема хода: этапы тихим текстом через стрелки. */
+.strategy-course { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem .5rem; padding: 0; margin: 0; font-size: var(--text-xs); color: var(--muted-foreground); }
+.strategy-course li + li::before { content: '→'; margin-right: .5rem; }
+
+.strategy-profiles { display: flex; flex-direction: column; gap: var(--space-3); }
+.strategy-profiles > summary { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; list-style: none; }
+.strategy-profiles > summary::-webkit-details-marker { display: none; }
+.strategy-profiles-chevron { color: var(--muted-foreground); transition: transform var(--duration); }
+.strategy-profiles[open] .strategy-profiles-chevron { transform: rotate(90deg); }
+.strategy-profiles > * + * { margin-top: var(--space-3); }
+.strategy-profiles > .sc-button { align-self: flex-start; }
+
+.strategy-usage { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; font-size: var(--text-sm); }
+.strategy-usage li { display: flex; gap: var(--space-2); align-items: baseline; flex-wrap: wrap; }
+.strategy-usage a { text-decoration: underline; text-underline-offset: 2px; }
+.strategy-usage-file { font-size: var(--text-xs); color: var(--muted-foreground); }
+
+.strategy-text {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+}
+.strategy-savebar { margin-top: 0; }
+
 @media (max-width: 52rem) {
-  .strategy-layout { grid-template-columns: 1fr; }
+  .strategy-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .strategy-sidebar { position: static; }
 }

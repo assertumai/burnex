@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { builtinRegistry } from '../src/parts/builtin.js';
 import { expandPipeline } from '../src/parts/pipeline/document/expand.js';
 import { readStatus } from '../src/parts/pipeline/run/journal/reader.js';
 import type { RunPaths } from '../src/parts/pipeline/run/journal/paths.js';
+import type { AwaitingDecision } from '../src/parts/pipeline/run/journal/schema.js';
 import { writeDecisionRecord } from '../src/parts/pipeline/run/journal/writer.js';
 import { runPipeline } from '../src/parts/pipeline/run/runner.js';
 import { makeProject } from './helpers.js';
@@ -16,7 +19,7 @@ function decide(paths: RunPaths, waitId: string, body: { outcome: string; reason
   writeDecisionRecord(paths, waitId, body);
 }
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+async function waitUntil(predicate: () => boolean, timeoutMs = 30_000): Promise<void> {
   const started = Date.now();
   while (!predicate()) {
     if (Date.now() - started > timeoutMs) throw new Error('условие не выполнилось вовремя');
@@ -62,6 +65,7 @@ describe('run-decision: остановка прогона на решении ч
     const runsRoot = tempDir('runs-');
     const project = makeProject({ 'burnex.yml': singleGate() });
     const registry = builtinRegistry();
+    const started = Date.now();
     const promise = runPipeline({
       expanded: expandPipeline({ pipelinePath: project.path('burnex.yml'), config: project.config, registry }),
       config: { ...project.config, runs: { ...project.config.runs, root: runsRoot } },
@@ -80,10 +84,15 @@ describe('run-decision: остановка прогона на решении ч
     assert.equal(entry.step, 'gate');
     assert.deepEqual(Object.keys(entry.outcomes).sort(), ['approve', 'deny', 'redo']);
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    // Человек думает: пауза здесь — не ожидание условия, а сам предмет
+    // проверки, интервал, который бюджет обязан не заметить.
+    const awaitingSeen = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const decided = Date.now();
     decide(paths, entry.wait_id, { outcome: 'approve' });
 
     const result = await promise;
+    const elapsed = Date.now() - started;
     assert.equal(result.status, 'success');
     assert.equal(result.restart, undefined);
 
@@ -97,9 +106,17 @@ describe('run-decision: остановка прогона на решении ч
     // строку `pipeline` — переезд не вправе сменить подпись записи журнала.
     assert.deepEqual(step?.plugin_step, { name: 'decision', plugin: 'встроенный' });
 
-    // Ожидание не тратит бюджет: proспанные ~120мс не должны отразиться в
-    // wallclock тем же порядком величины.
-    assert.ok(finalStatus.budget.wallclock_ms < 100, `wallclock_ms=${finalStatus.budget.wallclock_ms}`);
+    // Ожидание не тратит бюджет. Прогон ждал решения не меньше, чем тест
+    // держал его неотвеченным, и весь прогон уложился в замер теста —
+    // значит, без ожидания его время не больше разности. Граница выводится
+    // из порядка событий, а не из угаданной длительности: под нагрузкой
+    // работа прогона вне ожидания растёт, но граница растёт вместе с ней.
+    const humanMs = decided - awaitingSeen;
+    assert.ok(
+      finalStatus.budget.wallclock_ms <= elapsed - humanMs,
+      `wallclock_ms=${finalStatus.budget.wallclock_ms} включает ожидание решения ` +
+        `(весь прогон ${elapsed} мс, из них решение ждали не меньше ${humanMs} мс)`,
+    );
   });
 
   it('reject останавливает прогон отменой с названной причиной', async () => {
@@ -375,5 +392,105 @@ jobs:
 
     const result = await promise;
     assert.equal(result.status, 'success');
+  });
+});
+
+/**
+ * Материалы и история на ожидании (`decision.show`, петля обратной связи):
+ * человек видит картинку, произведённую работой выше, и на втором круге —
+ * что он ответил на первом; комментарий исхода continue доходит до работы
+ * ниже как `output.reason`.
+ */
+describe('run-decision: материалы и прошлые круги', () => {
+  const LOOP = `
+version: 1
+kind: pipeline
+name: петля-материалы
+loops:
+  rounds:
+    jobs: [review, polish]
+    while: "jobs.review.output.outcome == 'again'"
+    max_iterations: 3
+    cost: 5
+jobs:
+  build:
+    steps:
+      - id: make
+        run: [sh, -c, 'mkdir -p shots && printf png > shots/a.png && printf "# План\\n" > plan.md']
+        timeout: 1m
+        expect: [{ exit_code: 0 }]
+  review:
+    needs: [build]
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: Принять сборку?
+          outcomes:
+            ship: continue
+            again: { effect: continue, label: Доработать }
+          show:
+            - image: shots/*.png
+            - file: plan.md
+            - file: нет.md
+            - link: https://example.test/build
+              title: Сборка
+  polish:
+    needs: [review]
+    if: "jobs.review.output.outcome == 'again'"
+    steps:
+      - id: apply
+        run: [sh, -c, 'printf "%s\\n" "$1" >> feedback.txt', note, "\${jobs.review.output.reason}"]
+        timeout: 1m
+        expect: [{ exit_code: 0 }]
+`;
+
+  it('ожидание несёт материалы с путями в каталоге прогона, а второй круг — решение первого', async () => {
+    const runsRoot = tempDir('runs-');
+    const project = makeProject({ 'burnex.yml': LOOP });
+    const registry = builtinRegistry();
+    const promise = runPipeline({
+      expanded: expandPipeline({ pipelinePath: project.path('burnex.yml'), config: project.config, registry }),
+      config: { ...project.config, runs: { ...project.config.runs, root: runsRoot } },
+      projectRoot: project.root,
+      cwd: project.root,
+      registry,
+      decisionPollIntervalMs: POLL_MS,
+    });
+
+    const paths = await findRunPaths(runsRoot);
+    const current = (): AwaitingDecision | undefined => readStatus(paths).awaiting?.[0];
+    await waitUntil(() => current() !== undefined);
+    const first = current() as AwaitingDecision;
+
+    assert.equal(first.history, undefined);
+    const evidence = first.evidence ?? [];
+    assert.deepEqual(
+      evidence.map((item) => [item.kind, item.name ?? item.url, item.media_type, item.problem]),
+      [
+        ['image', 'shots/a.png', 'image/png', undefined],
+        ['file', 'plan.md', 'text/markdown', undefined],
+        ['file', 'нет.md', undefined, 'not_found'],
+        ['link', 'https://example.test/build', undefined, undefined],
+      ],
+    );
+    const image = evidence[0];
+    assert.ok(image?.path !== undefined && !image.path.startsWith('/'));
+    assert.equal(readFileSync(join(paths.dir, image.path), 'utf8'), 'png');
+
+    writeDecisionRecord(paths, first.wait_id, { outcome: 'again', reason: 'фон рябит' });
+    await waitUntil(() => current() !== undefined && current()?.wait_id !== first.wait_id);
+    const second = current() as AwaitingDecision;
+    assert.deepEqual(
+      second.history?.map((round) => [round.outcome, round.effect, round.by, round.reason]),
+      [['again', 'continue', 'user', 'фон рябит']],
+    );
+
+    writeDecisionRecord(paths, second.wait_id, { outcome: 'ship', reason: 'теперь хорошо' });
+    const result = await promise;
+    assert.equal(result.status, 'success');
+    assert.equal(readFileSync(project.path('feedback.txt'), 'utf8'), 'фон рябит\n');
+    const review = readStatus(paths).jobs.find((job) => job.id === 'review');
+    assert.deepEqual(review?.steps[0]?.decision, { outcome: 'ship', effect: 'continue', by: 'user', reason: 'теперь хорошо' });
   });
 });

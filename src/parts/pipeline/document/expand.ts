@@ -53,6 +53,8 @@ import {
 } from '../../../kernel/registry.js';
 import { parseCount, parseDuration, parseExitCode, parseMoney, parsePercent, parseTokens } from '../../../kernel/units.js';
 import { interpolateTree, interpolateTypedTree, placeholderNamespaces, type Scope } from './interpolate.js';
+import { closestName } from './suggest.js';
+import { deferredPointers, describeSchemaErrors, staticSchemaErrors } from './jsonSchemaProblems.js';
 import {
   readYamlDocument,
   rejectProposalsKeyInPipeline,
@@ -71,12 +73,14 @@ import {
   isDefaultNativeStepKinds,
   JobDocumentSchema,
   PipelineDocumentSchema,
+  BUILTIN_STEP_KIND_KEY_OWNERS,
   STEP_COMMON_KEYS,
   type JobEntry,
   type PipelineDocument,
   type RawBudget,
   type RawContextEntry,
   type RawLoop,
+  type RawServices,
   type RawAgentStep,
   type RawBuiltinPredicate,
   type RawMcp,
@@ -108,6 +112,7 @@ import type {
   Permissions,
   Substitution,
   SubstitutionMap,
+  JobMatrix,
   Triggers,
   UnusedAgentEntry,
   UsesOrigin,
@@ -118,17 +123,25 @@ import type {
 } from './model.js';
 import { AGGREGATOR_ID, AUTHOR_ID, DEFAULT_DISCUSS_ROUNDS, DEFAULT_TREE, DEFENDER_ID, OWN_TREE } from './model.js';
 import { buildGraph } from '../domain/graph.js';
+import { expandJobRefs, expandMatrices, type RawMatrix } from './matrix.js';
 import { resolveReviewStrategy, type StrategyChoice } from './reviewStrategy.js';
 import { resolveDiscussionStrategy } from './discussionStrategy.js';
 import { engineFieldsConflict } from '../steps/discuss/discuss.js';
 import type { AgentProfile } from '../config/agentProfiles.js';
+import { toServices } from './services.js';
 
 /**
  * Пространства, чьи значения известны только в прогоне. Экспортировано для
  * `steps.ts`: та же проверка «значение ещё содержит отложенную подстановку»
  * нужна параметрам шага `uses` — единый набор пространств, а не копия.
+ *
+ * `steps` — выходы предыдущих шагов той же работы: раскрываются позже всех,
+ * непосредственно перед шагом, который их читает (`resolveLateStep`).
+ *
+ * `loop` — проход цикла по группе работ, в котором исполняется участник: его
+ * номер известен только в начале прохода (`resolveLate` зовётся на каждый).
  */
-export const DEFERRED_NAMESPACES = new Set(['jobs', 'run', 'env']);
+export const DEFERRED_NAMESPACES = new Set(['jobs', 'run', 'env', 'services', 'service', 'steps', 'loop']);
 
 /**
  * Состав пространства `project`: имя команды проверки, инструменты
@@ -178,6 +191,57 @@ function explainProject(pipelinePath: string) {
  */
 function jobValues(lane: string | undefined): Readonly<Record<string, unknown>> {
   return lane === undefined ? {} : { lane };
+}
+
+/** Подсказка к `${matrix.*}` в работе без матрицы. */
+const MATRIX_ONLY_HINT = 'Пространство matrix есть только у работы, объявившей matrix на месте подключения';
+
+/**
+ * Область экземпляра матрицы: значения его осей — пространство `matrix`, а
+ * неизвестная ось называет объявленные.
+ */
+function withMatrixValues(scope: Scope, matrix: JobMatrix, key: string): Scope {
+  const axes = Object.keys(matrix.values);
+  return {
+    ...scope,
+    values: { ...scope.values, matrix: matrix.values },
+    explain: (expression, namespace, path) =>
+      namespace === 'matrix'
+        ? `Матрица работы ${key} объявляет оси: ${axes.join(', ')}`
+        : scope.explain?.(expression, namespace, path),
+  };
+}
+
+/**
+ * Подпись экземпляра матрицы: `${jobs.<матрица>.…}` переадресуется самому
+ * экземпляру. Подпись — единственное место, где самоссылка законна
+ * (`checkDisplaySubstitutions`), а у имени матрицы, в отличие от экземпляра,
+ * данных нет вовсе.
+ */
+function retargetSelf(display: Readonly<Record<string, string>>, key: string, id: string): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(display).map(([name, template]) => [name, template.replaceAll(`\${jobs.${key}.`, `\${jobs.${id}.`)]),
+  );
+}
+
+/**
+ * Ссылки на работы, сделанные по имени матрицы: `needs` и `context_upstream`
+ * означают все её экземпляры. `workspace.inherit` называет ровно один
+ * источник файлов — имя матрицы там неоднозначно, и это отказ.
+ */
+function retargetMatrixRefs(job: Job, groups: ReadonlyMap<string, readonly string[]>): Job {
+  const inherit = job.workspace.inherit;
+  if (inherit !== undefined && groups.has(inherit)) {
+    throw new BurnexError(`Работа ${job.id} наследует дерево матрицы ${inherit}, а не одного экземпляра`, {
+      file: job.source,
+      at: `jobs.${job.id}.workspace.inherit`,
+      hint: `Источник файлов — одна работа. Экземпляры: ${(groups.get(inherit) ?? []).join(', ')}`,
+    });
+  }
+  const needs = job.needs === 'all' ? job.needs : expandJobRefs(job.needs, groups);
+  const contextUpstream =
+    typeof job.contextUpstream === 'string' ? job.contextUpstream : expandJobRefs(job.contextUpstream, groups);
+  return { ...job, needs, contextUpstream };
 }
 
 /**
@@ -374,7 +438,7 @@ function toCount(
         {
           at,
           hint:
-            'Пространства jobs, run и env известны только в прогоне — числовое поле раскрывается при разборе пайплайна' +
+            'Пространства jobs, run, env и steps известны только в прогоне — числовое поле раскрывается при разборе пайплайна' +
             (source === undefined ? '' : `. Значение получено из ${source}`),
         },
       );
@@ -830,9 +894,7 @@ function toPluginPredicate(raw: RawPredicate, at: string, registry: Registry): P
   const value = (raw as Record<string, unknown>)[name];
   const validate = ajv.compile(contribution.schema as object);
   if (!validate(value)) {
-    const detail = (validate.errors ?? [])
-      .map((error) => `${error.instancePath === '' ? 'значение' : error.instancePath} ${error.message ?? ''}`.trim())
-      .join('; ');
+    const detail = describeSchemaErrors(validate.errors ?? [], contribution.schema);
     throw new BurnexError(`Значение предиката ${name} не соответствует его схеме: ${detail}`, {
       at: `${at}.${name}`,
       hint: `Схему объявляет плагин, внёсший предикат ${name}`,
@@ -1235,7 +1297,7 @@ function resolveScript(
     throw new BurnexError(`Значение script ссылается на отложенное пространство ${deferred.join(', ')}`, {
       file: declaringFile,
       at,
-      hint: 'Пространства jobs, run и env известны только в прогоне — путь скрипта разрешается при раскрытии пайплайна',
+      hint: 'Пространства jobs, run, env и steps известны только в прогоне — путь скрипта разрешается при раскрытии пайплайна',
     });
   }
 
@@ -1976,18 +2038,27 @@ function recordEntryUsage(
  * схему. Отдельная функция: её же зовёт `runner.ts` перед исполнением, по
  * окончательным значениям (design.md, решение 5).
  */
-export function validateStepKindFields(kind: StepKindContribution, value: unknown, at: string, registry: Registry): void {
+export function validateStepKindFields(
+  kind: StepKindContribution,
+  value: unknown,
+  at: string,
+  registry: Registry,
+  /**
+   * Указатели полей с отложенной подстановкой: при разборе документа они ещё
+   * не раскрыты, и схема проверяет всё, что от них не зависит (лишние и
+   * недостающие ключи, соседние значения). Перед исполнением перечень пуст.
+   */
+  deferred: readonly string[] = [],
+): void {
   const validate = ajv.compile(kind.fields as object);
-  if (!validate(value)) {
-    const detail = (validate.errors ?? [])
-      .map((error) => `${error.instancePath === '' ? 'значение' : error.instancePath} ${error.message ?? ''}`.trim())
-      .join('; ');
-    const owner = contributionOwner(registry, 'steps', kind.name) ?? 'неизвестный';
-    throw new BurnexError(`Поля вида шага ${kind.name} не соответствуют его схеме: ${detail}`, {
-      at,
-      hint: `Схему объявляет плагин ${owner}, внёсший вид шага ${kind.name}`,
-    });
-  }
+  if (validate(value)) return;
+  const errors = staticSchemaErrors(validate.errors ?? [], deferred);
+  if (errors.length === 0) return;
+  const owner = contributionOwner(registry, 'steps', kind.name) ?? 'неизвестный';
+  throw new BurnexError(
+    `Поля вида шага ${kind.name} не соответствуют его схеме: ${describeSchemaErrors(errors, kind.fields)}`,
+    { at, hint: `Схему объявляет плагин ${owner}, внёсший вид шага ${kind.name}` },
+  );
 }
 
 /**
@@ -2039,18 +2110,17 @@ function validateStepKindDocument(
   value: unknown,
   at: string,
   registry: Registry,
+  deferred: readonly string[],
 ): void {
   const validate = ajv.compile(kind.document.schema as object);
-  if (!validate(value)) {
-    const detail = (validate.errors ?? [])
-      .map((error) => `${error.instancePath === '' ? 'значение' : error.instancePath} ${error.message ?? ''}`.trim())
-      .join('; ');
-    const owner = contributionOwner(registry, 'steps', kind.name) ?? 'неизвестный';
-    throw new BurnexError(`Шаг вида ${kind.name} не соответствует его форме: ${detail}`, {
-      at,
-      hint: `Форму объявляет плагин ${owner}, внёсший вид шага ${kind.name}`,
-    });
-  }
+  if (validate(value)) return;
+  const errors = staticSchemaErrors(validate.errors ?? [], deferred);
+  if (errors.length === 0) return;
+  const owner = contributionOwner(registry, 'steps', kind.name) ?? 'неизвестный';
+  throw new BurnexError(
+    `Шаг вида ${kind.name} не соответствует его форме: ${describeSchemaErrors(errors, kind.document.schema)}`,
+    { at, hint: `Форму объявляет плагин ${owner}, внёсший вид шага ${kind.name}` },
+  );
 }
 
 /**
@@ -2075,24 +2145,31 @@ function toPluginStep(
   const at = hasOwnDocument ? ctx.at : `${ctx.at}.${kind.name}`;
 
   const values: Record<string, unknown> = {};
-  let hasDeferred = false;
   for (const key of form.keys) {
     const keyAt = `${ctx.at}.${key}`;
     const result = interpolateTypedTree(rawRecord[key], ctx.scope, keyAt);
     for (const [path, list] of result.substitutions) ctx.substitutions.set(path, list);
-    if ([...result.substitutions.values()].some((list) => list.some((sub) => sub.deferred))) {
-      hasDeferred = true;
-    }
     values[key] = result.value;
   }
 
   // Схема проверяется по тому, что известно статически: поле, несущее
   // отложенную подстановку (`${jobs.*}`), ещё не раскрыто и почти наверняка не
-  // пройдёт схему как строка-плейсхолдер. Вторая проверка — перед исполнением,
-  // по окончательным значениям (`runner.ts`, тот же образец, что у
-  // `uses.paramsSchema`).
-  if (hasOwnDocument && !hasDeferred) {
-    validateStepKindDocument(kind as StepKindContribution & { document: StepKindDocumentForm }, values, at, ctx.registry);
+  // пройдёт схему как строка-плейсхолдер — замечания о нём самом снимаются, а
+  // всё остальное (лишний ключ рядом, недостающий обязательный) проверяется
+  // сейчас: иначе одна подстановка в `prompt` выключала бы проверку ключей
+  // шага до середины прогона. Вторая проверка — перед исполнением, по
+  // окончательным значениям (`exec/pluginStep.ts`).
+  const isDeferred = (text: string): boolean =>
+    placeholderNamespaces(text).some((namespace) => DEFERRED_NAMESPACES.has(namespace));
+
+  if (hasOwnDocument) {
+    validateStepKindDocument(
+      kind as StepKindContribution & { document: StepKindDocumentForm },
+      values,
+      at,
+      ctx.registry,
+      deferredPointers(values, isDeferred),
+    );
   }
 
   let fields: unknown;
@@ -2106,9 +2183,7 @@ function toPluginStep(
     );
   }
 
-  if (!hasDeferred) {
-    validateStepKindFields(kind, fields, at, ctx.registry);
-  }
+  validateStepKindFields(kind, fields, at, ctx.registry, deferredPointers(fields, isDeferred));
 
   return {
     ...ctx.common,
@@ -2210,14 +2285,44 @@ function checkRawSteps(rawSteps: unknown, file: string, at: string, registry: Re
       });
     }
 
-    throw new BurnexError(
-      candidates.length === 0
-        ? 'Шаг не называет ни один известный вид шага'
-        : `Вид шага ${candidates.join(', ')} неизвестен: такого вклада в реестре нет`,
-      site,
-    );
+    // Ключи, известные формату как поля встроенных видов (`agent`, `model`,
+    // `output_schema`…), видом шага не являются: шаг `{ agent: claude }` без
+    // `prompt` — не «неизвестный вид agent», а агентский шаг, которому не
+    // хватает ключа, называющего вид. Назвать нужно именно недостающий ключ.
+    const unknown = candidates.filter((key) => BUILTIN_STEP_KIND_KEY_OWNERS[key] === undefined);
+    if (candidates.length > 0 && unknown.length === 0) {
+      const owners = [...new Set(candidates.flatMap((key) => BUILTIN_STEP_KIND_KEY_OWNERS[key] ?? []))];
+      const naming = [...new Set(owners.map((owner) => STEP_KIND_NAMING_KEY[owner] ?? owner))];
+      throw new BurnexError(
+        `Шаг не называет свой вид: ${candidates.length === 1 ? 'ключ' : 'ключи'} ${candidates.join(', ')} — поля вида ${owners.join(', ')}, а сам вид объявляет ключ ${naming.join(' либо ')}`,
+        {
+          ...site,
+          hint: owners.includes('agent')
+            ? 'Агентскому шагу нужен prompt: текст задания либо путь к файлу с ним'
+            : `Добавьте ключ вида: ${naming.join(' либо ')}`,
+        },
+      );
+    }
+
+    if (unknown.length === 0) throw new BurnexError('Шаг не называет ни один известный вид шага', site);
+    const suggestions = unknown
+      .map((key) => closestName(key, [...stepKindNames(registry), ...Object.keys(BUILTIN_STEP_KIND_KEY_OWNERS), ...STEP_COMMON_KEYS]))
+      .filter((name) => name !== undefined);
+    throw new BurnexError(`Вид шага ${unknown.join(', ')} неизвестен: такого вклада в реестре нет`, {
+      ...site,
+      hint:
+        suggestions.length === 0
+          ? site.hint
+          : `Возможно, имелось в виду «${suggestions.join('», «')}». ${site.hint}`,
+    });
   }
 }
+
+/**
+ * Ключ документа, которым встроенный вид шага называет себя: у агентского
+ * шага это `prompt`, у остальных — ключ с именем вида.
+ */
+const STEP_KIND_NAMING_KEY: Readonly<Record<string, string>> = { agent: 'prompt' };
 
 /**
  * Отказать записи `expect`/`until.check`, чей предикат известен формату, но
@@ -2474,6 +2579,7 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
     deferred: DEFERRED_NAMESPACES,
     file: pipelinePath,
     explain: explainProject(pipelinePath),
+    hints: { matrix: MATRIX_ONLY_HINT },
   };
 
   const substitutions = new Map<string, readonly Substitution[]>();
@@ -2593,22 +2699,41 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
   const effortOrigins = new Map<string, EffortOrigin>();
   const agentOrigins = new Map<string, AgentOrigin>();
 
-  for (const [id, entryRaw] of Object.entries(document.jobs)) {
+  // Матрицы разворачиваются до сборки работ: дальше экземпляр — обычная
+  // работа, и всё ниже о матрице знает только через `matrixScope`.
+  const matrices = expandMatrices(document.jobs as Readonly<Record<string, JobEntry & { matrix?: RawMatrix }>>, pipelineScope, pipelinePath);
+  collect(matrices.substitutions);
+
+  for (const { id, key, entry, matrix } of matrices.instances) {
     const at = `jobs.${id}`;
-    const entry = entryRaw as JobEntry;
+    // Экземпляр видит значения своих осей во всём, что объявлено на месте
+    // подключения: в обвязке, `with`, переопределениях и теле работы на месте.
+    const matrixScope = (scope: Scope): Scope =>
+      matrix === undefined ? scope : withMatrixValues(scope, matrix, key);
+
+    if (matrix !== undefined && 'session_group' in entry && entry.session_group !== undefined) {
+      throw new BurnexError(`Работа ${key} объявляет matrix вместе с session_group`, {
+        file: pipelinePath,
+        at: `jobs.${key}.session_group`,
+        hint: 'Экземпляры матрицы продолжали бы один диалог агента по очереди, каждый поверх чужого. Уберите session_group или опишите работы отдельно',
+      });
+    }
 
     // Обвязка живёт на месте подключения и подставляется в области пайплайна.
+    // Самоссылка подписи матрицы (`${jobs.<матрица>.data.*}`) означает данные
+    // самого экземпляра: у имени матрицы данных нет.
+    const display = 'display' in entry ? entry.display : undefined;
     const wiring = interpolateTree(
       {
         needs: 'needs' in entry ? entry.needs : undefined,
         on: 'on' in entry ? entry.on : undefined,
         if: 'if' in entry ? entry.if : undefined,
         lane: 'lane' in entry ? entry.lane : undefined,
-        display: 'display' in entry ? entry.display : undefined,
+        display: matrix === undefined || display === undefined ? display : retargetSelf(display, key, id),
         session_group: 'session_group' in entry ? entry.session_group : undefined,
         budget_exempt: 'budget_exempt' in entry ? entry.budget_exempt : undefined,
       },
-      pipelineScope,
+      matrixScope(pipelineScope),
       at,
     );
     collect(wiring.substitutions);
@@ -2628,13 +2753,23 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
         pipelinePath,
       );
       const rawDocument = readYamlDocument(usesPath);
+      // Пайплайн работой не подключается: схема работы отклонила бы его
+      // перечнем «неизвестных» ключей jobs, loops, concurrency — по существу
+      // верным, но не называющим причину.
+      if (typeof rawDocument === 'object' && rawDocument !== null && (rawDocument as { kind?: unknown }).kind === 'pipeline') {
+        throw new BurnexError(`Работа ${id} подключает ключом uses пайплайн, а не файл работы`, {
+          file: pipelinePath,
+          at: `${at}.uses`,
+          hint: `${usesPath} объявляет kind: pipeline. Ключ uses работы принимает файл с kind: job; вложенных пайплайнов формат не знает — перенесите нужные работы в этот пайплайн`,
+        });
+      }
       rejectWiringKeys(rawDocument, usesPath);
       rejectSecretMisuse(rawDocument, usesPath, 'job');
       rejectUnknownStepKinds(rawDocument, usesPath, registry);
       rejectUnknownPredicates(rawDocument, usesPath, registry);
       const jobDocument = validateDocument(schemas.JobDocumentSchema, rawDocument, usesPath);
 
-      const withValues = interpolateTree(entry.with ?? {}, pipelineScope, `${at}.with`);
+      const withValues = interpolateTree(entry.with ?? {}, matrixScope(pipelineScope), `${at}.with`);
       collect(withValues.substitutions);
 
       const params = resolveParams(jobDocument.params ?? {}, withValues.value, {
@@ -2654,6 +2789,9 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
           // Работа не видит inputs намеренно: иначе она привязана к одному
           // пайплайну и перестаёт быть переиспользуемой.
           inputs: 'Работе недоступны inputs пайплайна — передайте значение через with и объявите его в params',
+          // Оси матрицы — та же величина места подключения: файл работы
+          // получает их параметром, а не знает о матрице.
+          matrix: 'Файлу работы недоступны оси матрицы — передайте значение через with: { lang: ${matrix.lang} } и объявите его в params',
         },
         explain: explainBody(pipelinePath, id),
       };
@@ -2675,11 +2813,11 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
       // и делят с ним область job: буква дорожки известна уже здесь, на месте
       // подключения, — ровно там, где стоит и сам ключ lane, — и решение
       // сделать её доступной принято явно, а не по умолчанию.
-      const overrideScope: Scope = {
+      const overrideScope: Scope = matrixScope({
         ...pipelineScope,
         values: { ...pipelineScope.values, job },
         explain: explainBody(pipelinePath, id),
-      };
+      });
       const overrides = interpolateTree(
         {
           ...(entry.agent === undefined ? {} : { agent: entry.agent }),
@@ -2703,11 +2841,11 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
       body = { ...body, ...overrides.value };
     } else {
       declaringFile = pipelinePath;
-      bodyScope = {
+      bodyScope = matrixScope({
         ...pipelineScope,
         values: { ...pipelineScope.values, job },
         explain: explainBody(pipelinePath, id),
-      };
+      });
       const {
         needs: _needs,
         on: _on,
@@ -2716,8 +2854,9 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
         display: _display,
         session_group: _sessionGroup,
         budget_exempt: _budgetExempt,
+        matrix: _matrix,
         ...rest
-      } = entry;
+      } = entry as typeof entry & { matrix?: RawMatrix };
       const restSteps = (rest as Record<string, unknown>).steps;
       const interpolated = interpolateTree(
         { ...(rest as Record<string, unknown>), steps: omitStepInputs(restSteps, registry) },
@@ -2746,9 +2885,12 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
       ),
     });
     const { agent: jobAgent, model: jobModel, tier: jobModelTier, effort: jobEffort } = jobProfile.layer;
+    // Запись `step_agents` на имя матрицы действует на все её экземпляры, как
+    // запись на имя без суффикса дорожки — на все дорожки; точное имя ближе.
     const jobEntryKey = jobEntries === undefined
       ? undefined
-      : findJobEntryKey(jobEntries, id, wiring.value.lane as string | undefined);
+      : (findJobEntryKey(jobEntries, id, wiring.value.lane as string | undefined) ??
+        (matrix !== undefined && Object.hasOwn(jobEntries, key) ? key : undefined));
     if (jobEntryKey !== undefined) jobsByEntryKey.set(jobEntryKey, [...(jobsByEntryKey.get(jobEntryKey) ?? []), id]);
     const sessionMode = (body.session as 'shared' | 'per_step' | undefined) ?? defaultSession;
     // Слияние, а не замена: работа обычно переопределяет только `inherit`
@@ -2832,6 +2974,8 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
     // уровни сводятся без разбора: место подключения лежит поверх тела.
     const jobShell = (body.shell as readonly string[] | undefined) ?? doc.shell;
 
+    const jobServices = toServices(body.services as RawServices | undefined, jobShell, declaringFile, at);
+
     const output = body.output as { from?: string; schema?: string } | undefined;
     if (output !== undefined && output.from === undefined) {
       // Способен дать выход: агентский шаг всегда, `script` всегда (канал —
@@ -2860,6 +3004,7 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
       on: (wiring.value.on as Job['on'] | undefined) ?? 'success',
       ...(wiring.value.if === undefined ? {} : { if: wiring.value.if as string }),
       ...(wiring.value.lane === undefined ? {} : { lane: wiring.value.lane as string }),
+      ...(matrix === undefined ? {} : { matrix }),
       ...(wiring.value.session_group === undefined
         ? {}
         : { sessionGroup: wiring.value.session_group as string }),
@@ -2915,6 +3060,7 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
         : { budget: toBudget(body.budget as RawBudget, substitutions, `${at}.budget`) }),
       ...(jobPermissions === undefined ? {} : { permissions: jobPermissions }),
       ...(jobMcp === undefined ? {} : { mcp: jobMcp }),
+      ...(jobServices === undefined ? {} : { services: jobServices }),
       steps: rawSteps.map((step, index) => {
         const expanded = toStep(
           step,
@@ -2981,6 +3127,10 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
         return expanded.step;
       }),
     });
+  }
+
+  if (matrices.groups.size > 0) {
+    for (const [index, job] of jobs.entries()) jobs[index] = retargetMatrixRefs(job, matrices.groups);
   }
 
   if (publication !== undefined) {
@@ -3050,7 +3200,10 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
     failFast: doc.fail_fast ?? config.defaults.failFast,
     ...(triggers === undefined ? {} : { triggers }),
     jobs,
-    loops: toLoops(doc.loops, config.limits, substitutions),
+    loops: toLoops(doc.loops, config.limits, substitutions).map((loop) => ({
+      ...loop,
+      jobs: expandJobRefs(loop.jobs, matrices.groups),
+    })),
   }, pendingImplementers);
 
   const unusedAgentEntries =
@@ -3183,7 +3336,7 @@ function rejectUnknownEntryAgents(
     throw new BurnexError(`Запись выбора называет агента ${entry.agent.value}, которого нет ни среди профилей, ни среди бэкендов`, {
       file: entry.agent.file,
       at: `${at}.agent`,
-      hint: describeKnownAgents(config.agents, [...Object.keys(config.backends), ...registry.backends.keys()]),
+      hint: describeKnownAgents(config.agents, [...Object.keys(config.backends), ...registry.backends.keys()], entry.agent.value),
     });
   };
   check(pipelineEntry, `pipeline_agents.${name}`);

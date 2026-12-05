@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   clearRecord,
@@ -17,6 +20,9 @@ import {
 } from '../src/parts/ui/daemon/daemon.js';
 import { currentDaemonKernel } from '../src/parts/ui/daemon/kernel.js';
 import { BurnexError } from '../src/kernel/errors.js';
+import { findPackageRoot } from '../src/kernel/packageRoot.js';
+import { collectDoctorReport, systemDoctorHost } from '../src/parts/cli/commands/doctor.js';
+import { testBaseEnv, waitFor } from './helpers.js';
 import { tempDir } from './tmp.js';
 
 function bed(): ReturnType<typeof daemonPaths> {
@@ -196,10 +202,101 @@ describe('ui-daemon: действующее ядро и каталожные п�
 
     assert.equal(daemon.fallback, true);
     assert.match(daemon.buildError ?? '', /не загружается/);
+    assert.equal(daemon.buildProblem?.kind, 'other');
     assert.deepEqual(daemon.registry.plugins.map((plugin) => plugin.name), []);
     assert.ok(
       !daemon.outcomes.some((outcome) => outcome.row.id === 'clock'),
       'каталог плагина домашнего слоя во встроенный состав не входит',
     );
+  });
+
+  it('сломанный YAML файла патча даёт разобранный отказ: вид syntax, файл и место', async () => {
+    const home = tempDir('daemon-kernel-');
+    mkdirSync(join(home, '.burnex'), { recursive: true });
+    const patch = join(home, '.burnex', 'plugins.patch.yml');
+    writeFileSync(patch, 'version: 1\nkind: plugins-patch\nplugins: [\n');
+
+    const daemon = await currentDaemonKernel(undefined, home);
+
+    assert.equal(daemon.fallback, true);
+    assert.equal(daemon.buildProblem?.kind, 'syntax');
+    assert.equal(daemon.buildProblem?.file, patch);
+    assert.match(daemon.buildProblem?.at ?? '', /^\d+:\d+$/);
+  });
+});
+
+const CLI_BIN = join(findPackageRoot(fileURLToPath(new URL('.', import.meta.url))), 'dist', 'src', 'bin.js');
+
+/** Свободный порт: занять нулевой и отпустить. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === 'object' && address !== null ? address.port : 0));
+    });
+  });
+}
+
+describe('ui-daemon: демон без отсоединения', () => {
+  it('up --foreground пишет ui.pid о себе: doctor его видит, второй up отказывает, выход снимает запись', async (t) => {
+    const home = tempDir('fg-home-');
+    const cwd = tempDir('fg-cwd-');
+    const port = await freePort();
+    mkdirSync(join(home, '.burnex'), { recursive: true });
+    writeFileSync(join(home, '.burnex', 'config.yml'), `runs:\n  root: ${join(home, 'runs')}\nui:\n  port: ${port}\n`);
+    const env = { ...testBaseEnv(), HOME: home };
+
+    const child = spawn(process.execPath, [CLI_BIN, 'up', '--foreground'], { cwd, env, stdio: 'ignore' });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    t.after(() => {
+      if (child.exitCode === null) child.kill('SIGKILL');
+    });
+    const paths = daemonPaths(home);
+    const record = await waitFor(() => (readRecord(paths)?.pid === child.pid ? readRecord(paths) : undefined), 'демон записал ui.pid');
+    assert.equal(record.port, port);
+
+    const report = await collectDoctorReport({ cwd }, { ...systemDoctorHost(), home, findCommand: () => undefined });
+    const daemon = report.checks.find((check) => check.id === 'daemon');
+    assert.match(daemon?.text ?? '', new RegExp(`демон витрины запущен.*процесс ${child.pid}`));
+
+    const second = spawnSync(process.execPath, [CLI_BIN, 'up', '--foreground'], { cwd, env, encoding: 'utf8' });
+    assert.notEqual(second.status, 0);
+    assert.match(second.stderr, new RegExp(`Витрина уже поднята: процесс ${child.pid}, http://127\\.0\\.0\\.1:${port}`));
+    assert.equal(readRecord(paths)?.pid, child.pid, 'отказ чужую запись не трогает');
+
+    child.kill('SIGTERM');
+    await exited;
+    assert.equal(existsSync(paths.pidFile), false, 'выход демона снимает его запись');
+  });
+  it('сломанный plugins.patch.yml не мешает up: строка предупреждения, витрина поднята, прочие команды отказывают', async (t) => {
+    const home = tempDir('fg-patch-');
+    const cwd = tempDir('fg-patch-cwd-');
+    const port = await freePort();
+    mkdirSync(join(home, '.burnex'), { recursive: true });
+    writeFileSync(join(home, '.burnex', 'config.yml'), `runs:\n  root: ${join(home, 'runs')}\nui:\n  port: ${port}\n`);
+    const patch = join(home, '.burnex', 'plugins.patch.yml');
+    writeFileSync(patch, 'plugins:\n  - name: [broken\n');
+    const env = { ...testBaseEnv(), HOME: home };
+
+    const child = spawn(process.execPath, [CLI_BIN, 'up', '--foreground'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    t.after(() => {
+      if (child.exitCode === null) child.kill('SIGKILL');
+    });
+    await waitFor(() => out.includes(`витрина: http://127.0.0.1:${port}`), 'витрина поднялась');
+    assert.ok(
+      out.includes(`предупреждение: Патч плагинов не разбирается как YAML (${patch}) — витрина поднимается без плагинов из этого патча`),
+      out,
+    );
+    child.kill('SIGTERM');
+    await exited;
+
+    const runs = spawnSync(process.execPath, [CLI_BIN, 'runs'], { cwd, env, encoding: 'utf8' });
+    assert.notEqual(runs.status, 0, 'прочие команды на сломанном патче по-прежнему отказывают');
+    assert.match(runs.stderr, /Патч плагинов не разбирается как YAML/);
   });
 });

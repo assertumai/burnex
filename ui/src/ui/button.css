@@ -1,32 +1,50 @@
 /*
- * Кнопка — вид тот же, что был у голого `<button>` витрины: рамка и текст
- * приглушённые в покое, акцент на `:hover` (design.md изменения
- * `shared-module-table`, Решение 7 — токены новые, палитра прежняя).
+ * Кнопка. Иерархия действий читается с первого взгляда: главное действие
+ * экрана залито акцентом (`primary`), обычное — с рамкой, тихое — без неё.
+ * Рамка — токен `--input`: граница элемента управления держит 3:1 к подложке.
  *
  * Размер шрифта — `font: inherit` и ничего сверх: прежнее глобальное правило
  * `button` в `styles.css` своего кегля не задавало, и кнопка наследовала 15px
- * от `body`. Собственный `font-size` здесь выигрывал бы по специфичности у
- * любого класса экрана и уменьшал бы каждую кнопку, переведённую на
- * библиотеку, — то есть менял бы вид, ради неизменности которого Решение 12 и
- * переводит экраны по одному. Меньший кегль там, где он нужен, берётся
- * размером `sm`.
+ * от `body`. Меньший кегль там, где он нужен, берётся размером `sm`.
+ * Высота задана токеном: цель нажатия не опускается ниже 24px (WCAG 2.5.8).
  */
 .sc-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: .3rem;
+  gap: .4rem;
+  min-height: var(--control-height);
   font: inherit;
+  font-weight: 500;
+  line-height: 1.2;
   background: transparent;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input);
   border-radius: var(--radius);
   color: var(--foreground);
-  padding: .2rem .5rem;
+  padding: 0 .75rem;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
 }
-.sc-button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
-.sc-button:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
-.sc-button:disabled { opacity: .4; cursor: default; }
+.sc-button:hover:not(:disabled) { border-color: var(--primary); color: var(--accent-foreground); }
+.sc-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sc-button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Главное действие: залито акцентом, одно на экран или диалог. */
+.sc-button--primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+.sc-button--primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  color: var(--primary-foreground);
+}
+
+.sc-button--secondary { background: var(--card); }
+.sc-button--secondary:hover:not(:disabled) { background: var(--secondary); border-color: var(--input); color: var(--foreground); }
 
 .sc-button--outline { border-color: var(--input); }
 
@@ -34,13 +52,27 @@
 .sc-button--destructive:hover:not(:disabled) {
   color: var(--destructive);
   border-color: var(--destructive);
-  background: var(--background);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
 }
 
-.sc-button--ghost { border-color: transparent; padding: .1rem .2rem; }
-.sc-button--ghost:hover:not(:disabled) { border-color: transparent; }
+/* Необратимое действие в подтверждении: залито цветом опасности. */
+.sc-button--danger {
+  background: var(--destructive);
+  border-color: var(--destructive);
+  color: var(--destructive-foreground);
+  font-weight: 600;
+}
+.sc-button--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 88%, var(--foreground));
+  border-color: transparent;
+  color: var(--destructive-foreground);
+}
+
+.sc-button--ghost { border-color: transparent; padding: 0 .4rem; }
+.sc-button--ghost:hover:not(:disabled) { border-color: transparent; background: var(--secondary); color: var(--foreground); }
 
 .sc-button--link {
+  min-height: 0;
   border-color: transparent;
   padding: 0;
   text-decoration: underline;
@@ -48,5 +80,12 @@
 }
 .sc-button--link:hover:not(:disabled) { border-color: transparent; }
 
-.sc-button--sm { font-size: .78rem; padding: .1rem .35rem; }
-.sc-button--icon { padding: .3rem; }
+.sc-button--sm { min-height: var(--control-height-sm); font-size: var(--text-sm); padding: 0 .55rem; }
+.sc-button--sm.sc-button--ghost { padding: 0 .35rem; }
+.sc-button--sm.sc-button--link { min-height: 0; padding: 0; }
+.sc-button--icon { width: var(--control-height); padding: 0; }
+.sc-button--icon.sc-button--sm { width: var(--control-height-sm); }
+
+/* Кнопка-значок без рамки — тихая: значок приглушён и проявляется наведением, чтобы ряд действий не спорил с содержимым строки. */
+.sc-button--ghost.sc-button--icon { color: var(--muted-foreground); }
+.sc-button--ghost.sc-button--icon:hover:not(:disabled) { color: var(--foreground); }

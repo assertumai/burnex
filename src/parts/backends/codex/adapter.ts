@@ -1,5 +1,10 @@
 import { BurnexError } from '../../../plugin/index.js';
-import { effectivePermissions } from '../../pipeline/surface.js';
+import {
+  classifyFailureOutput,
+  classifyFailureStatus,
+  classifyFailureText,
+  effectivePermissions,
+} from '../../pipeline/surface.js';
 import type {
   AgentInvocation,
   BackendAdapter,
@@ -10,6 +15,7 @@ import type {
   LaunchSpec,
   McpServer,
   McpServers,
+  Permissions,
   Usage,
 } from '../../pipeline/surface.js';
 
@@ -38,6 +44,7 @@ export function createCodexAdapter(config: BackendConfig): BackendAdapter {
   const serviceTier = requestedTier as 'standard' | 'fast' | 'flex';
   return {
     name: 'codex',
+    binary: config.command,
     capabilities: {
       sessions: config.sessions,
       structuredOutput: config.structuredOutput,
@@ -97,7 +104,9 @@ export function createCodexAdapter(config: BackendConfig): BackendAdapter {
       if (permissions !== undefined) {
         // Временная совместимость переносимых pipeline: Codex пока не
         // переводит allow/deny/enforce в собственную политику и игнорирует
-        // их. Полная реализация отложена как codex-strict-permissions.
+        // их. Полная реализация отложена как codex-strict-permissions; до неё
+        // непринятое называет `ignoredPermissions`, а движок — событием
+        // `backend.degraded`.
         if (permissions.mode !== undefined) {
           if (!(SANDBOX_MODES as readonly string[]).includes(permissions.mode)) {
             throw new BurnexError(`Бэкенд codex не знает режима доступа ${permissions.mode}`, {
@@ -121,12 +130,17 @@ export function createCodexAdapter(config: BackendConfig): BackendAdapter {
       const trimmed = line.trim();
       if (trimmed === '') return { kind: 'ignored' };
 
-      let record: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        record = JSON.parse(trimmed) as Record<string, unknown>;
+        parsed = JSON.parse(trimmed);
       } catch {
         return { kind: 'unparsed', line: trimmed };
       }
+      // Строка `null`, число или массив — законный JSON, но не запись потока.
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return { kind: 'unparsed', line: trimmed };
+      }
+      const record = parsed as Record<string, unknown>;
 
       switch (record.type) {
         case 'thread.started':
@@ -145,14 +159,31 @@ export function createCodexAdapter(config: BackendConfig): BackendAdapter {
           return { kind: 'usage', usage: readUsage(record.usage, serviceTier, mode === 'fresh') };
         }
         case 'turn.failed':
-          return failure((record.error as Record<string, unknown> | undefined)?.message);
+          return failure((record.error as Record<string, unknown> | undefined)?.message, true);
         case 'error':
-          return failure(record.message);
+          // Запись `error` бывает и уведомлением о переподключении, после
+          // которого турн продолжается: временный сбой по её словам не
+          // объявляется (см. `failure`).
+          return failure(record.message, false);
         default:
           // `turn.started`, `item.started`, `item.updated` и незнакомые записи
           // будущих версий: пропуск, а не отказ — контракт `parseLine`.
           return { kind: 'ignored' };
       }
+    },
+
+    // Отказ без записи `turn.failed` — CLI упал сам либо назвал причину
+    // только записью `error` или в stderr. Сюда движок приходит лишь при
+    // ненулевом коде возврата, поэтому уведомление о переподключении,
+    // пережитое турном, отказом не станет.
+    classifyFailure: classifyFailureOutput,
+
+    ignoredPermissions(permissions: Permissions): readonly string[] {
+      return [
+        ...((permissions.allow ?? []).length > 0 ? ['allow'] : []),
+        ...((permissions.deny ?? []).length > 0 ? ['deny'] : []),
+        ...(permissions.enforce === 'strict' ? ['enforce: strict'] : []),
+      ];
     },
   };
 }
@@ -313,17 +344,22 @@ function readUsage(
  * код, а формулировка смотрится только когда кода нет (design.md, решение 5).
  * Код, не входящий в узнаваемые, — отказ без класса: бэкенд его назвал, и
  * угадывать поверх названного нельзя.
+ *
+ * `final` — запись закрывает турн (`turn.failed`). Только она вправе
+ * объявить временный сбой или переполнение окна по одним словам: запись
+ * `error` CLI пишет и при переподключении посреди турна, который потом
+ * завершается успехом.
  */
-function failure(rawMessage: unknown): BackendEvent {
+function failure(rawMessage: unknown, final: boolean): BackendEvent {
   const message = typeof rawMessage === 'string' ? rawMessage : JSON.stringify(rawMessage ?? null);
-  const refusal = readRefusal(message);
+  const refusal = readRefusal(message, final);
   return { kind: 'result', text: message, failed: true, ...(refusal === undefined ? {} : { refusal }) };
 }
 
-function readRefusal(message: string): BackendRefusal | undefined {
+function readRefusal(message: string, final: boolean): BackendRefusal | undefined {
   const parsed = parseApiError(message);
   const statusCode = parsed?.status;
-  const refusalClass = classifyRefusal(statusCode, parsed?.text ?? message);
+  const refusalClass = classifyRefusal(statusCode, parsed?.text ?? message, final);
   if (refusalClass === undefined) return undefined;
 
   const resetAt = refusalClass === 'rate_limit' ? parsed?.resetAt : undefined;
@@ -369,26 +405,33 @@ function parseApiError(message: string): ApiError | undefined {
  * очевидные формы и ничего сверх: `resets_at` (секунды эпохи либо ISO 8601) и
  * `resets_in_seconds`.
  */
-function readResetAt(error: Record<string, unknown>): { resetAt: number } | undefined {
+function readResetAt(error: Record<string, unknown>, now: number = Date.now()): { resetAt: number } | undefined {
+  // Момент в прошлом и нулевой остаток — не момент сброса: ожидание по нему
+  // длится нуль миллисекунд, и прогон крутил бы «переисполнить шаг → тот же
+  // отказ» без сна, а значит и без предела `defaults.max_wait`. Такой ответ
+  // читается как «момент не сообщён» — тем же правилом, что у адаптера Claude.
+  const future = (resetAt: number): { resetAt: number } | undefined =>
+    resetAt > now ? { resetAt } : undefined;
+
   const at = error.resets_at;
-  if (typeof at === 'number') return { resetAt: at < 1e12 ? at * 1000 : at };
+  if (typeof at === 'number') return future(at < 1e12 ? at * 1000 : at);
   if (typeof at === 'string') {
     const parsed = Date.parse(at);
-    if (!Number.isNaN(parsed)) return { resetAt: parsed };
+    if (!Number.isNaN(parsed)) return future(parsed);
   }
   const inSeconds = error.resets_in_seconds;
-  if (typeof inSeconds === 'number') return { resetAt: Date.now() + inSeconds * 1000 };
+  if (typeof inSeconds === 'number') return future(now + inSeconds * 1000);
   return undefined;
 }
 
-function classifyRefusal(statusCode: number | undefined, text: string): BackendRefusalClass | undefined {
-  if (statusCode !== undefined) {
-    if (statusCode === 429) return 'rate_limit';
-    if (statusCode === 401 || statusCode === 403) return 'unauthenticated';
-    return undefined;
-  }
+function classifyRefusal(
+  statusCode: number | undefined,
+  text: string,
+  final: boolean,
+): BackendRefusalClass | undefined {
+  if (statusCode !== undefined) return classifyFailureStatus(statusCode, text);
   // Закрытый перечень формулировок — расширять его по весу равно смене кодов возврата.
   if (/rate limit|usage limit|quota/i.test(text)) return 'rate_limit';
   if (/unauthorized|not logged in|authentication/i.test(text)) return 'unauthenticated';
-  return undefined;
+  return final ? classifyFailureText(text) : undefined;
 }

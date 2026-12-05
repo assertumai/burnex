@@ -290,6 +290,10 @@ export const row = commandRow<PipelineCommandEnv>({
         description: 'печатать ту же модель осмотра машинным JSON, без единой строки сверх',
       },
     },
+    group: 'project',
+    order: 4,
+    summary: 'показать подключённые плагины, их вклады и состояние',
+    examples: ['burnex plugins', 'burnex plugins --json'],
   },
   run: (args, io, env) =>
     runPluginsCommand(

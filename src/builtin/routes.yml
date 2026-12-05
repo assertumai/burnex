@@ -149,11 +149,13 @@ routes:
 
 # Разделы бокового меню. Группа, названная пунктом, но не объявленная здесь
 # (в том числе прежние `extend` и `config` из слоёв пользователя), рисуется
-# после объявленных под своим `id`.
+# после объявленных под своим `id`. `collapsed: true` — раздел настройки,
+# свёрнутый до заголовка, пока человек сам его не раскроет: меню с порога
+# показывает ежедневные экраны (Work, Review), а не все двадцать пунктов.
 nav_groups:
   - { id: work, title: Work, order: 10 }
   - { id: review, title: Review, order: 20 }
   - { id: agents, title: Agents, order: 30 }
-  - { id: workspace, title: Workspace, order: 40 }
-  - { id: customize, title: Customize, order: 50 }
-  - { id: system, title: System, order: 60 }
+  - { id: workspace, title: Workspace, order: 40, collapsed: true }
+  - { id: customize, title: Customize, order: 50, collapsed: true }
+  - { id: system, title: System, order: 60, collapsed: true }

@@ -33,6 +33,8 @@ export interface GraphInput {
   /** Раскрытая подпись работы: витрина показывает её прямо в узле. */
   readonly display?: Readonly<Record<string, string>>;
   readonly loop?: GraphLoop;
+  /** Экземпляр матрицы: имя матрицы, под которым витрина группирует экземпляры. */
+  readonly matrix?: string;
 }
 
 export interface GraphNode {
@@ -55,6 +57,8 @@ export interface GraphNode {
   readonly display?: Readonly<Record<string, string>>;
   /** Цикл, в который входит работа; раскладка его только переносит. */
   readonly loop?: GraphLoop;
+  /** Имя матрицы, если работа — её экземпляр: витрина обводит экземпляры одной рамкой. */
+  readonly matrix?: string;
   /**
    * Предшественники, чей исход отменил эту работу. Заполняется только у
    * пропущенной работы: в разборе неудачного захода это и есть главный вопрос.
@@ -145,6 +149,7 @@ export function layoutJobs(jobs: readonly GraphInput[]): JobGraph {
       ...(job.status === undefined ? {} : { status: job.status }),
       ...(job.display === undefined ? {} : { display: job.display }),
       ...(job.loop === undefined ? {} : { loop: job.loop }),
+      ...(job.matrix === undefined ? {} : { matrix: job.matrix }),
       blockedBy,
     });
   }

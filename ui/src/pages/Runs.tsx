@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX, type MouseEvent } from 'react';
 
 import {
   Alert,
@@ -8,10 +8,12 @@ import {
   Button,
   Card,
   CardContent,
-  CardFooter,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   EmptyState,
+  Icon,
+  Input,
   PageHeader,
   Select,
   SelectContent,
@@ -24,7 +26,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  statusBadgeVariant,
+  StatusBadge,
+  StatusIcon,
+  statusKind as statusKindOf,
+  statusLabel,
+  toast,
 } from '@burnex/ui';
 import {
   deleteRun,
@@ -34,23 +40,31 @@ import {
   type RemovalSummary,
   type RunOverview,
   type RunSelection,
-  type StatsOutcome,
 } from '../api';
-import { fmtBytes, fmtDuration, fmtTime, fmtTokens, pluralRuns } from '../format';
+import { fmtBytes, fmtDuration, fmtRelative, fmtTime, fmtTokens, pluralRuns } from '../format';
+import { CancelRunButton } from '../components/CancelRun';
 import { Cost } from '../components/Cost';
 import { TargetLink } from '../routeLink';
+import { hrefForTarget } from '../router';
+import { useNow } from '../useNow';
 import { RUN_TARGET } from '../screens/run';
 import { withCurrentOption } from '../../../src/parts/ui/filters';
 import {
   collectFilterValues,
+  countQuickViews,
   describePipelineFilterValue,
+  formatRunsQuery,
   lastPathSegment,
+  parseRunsQuery,
   runDuration,
+  runState,
   unknownPathLabel,
   viewRuns,
   DEFAULT_SORT,
   EMPTY_FILTERS,
   type RunFilters,
+  type RunQuickView,
+  type RunsViewState,
   type SortMetric,
   type SortOrder,
 } from '../../../src/parts/ui/runsView';
@@ -76,7 +90,14 @@ import './runs.css';
  *
  * Настоящая `<table>`, а не сетка из блоков: у таблицы есть шапка, которую
  * читает и глаз, и программа чтения с экрана, а колонки здесь именно колонки
- * данных, а не приём вёрстки.
+ * данных, а не приём вёрстки. На ширине телефона строка складывается в
+ * карточку стилями (`runs.css`), разметка остаётся той же.
+ *
+ * Список — рабочая поверхность, а не архив (`ui-dashboard`, «Список прогонов —
+ * рабочая поверхность»): прогон, который ждёт человека, назван своим
+ * состоянием и стоит первым; быстрые виды и поиск сужают список в одно
+ * действие; отбор и порядок записаны в адресе и переживают перезагрузку и
+ * ссылку коллеге; строка открывается нажатием в любом её месте.
  */
 
 interface VersionSkewSummary {
@@ -142,25 +163,23 @@ function TokenCell({ run }: { readonly run: RunOverview }): JSX.Element {
   if (usage === undefined) return <span className="dim">not reported</span>;
 
   const breakdown = usage.breakdown;
+  // Разреза ещё нет (сводка не прочитана) — раскрывать нечего, и число стоит числом, а не кнопкой без дела.
+  // Ноль — прогон без агента: тире тише, чем «0» с подчёркиванием раскрытия.
+  if (usage.billableTokens === 0) return <span className="dim">—</span>;
+  if (breakdown === undefined) return <span>{fmtTokens(usage.billableTokens)}</span>;
   return (
     <>
       <Button
         variant="ghost"
         size="sm"
         className="tokens"
+        aria-expanded={open}
+        aria-label={`${fmtTokens(usage.billableTokens)} tokens, ${open ? 'hide' : 'show'} breakdown`}
         onClick={() => setOpen(!open)}
-        disabled={breakdown === undefined}
-        title={
-          breakdown === undefined
-            ? 'Token breakdown appears once the usage summary has been read'
-            : usage.partial
-              ? 'Token breakdown (accumulated so far, run in progress)'
-              : 'Token breakdown'
-        }
       >
         {fmtTokens(usage.billableTokens)}
       </Button>
-      {open && breakdown !== undefined ? (
+      {open ? (
         <div className="breakdown">
           input {fmtTokens(breakdown.tokensIn)}
           <br />
@@ -199,7 +218,9 @@ function canRemove(run: RunOverview): boolean {
 
 /**
  * Корзинка. Спрашивает до удаления, а не показывает содеянное после: прогон
- * стирается с диска целиком и обратно не собирается.
+ * стирается с диска целиком и обратно не собирается. Вопрос задаёт окно
+ * подтверждения (`ConfirmDialog`): оно называет, что уйдёт и что останется, а
+ * отказ запроса показывает в себе же, не теряя его вместе со строкой.
  *
  * Идущий прогон кнопки не получает вовсе: демон его удалить откажется
  * (`409`), и предлагать действие, заведомо кончающееся отказом, — врать
@@ -209,7 +230,7 @@ function canRemove(run: RunOverview): boolean {
  * По той же причине её не получает и прогон без файлов: удалять у него нечего,
  * `DELETE /api/run` ответит `404`, а снять его из истории — значит снять его
  * запись хранилища, и делается это на вкладке «Уборка», где видно, что именно
- * уходит безвозвратно.
+ * уходит безвозвратно. О том, что файлов нет, строка уже говорит меткой.
  */
 function DeleteCell({
   address,
@@ -217,51 +238,14 @@ function DeleteCell({
 }: {
   readonly address: string;
   readonly run: RunOverview;
-}): JSX.Element {
+}): JSX.Element | null {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
-  if (isAliveRun(run)) {
-    return (
-      <span className="dim small" title="Stop the run before deleting it">
-        —
-      </span>
-    );
-  }
+  if (!canRemove(run)) return null;
 
-  if (run.filesGone) {
-    return (
-      <span
-        className="dim small"
-        title="The run's files are already gone: only the usage record remains — remove it on the “Cleanup” tab"
-      >
-        —
-      </span>
-    );
-  }
-
-  if (!asking) {
-    return (
-      <>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="runs-delete"
-          title={`Delete run ${run.shortId} from history`}
-          onClick={() => setAsking(true)}
-        >
-          🗑
-        </Button>
-        {error === undefined ? null : (
-          <Alert variant="destructive" className="small">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-      </>
-    );
-  }
-
+  const name = run.pipeline || 'unnamed';
   const remove = (): void => {
     setBusy(true);
     setError(undefined);
@@ -269,25 +253,50 @@ function DeleteCell({
     // удаления, и прогон уходит с экрана живым потоком — тем же путём, каким
     // появился.
     deleteRun(address)
-      .catch((failure: Error) => setError(failure.message))
-      .finally(() => {
-        setBusy(false);
+      .then(() => {
         setAsking(false);
-      });
+        toast({ variant: 'success', title: 'Run files deleted', description: `${name} · ${run.shortId}` });
+      })
+      .catch((failure: Error) => setError(failure.message))
+      .finally(() => setBusy(false));
   };
 
   return (
-    <div className="confirm">
-      <span className="question" title="Usage statistics stay in history — remove them on the “Cleanup” tab">
-        delete files?
-      </span>
-      <Button variant="destructive" size="sm" disabled={busy} onClick={remove}>
-        yes
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="runs-delete"
+        aria-label={`Delete files of run ${run.shortId}`}
+        onClick={() => {
+          setError(undefined);
+          setAsking(true);
+        }}
+      >
+        <Icon name="trash-2" size={15} />
       </Button>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => setAsking(false)}>
-        no
-      </Button>
-    </div>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        variant="danger"
+        busy={busy}
+        title="Delete this run’s files?"
+        description={
+          <>
+            The journal, logs and artifacts of <strong>{name}</strong> ({run.shortId}) are removed from disk. This
+            cannot be undone. Its usage statistics stay in history — remove them on the Cleanup screen.
+          </>
+        }
+        confirmLabel={busy ? 'Deleting…' : 'Delete files'}
+        onConfirm={remove}
+      >
+        {error === undefined ? null : (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+      </ConfirmDialog>
+    </>
   );
 }
 
@@ -317,6 +326,22 @@ function setStatusFilter(filters: RunFilters, value: string): RunFilters {
   return { ...filters, status: value };
 }
 
+function setViewFilter(filters: RunFilters, value: RunQuickView | undefined): RunFilters {
+  if (value === undefined) {
+    const { view: _view, ...rest } = filters;
+    return rest;
+  }
+  return { ...filters, view: value };
+}
+
+function setQueryFilter(filters: RunFilters, value: string): RunFilters {
+  if (value === '') {
+    const { query: _query, ...rest } = filters;
+    return rest;
+  }
+  return { ...filters, query: value };
+}
+
 /**
  * Значение пункта «все» в выпадающем списке: Radix не принимает пустую строку
  * значением пункта, и «все» кодируется своим словом, а в состояние фильтра
@@ -335,13 +360,6 @@ const OUTCOME_TITLE: Readonly<Record<string, string>> = {
   failed: 'failed',
 };
 
-/** Судьба записи хранилища расхода — тот же словарь, что на экране уборки. */
-const STATS_TITLE: Readonly<Record<StatsOutcome, string>> = {
-  kept: 'kept',
-  removed: 'removed',
-  missing: 'no record',
-};
-
 /** Прогон в адресе `<проект>/<прогон>` — короткий вид для строки исхода. */
 function runIdOf(address: string): string {
   return address.slice(address.indexOf('/') + 1);
@@ -353,10 +371,9 @@ function runIdOf(address: string): string {
  * жившая внутри неё, не показалась бы никогда. Поэтому её держит `Runs`, а
  * закрывает человек, прочитав.
  *
- * Состав строки — тот же, что на экране уборки (`Cleanup.tsx`): исход файлов и
- * судьба статистики. Второй бейдж не украшение: групповое удаление из списка
- * идёт без снятия статистики (Решение 11), и «kept» в каждой строке —
- * единственное, чем экран это доказывает.
+ * Сводка появляется только при отказах и перечисляет только их: удачное
+ * удаление целиком сказано всплывающим сообщением (с тем, что статистика
+ * осталась, — Решение 11), и таблица из одних «removed» лишь отвлекала бы.
  */
 function RemovalOutcomes({
   summary,
@@ -364,17 +381,17 @@ function RemovalOutcomes({
 }: {
   readonly summary: RemovalSummary;
   readonly onClose: () => void;
-}): JSX.Element {
+}): JSX.Element | null {
+  const failures = failedRemovals(summary);
+  if (failures.length === 0) return null;
   return (
     <Card className="selected-bar">
       <CardHeader>
-        <CardTitle>Freed {fmtBytes(summary.freedBytes)}</CardTitle>
-        <span className="small dim">
-          removed {summary.outcomes.filter((item) => item.outcome === 'removed').length} of{' '}
-          {summary.outcomes.length}
-        </span>
+        <CardTitle>
+          Could not delete {pluralRuns(failures.length)}
+        </CardTitle>
         <Button variant="ghost" size="sm" onClick={onClose}>
-          close
+          Dismiss
         </Button>
       </CardHeader>
       <CardContent>
@@ -382,54 +399,47 @@ function RemovalOutcomes({
           <TableHeader>
             <TableRow>
               <TableHead>Run</TableHead>
-              <TableHead>Files</TableHead>
-              <TableHead>Statistics</TableHead>
+              <TableHead>Outcome</TableHead>
               <TableHead>Reason</TableHead>
-              <TableHead className="num">Size</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {summary.outcomes.map((item) => (
+            {failures.map((item) => (
               <TableRow key={item.address} title={item.address}>
                 <TableCell className="run-id">{runIdOf(item.address)}</TableCell>
                 <TableCell>
-                  <Badge variant={item.outcome === 'removed' ? 'success' : 'outline'}>
-                    {OUTCOME_TITLE[item.outcome] ?? item.outcome}
-                  </Badge>
-                </TableCell>
-                <TableCell>
-                  {item.stats === undefined ? null : (
-                    <Badge variant={item.stats === 'kept' ? 'success' : 'outline'}>{STATS_TITLE[item.stats]}</Badge>
-                  )}
+                  <Badge variant="outline">{OUTCOME_TITLE[item.outcome] ?? item.outcome}</Badge>
                 </TableCell>
                 <TableCell className="small dim">{item.reason ?? ''}</TableCell>
-                <TableCell className="small dim mono num">
-                  {item.sizeBytes === undefined ? '' : fmtBytes(item.sizeBytes)}
-                </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </CardContent>
-      <CardFooter className="small dim">
-        The usage summary of these runs was kept — remove it on the “Cleanup” tab.
-      </CardFooter>
     </Card>
   );
+}
+
+/** Исходы, о которых стоит сказать: всё, кроме удалённого. Удачное удаление сообщает всплывающее сообщение. */
+export function failedRemovals(summary: RemovalSummary): RemovalSummary['outcomes'] {
+  return summary.outcomes.filter((item) => item.outcome !== 'removed');
 }
 
 /**
  * Полоса отмеченного: появляется только при непустой отметке (Решение 8).
  * Объём меряется отдельным запросом по нажатию — тем же ходом, что на экране
  * уборки: отбор по явным адресам, подтверждение с числом и объёмом, удаление
- * одним запросом без снятия статистики (Решения 9, 11).
+ * одним запросом без снятия статистики (Решения 9, 11). Подтверждение — окном
+ * `ConfirmDialog`: вопрос называет число и объём, а не «yes / no» в строке.
  */
 function SelectedBar({
   addresses,
   onDeleted,
+  onClear,
 }: {
   readonly addresses: readonly string[];
   readonly onDeleted: (summary: RemovalSummary) => void;
+  readonly onClear: () => void;
 }): JSX.Element {
   const [selection, setSelection] = useState<RunSelection | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -438,8 +448,8 @@ function SelectedBar({
   // Замер стареет вместе с отметкой: снятый флажок или прогон, ушедший из
   // обзора живым потоком, меняют список адресов — и открытый вопрос «удалить
   // три прогона» перестаёт быть правдой. Подтверждение при этом снимается, а
-  // не переписывается молча: удалять по нажатию «да» надо ровно то, что
-  // названо рядом с ним.
+  // не переписывается молча: удалять по нажатию надо ровно то, что названо
+  // рядом с ним.
   const key = addresses.join('\n');
   useEffect(() => {
     setSelection(undefined);
@@ -464,43 +474,116 @@ function SelectedBar({
     // каталога нет), и, отправляя только измеренное, экран умолчал бы о нём
     // вовсе. Названный явно, он возвращается исходом «уже исчез».
     deleteRuns(addresses)
-      .then(onDeleted)
+      .then((result) => {
+        setSelection(undefined);
+        const removed = result.outcomes.filter((item) => item.outcome === 'removed').length;
+        toast({
+          variant: removed === result.outcomes.length ? 'success' : 'default',
+          title:
+            removed === result.outcomes.length
+              ? `Deleted ${pluralRuns(removed)}`
+              : `Deleted ${removed} of ${pluralRuns(result.outcomes.length)}`,
+          description: `Freed ${fmtBytes(result.freedBytes)}. Usage statistics were kept.`,
+        });
+        onDeleted(result);
+      })
       .catch((failure: Error) => setError(failure.message))
       .finally(() => setBusy(false));
   };
 
   return (
-    <div className="selected-bar">
-      <span>{pluralRuns(addresses.length)} selected</span>
-      {error === undefined ? null : (
+    <div className="selected-bar" role="region" aria-label="Selected runs">
+      <span className="selected-count">{pluralRuns(addresses.length)} selected</span>
+      <Button variant="destructive" size="sm" disabled={busy} onClick={askVolume}>
+        <Icon name="trash-2" size={14} />
+        {busy && selection === undefined ? 'Measuring…' : 'Delete files…'}
+      </Button>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={onClear}>
+        Clear selection
+      </Button>
+      {error === undefined || selection !== undefined ? null : (
         <Alert variant="destructive" className="small">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {selection === undefined ? (
-        <Button variant="outline" size="sm" disabled={busy} onClick={askVolume}>
-          {busy ? 'measuring…' : 'delete selected'}
-        </Button>
-      ) : (
-        <div className="confirm">
-          <span className="question">
-            delete {pluralRuns(selection.count)} and free {fmtBytes(selection.totalBytes)}?
-          </span>
-          <Button variant="destructive" size="sm" disabled={busy} onClick={confirmDelete}>
-            yes
-          </Button>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => setSelection(undefined)}>
-            no
-          </Button>
-        </div>
-      )}
+      <ConfirmDialog
+        open={selection !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setSelection(undefined);
+        }}
+        variant="danger"
+        busy={busy}
+        title={selection === undefined ? 'Delete run files?' : `Delete the files of ${pluralRuns(selection.count)}?`}
+        description={
+          selection === undefined ? undefined : (
+            <>
+              This frees {fmtBytes(selection.totalBytes)} and cannot be undone. Usage statistics of these runs stay in
+              history — remove them on the Cleanup screen.
+            </>
+          )
+        }
+        confirmLabel={busy ? 'Deleting…' : 'Delete files'}
+        onConfirm={confirmDelete}
+      >
+        {error === undefined ? null : (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }
 
 const PAGE_TITLE = 'Runs';
-const PAGE_DESCRIPTION =
-  'Every run across all projects: filter and sort the table, open a run for its jobs and steps, or tick runs to delete their files.';
+const PAGE_DESCRIPTION = 'Every run across all projects. Runs that need your input come first.';
+
+/** Быстрые виды: подпись кнопки и состояние, чьим значком она помечена. */
+const QUICK_VIEWS: readonly { readonly view: RunQuickView; readonly label: string; readonly status: string }[] = [
+  { view: 'needs-you', label: 'Needs you', status: 'waiting' },
+  { view: 'running', label: 'Running', status: 'running' },
+  { view: 'failed', label: 'Failed', status: 'failed' },
+];
+
+const SORT_LABEL: Readonly<Record<SortMetric, string>> = {
+  startedAt: 'Started',
+  duration: 'Duration',
+  cost: 'Est. cost',
+  tokens: 'Tokens',
+};
+
+/** Направление порядка словами величины: у времени — «newest», у денег — «highest». */
+function sortDirectionLabel(metric: SortMetric, direction: 'asc' | 'desc'): string {
+  if (metric === 'startedAt') return direction === 'desc' ? 'newest first' : 'oldest first';
+  if (metric === 'duration') return direction === 'desc' ? 'longest first' : 'shortest first';
+  return direction === 'desc' ? 'highest first' : 'lowest first';
+}
+
+/** Вид списка из адреса страницы; вне браузера (тесты) — вид по умолчанию. */
+function initialView(): RunsViewState {
+  const search = typeof window === 'undefined' ? '' : ((window.location as Location | undefined)?.search ?? '');
+  return parseRunsQuery(search);
+}
+
+/** Нажатие пришлось на собственный элемент управления строки — строка его не перехватывает. */
+function isInteractive(target: EventTarget): boolean {
+  return target instanceof Element && target.closest('a, button, input, label, select, summary, [role="button"]') !== null;
+}
+
+/** Ячейка публикации прогона; пустая помечена — в карточке ширины телефона прочерк места не занимает. */
+function wideCell(text: string | undefined): string {
+  return text === undefined || text.trim() === '' ? 'wide-cell empty' : 'wide-cell';
+}
+
+/** Где прогон сейчас: шаг, на котором ждёт, идёт или отказал, — одной строкой под состоянием. */
+function whereabouts(run: RunOverview): string | undefined {
+  if (run.abandoned) return undefined;
+  const waiting = run.awaiting?.[0];
+  if (waiting !== undefined) return `at ${waiting.step}`;
+  const pointer = run.current ?? run.failure;
+  if (pointer === undefined) return undefined;
+  return pointer.step === undefined ? pointer.job : `${pointer.job} › ${pointer.step}`;
+}
 
 /**
  * Метка прогона, запущенного по расписанию: `schedule` вовремя, `catch-up` —
@@ -521,20 +604,39 @@ export function Runs({
   readonly overview: Overview | undefined;
   readonly navigate: (href: string) => void;
 }): JSX.Element {
-  const now = Date.now();
   const { hidden, setHidden, visible } = useRunColumns();
-  const [filters, setFilters] = useState<RunFilters>(EMPTY_FILTERS);
-  const [order, setOrder] = useState<SortOrder>(DEFAULT_SORT);
+  // Отбор и порядок начинаются с того, что записано в адресе: ссылка на «отказавшие за сегодня» открывает именно их.
+  const [{ filters, order }, setView] = useState<RunsViewState>(initialView);
+  const setFilters = (update: (current: RunFilters) => RunFilters): void =>
+    setView((current) => ({ ...current, filters: update(current.filters) }));
+  const setOrder = (update: (current: SortOrder) => SortOrder): void =>
+    setView((current) => ({ ...current, order: update(current.order) }));
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   // Сводка исходов переживает снятие отметки: см. `RemovalOutcomes`.
   const [summary, setSummary] = useState<RemovalSummary | undefined>(undefined);
   const headerCheckboxRef = useRef<HTMLInputElement>(null);
   const [launching, setLaunching] = useState(false);
 
+  // Адрес следует за видом списка: без записи в историю — «назад» ведёт на прежний экран, а не на прежний фильтр.
+  // Эффект без зависимостей: адрес мог сменить и не этот экран (повторный переход на «Runs» из меню стирает запрос).
+  const queryString = formatRunsQuery({ filters, order });
+  useEffect(() => {
+    const wanted = queryString === '' ? '' : `?${queryString}`;
+    if (window.location.search === wanted) return;
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${wanted}`);
+  });
+
   const projects = overview?.projects ?? [];
   const total = useMemo(() => projects.reduce((sum, project) => sum + project.runs.length, 0), [projects]);
   const filterValues = useMemo(() => collectFilterValues(projects), [projects]);
+  const counts = useMemo(() => countQuickViews(projects), [projects]);
+  // Идущие длительности и «5m ago» тикают сами; без идущих прогонов таймер нужен лишь изредка — ради относительного времени.
+  const now = useNow(counts.running + counts['needs-you'] > 0 ? 1000 : 30_000, true);
   const rows = useMemo(() => viewRuns(projects, filters, order, now), [projects, filters, order, now]);
+  // Колонка публикаций, пустая во всех показанных строках, — столбец тире: она
+  // появляется сама, как только хоть один прогон что-то опубликует.
+  const showDescription = visible('description') && rows.some((row) => (row.run.description ?? '') !== '');
+  const showResult = visible('result') && rows.some((row) => (row.run.result ?? '') !== '');
   // Путь проекта по ключу — для подписи пункта фильтра: заголовком последний
   // сегмент, полный путь подсказкой (тот же вид, что у колонки).
   const projectPaths = useMemo(
@@ -577,7 +679,8 @@ export function Runs({
     );
   }
   const newRun = (
-    <Button size="sm" onClick={() => setLaunching(true)}>
+    <Button variant="primary" onClick={() => setLaunching(true)}>
+      <Icon name="plus" size={15} />
       New run
     </Button>
   );
@@ -592,7 +695,8 @@ export function Runs({
           title="No runs yet"
           description={
             <>
-              Start one with <code>burnex run</code> — it appears here as soon as the daemon sees it.
+              Start one here with <strong>New run</strong>, or from a project folder with{' '}
+              <code>burnex run &lt;pipeline.yml&gt;</code> — it appears in this list as soon as the daemon sees it.
             </>
           }
         />
@@ -604,15 +708,16 @@ export function Runs({
   // выбранный порядок по стоимости так же уводит список от того, что человек
   // увидел, открыв вкладку, и вернуться к умолчанию он должен одним действием,
   // а не угадыванием, какой заголовок нажать.
-  const isDefaultView =
-    filters.project === undefined &&
-    filters.pipeline === undefined &&
-    filters.status === undefined &&
-    order.metric === DEFAULT_SORT.metric &&
-    order.direction === DEFAULT_SORT.direction;
-  const resetView = (): void => {
-    setFilters(EMPTY_FILTERS);
-    setOrder(DEFAULT_SORT);
+  const isDefaultView = queryString === '';
+  const resetView = (): void => setView({ filters: EMPTY_FILTERS, order: DEFAULT_SORT });
+
+  // Вся строка открывает прогон: целиться в название незачем. Свои элементы
+  // управления строки нажатие не перехватывает, выделение текста — тоже.
+  const openRow = (event: MouseEvent<HTMLTableRowElement>, href: string | undefined): void => {
+    if (href === undefined || event.defaultPrevented || event.button !== 0 || isInteractive(event.target)) return;
+    if ((window.getSelection()?.toString() ?? '') !== '') return;
+    if (event.metaKey || event.ctrlKey) window.open(href, '_blank', 'noopener');
+    else navigate(href);
   };
 
   const toggleOne = (address: string): void => {
@@ -652,34 +757,55 @@ export function Runs({
 
   return (
     <>
-      <PageHeader
-        title={PAGE_TITLE}
-        description={PAGE_DESCRIPTION}
-        actions={
-          <>
-            {isDefaultView ? null : (
-              <>
-                {/* Число показанных — про сужение: при одном лишь ином порядке
-                    состав списка тот же, и «showing 12 of 12» ничего не сообщает. */}
-                {rows.length === total ? null : (
-                  <span className="small dim">
-                    showing {rows.length} of {total}
-                  </span>
-                )}
-                <Button variant="ghost" size="sm" onClick={resetView} title="Clear filters and return to newest first">
-                  reset
-                </Button>
-              </>
-            )}
-            {newRun}
-          </>
-        }
-      />
+      <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} actions={newRun} />
       {launchDialog}
       <VersionSkewBanner overview={overview} />
 
+      <div className="runs-views" role="group" aria-label="Quick views">
+        <button
+          type="button"
+          className={filters.view === undefined ? 'runs-view selected' : 'runs-view'}
+          aria-pressed={filters.view === undefined}
+          onClick={() => setFilters((current) => setViewFilter(current, undefined))}
+        >
+          All
+          <span className="runs-view-count">{total}</span>
+        </button>
+        {QUICK_VIEWS.map(({ view, label, status }) => (
+          <button
+            key={view}
+            type="button"
+            className={[
+              'runs-view',
+              filters.view === view ? 'selected' : '',
+              view === 'needs-you' && counts[view] > 0 ? 'attention' : '',
+            ]
+              .filter((name) => name !== '')
+              .join(' ')}
+            aria-pressed={filters.view === view}
+            onClick={() => setFilters((current) => setViewFilter(current, current.view === view ? undefined : view))}
+          >
+            <StatusIcon kind={statusKindOf(status)} size={14} />
+            {label}
+            <span className="runs-view-count">{counts[view]}</span>
+          </button>
+        ))}
+      </div>
+
       <div className="filters">
-        <RunColumns hidden={hidden} setHidden={setHidden} />
+        <div className="runs-search">
+          <Icon name="search" size={14} />
+          <Input
+            type="search"
+            aria-label="Search runs"
+            placeholder="Search pipeline, run id, project…"
+            value={filters.query ?? ''}
+            onChange={(event) => {
+              const value = event.target.value;
+              setFilters((current) => setQueryFilter(current, value));
+            }}
+          />
+        </div>
         <Select
           value={filters.project ?? ALL}
           onValueChange={(value) => setFilters((current) => setProjectFilter(current, fromSelectValue(value)))}
@@ -726,11 +852,47 @@ export function Runs({
             <SelectItem value={ALL}>All statuses</SelectItem>
             {statusOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
-                {option.label}
+                {statusLabel(option.value)}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {/* Порядок списком — для ширины телефона, где шапки таблицы с её кнопками нет. */}
+        <Select
+          value={`${order.metric}:${order.direction}`}
+          onValueChange={(value) => {
+            const [metric, direction] = value.split(':');
+            setOrder(() => ({ metric: metric as SortMetric, direction: direction === 'asc' ? 'asc' : 'desc' }));
+          }}
+        >
+          <SelectTrigger aria-label="Sort by" className="runs-sort">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.keys(SORT_LABEL) as SortMetric[]).flatMap((metric) =>
+              (['desc', 'asc'] as const).map((direction) => (
+                <SelectItem key={`${metric}:${direction}`} value={`${metric}:${direction}`}>
+                  {SORT_LABEL[metric]}, {sortDirectionLabel(metric, direction)}
+                </SelectItem>
+              )),
+            )}
+          </SelectContent>
+        </Select>
+        <RunColumns hidden={hidden} setHidden={setHidden} />
+        {isDefaultView ? null : (
+          <span className="filters-summary">
+            {/* Число показанных — про сужение: при одном лишь ином порядке
+                состав списка тот же, и «12 of 12» ничего не сообщает. */}
+            {rows.length === total ? null : (
+              <span className="small dim" role="status">
+                {rows.length} of {total}
+              </span>
+            )}
+            <Button variant="ghost" size="sm" onClick={resetView}>
+              Reset
+            </Button>
+          </span>
+        )}
       </div>
 
       {summary === undefined ? null : (
@@ -741,18 +903,25 @@ export function Runs({
         <SelectedBar
           addresses={[...selected]}
           onDeleted={(result) => {
-            setSummary(result);
+            // Таблица — только об отказах: удачное удаление целиком сказано всплывающим сообщением.
+            setSummary(failedRemovals(result).length === 0 ? undefined : result);
             setSelected(new Set());
           }}
+          onClear={() => setSelected(new Set())}
         />
       )}
 
       {rows.length === 0 ? (
         <EmptyState
-          title="No runs match the filters"
+          title={filters.view === 'needs-you' && queryString === 'view=needs-you' ? 'Nothing needs you right now' : 'No runs match'}
+          description={
+            filters.view === 'needs-you' && queryString === 'view=needs-you'
+              ? 'Runs that stop to wait for your decision show up here.'
+              : 'Try a different search or clear the filters.'
+          }
           action={
-            <Button variant="outline" size="sm" onClick={resetView}>
-              Clear filters
+            <Button variant="secondary" size="sm" onClick={resetView}>
+              Show all runs
             </Button>
           }
         />
@@ -773,20 +942,32 @@ export function Runs({
               <TableHead hidden={!visible('project')}>Project</TableHead>
               <TableHead hidden={!visible('name')}>Name</TableHead>
               <TableHead hidden={!visible('status')}>Status</TableHead>
-              <TableHead hidden={!visible('description')}>Description</TableHead>
-              <TableHead hidden={!visible('result')}>Result</TableHead>
+              <TableHead hidden={!showDescription}>Description</TableHead>
+              <TableHead hidden={!showResult}>Result</TableHead>
               {visible('startedAt') && <SortHeader label="Started" metric="startedAt" order={order} onSort={onSort} />}
               {visible('duration') && <SortHeader label="Duration" metric="duration" order={order} onSort={onSort} className="num" />}
-              {visible('cost') && <SortHeader label="Cost" metric="cost" order={order} onSort={onSort} className="num" />}
+              {visible('cost') && <SortHeader label="Est. cost" metric="cost" order={order} onSort={onSort} className="num" />}
               {visible('tokens') && <SortHeader label="Tokens" metric="tokens" order={order} onSort={onSort} className="num" />}
-              <TableHead />
+              <TableHead>
+                <span className="sr-only">Actions</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((row) => {
               const run = row.run;
+              const state = runState(run);
+              const href = hrefForTarget(RUN_TARGET, { projectKey: row.projectKey, runId: run.runId });
+              const where = whereabouts(run);
+              const rowClass = [
+                href === undefined ? '' : 'clickable',
+                state === 'waiting' ? 'needs-you' : '',
+                selected.has(row.address) ? 'selected' : '',
+              ]
+                .filter((name) => name !== '')
+                .join(' ');
               return (
-                <TableRow key={row.address}>
+                <TableRow key={row.address} className={rowClass} onClick={(event) => openRow(event, href)}>
                   <TableCell className="check-cell">
                     {canRemove(run) ? (
                       <input
@@ -812,7 +993,7 @@ export function Runs({
                         : lastPathSegment(row.projectPath)}
                     </span>
                   </TableCell>
-                  <TableCell hidden={!visible('name')}>
+                  <TableCell hidden={!visible('name')} className="name-cell">
                     {/* Маршрут страницы прогона отключён — строка остаётся
                         на месте не-ссылкой с названной причиной, общим видом
                         витрины (`ui-routes`, Решение 8). */}
@@ -831,9 +1012,9 @@ export function Runs({
                       <div className="run-id">{run.shortId}</div>
                     </TargetLink>
                   </TableCell>
-                  <TableCell hidden={!visible('status')}>
+                  <TableCell hidden={!visible('status')} className="status-cell">
                     <div className="marks">
-                      <Badge variant={statusBadgeVariant(run.status)}>{run.status ?? 'unknown'}</Badge>
+                      <StatusBadge status={state} />
                       {run.swept ? <Badge>swept</Badge> : null}
                       {run.filesGone ? <Badge>files gone</Badge> : null}
                       <TriggerBadge trigger={run.trigger} />
@@ -845,22 +1026,41 @@ export function Runs({
                       ) : run.unreadable ? (
                         <Badge>unreadable</Badge>
                       ) : null}
-                      {run.abandoned ? <Badge>abandoned</Badge> : null}
                       {run.wakeAt === undefined ? null : (
-                        <Badge title={`sleeping until ${fmtTime(run.wakeAt)}`}>sleeping</Badge>
+                        <Badge>sleeping until {fmtTime(run.wakeAt)}</Badge>
                       )}
                     </div>
+                    {where === undefined ? null : <div className="run-where">{where}</div>}
+                    {/* Отказ уже продолжен возобновлением — тихой строкой, а не вторым бейджем. */}
+                    {run.continuedIn === undefined ? null : (
+                      <div className="run-where" title={run.continuedIn}>
+                        continued in <span className="mono">{run.continuedIn.slice(run.continuedIn.lastIndexOf('-') + 1)}</span>
+                      </div>
+                    )}
                   </TableCell>
-                  <TableCell hidden={!visible('description')}><RunPublication text={run.description} /></TableCell>
-                  <TableCell hidden={!visible('result')}><RunPublication text={run.result} /></TableCell>
-                  <TableCell hidden={!visible('startedAt')} className="small">{fmtTime(run.startedAt)}</TableCell>
-                  <TableCell hidden={!visible('duration')} className="num">{fmtDuration(runDuration(run, now))}</TableCell>
-                  <TableCell hidden={!visible('cost')} className="num"><Cost usd={run.usage?.costUsd ?? null} source={run.usage?.costSource} asOf={run.usage?.costCatalogAsOf} /></TableCell>
-                  <TableCell hidden={!visible('tokens')} className="num">
+                  <TableCell hidden={!showDescription} className={wideCell(run.description)}><RunPublication text={run.description} /></TableCell>
+                  <TableCell hidden={!showResult} className={wideCell(run.result)}><RunPublication text={run.result} /></TableCell>
+                  <TableCell hidden={!visible('startedAt')} className="meta-cell" data-label="Started">
+                    {run.startedAt === undefined ? (
+                      fmtRelative(undefined, now)
+                    ) : (
+                      // Относительное время читается быстрее; точный момент — в подсказке и в `datetime`.
+                      <time dateTime={run.startedAt} title={fmtTime(run.startedAt)}>
+                        {fmtRelative(run.startedAt, now)}
+                      </time>
+                    )}
+                  </TableCell>
+                  <TableCell hidden={!visible('duration')} className="num meta-cell" data-label="Duration">{fmtDuration(runDuration(run, now))}</TableCell>
+                  <TableCell hidden={!visible('cost')} className="num meta-cell" data-label="Est. cost">{run.usage?.costUsd === 0 || run.usage?.costUsd === null || run.usage?.costUsd === undefined ? <span className="dim">—</span> : <Cost usd={run.usage?.costUsd ?? null} source={run.usage?.costSource} asOf={run.usage?.costCatalogAsOf} />}</TableCell>
+                  <TableCell hidden={!visible('tokens')} className="num meta-cell" data-label="Tokens">
                     <TokenCell run={run} />
                   </TableCell>
-                  <TableCell className="num">
-                    <DeleteCell address={row.address} run={run} />
+                  <TableCell className="num actions-cell">
+                    {isAliveRun(run) ? (
+                      <CancelRunButton address={row.address} compact shortId={run.shortId} />
+                    ) : (
+                      <DeleteCell address={row.address} run={run} />
+                    )}
                   </TableCell>
                 </TableRow>
               );

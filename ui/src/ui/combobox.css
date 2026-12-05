@@ -3,19 +3,22 @@
 .sc-combobox-input {
   flex: 1;
   min-width: 0;
+  min-height: var(--control-height);
   font: inherit;
-  font-size: .86rem;
+  font-size: var(--text-base);
   background: var(--card);
   border: 1px solid var(--input);
   border-right: none;
   border-radius: var(--radius) 0 0 var(--radius);
   color: var(--foreground);
-  padding: .2rem .4rem;
+  padding: .2rem .6rem;
 }
 .sc-combobox-input--mono { font-family: var(--mono); }
-.sc-combobox-input:focus { outline: 2px solid var(--ring); outline-offset: -1px; }
+.sc-combobox-input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .sc-combobox-input::placeholder { color: var(--muted-foreground); }
 .sc-combobox-toggle {
+  display: inline-flex;
+  align-items: center;
   font: inherit;
   font-size: .75rem;
   padding: 0 .45rem;
@@ -28,7 +31,7 @@
 .sc-combobox-toggle:disabled { opacity: .5; cursor: default; }
 .sc-combobox-list {
   position: absolute;
-  z-index: 50;
+  z-index: var(--z-popover);
   top: calc(100% + 4px);
   left: 0;
   right: 0;
@@ -53,7 +56,7 @@
   cursor: pointer;
 }
 .sc-combobox-option[data-highlighted] { background: var(--accent); color: var(--accent-foreground); }
-.sc-combobox-option-check { width: .8rem; flex: none; color: var(--primary); }
+.sc-combobox-option-check { width: .8rem; flex: none; display: inline-flex; align-items: center; min-height: 1.3rem; color: var(--accent-foreground); }
 .sc-combobox-option-text { display: flex; flex-direction: column; min-width: 0; }
 .sc-combobox-option-label { font-family: var(--mono); overflow-wrap: anywhere; }
 .sc-combobox-option-description { font-size: .76rem; color: var(--muted-foreground); }

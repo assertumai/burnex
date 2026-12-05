@@ -1,0 +1,8 @@
+name: implement-review-verify
+description: реализация с проверкой, ревью свежим агентом, починка находок, финальная проверка и решение человека
+pipeline: .burnex/pipelines/implement-review-verify.yml
+next:
+  - "burnex lint .burnex/pipelines/implement-review-verify.yml --input task=\"…\"   проверить, ничего не запуская"
+  - "burnex run  .burnex/pipelines/implement-review-verify.yml --input task=\"добавь экспорт отчёта в CSV\""
+  - "входы: task (обязателен), check — команда проверки (npm test), review_rounds (2), gate — спросить человека в конце (true)"
+  - "решение в конце: burnex decide <прогон> — или кнопкой на странице прогона в burnex up"

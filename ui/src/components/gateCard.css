@@ -1,0 +1,116 @@
+/*
+ * Карточка ожидания решения: полоса тона «ждёт человека» слева, вопрос
+ * крупно, исходы — радиогруппа из крупных строк с эффектом на каждой.
+ */
+.gate-card {
+  border: 1px solid var(--tone-attention);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: .8rem 1rem .9rem;
+  margin: 0 0 .9rem;
+}
+.gate-head { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.gate-meta { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.gate-deadline.urgent { color: var(--status-failed); font-weight: 600; }
+.gate-question { font-size: 1.05rem; font-weight: 600; line-height: 1.35; margin: .55rem 0 .15rem; overflow-wrap: anywhere; }
+.gate-context { color: var(--muted-foreground); overflow-wrap: anywhere; }
+.gate-context a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.gate-context a:hover { color: var(--foreground); }
+/* Метка мёртвого процесса стоит под адресом шага, а не вместо него. */
+.gate-card .decision-abandoned { margin: .6rem 0 0; }
+.decision-abandoned code { display: block; margin-top: .2rem; overflow-wrap: anywhere; }
+.decision-step-select { min-width: 12rem; max-width: 100%; }
+
+.gate-outcomes { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .5rem; margin-top: .75rem; }
+.gate-outcome {
+  display: flex;
+  gap: .55rem;
+  align-items: flex-start;
+  text-align: left;
+  font: inherit;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: .55rem .7rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.gate-outcome:hover:not(:disabled) { border-color: var(--foreground); }
+.gate-outcome:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.gate-outcome:disabled { opacity: .55; cursor: default; }
+.gate-outcome.checked { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--card); }
+.gate-outcome.effect-reject.checked { border-color: var(--destructive); box-shadow: inset 0 0 0 1px var(--destructive); }
+/* Отметка радиокнопки: выбранная залита — выбор виден не одной рамкой. */
+.gate-outcome-mark {
+  flex: none;
+  width: .95rem;
+  height: .95rem;
+  margin-top: .18rem;
+  border-radius: 99px;
+  border: 1.5px solid var(--muted-foreground);
+  background: var(--card);
+}
+.gate-outcome.checked .gate-outcome-mark { border-color: var(--primary); background: radial-gradient(circle, var(--primary) 0 45%, var(--card) 50%); }
+.gate-outcome.effect-reject.checked .gate-outcome-mark { border-color: var(--destructive); background: radial-gradient(circle, var(--destructive) 0 45%, var(--card) 50%); }
+.gate-outcome-body { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.gate-outcome-label { font-weight: 600; overflow-wrap: anywhere; }
+.gate-outcome-effect { font-size: .8rem; color: var(--muted-foreground); }
+.gate-outcome-effect b { color: var(--foreground); font-weight: 600; }
+.gate-outcome.effect-reject .gate-outcome-effect b { color: var(--destructive); }
+
+/*
+ * Варианты выбора — один спокойный список над исходами, а не ещё ряд
+ * карточек: строки разделены тонкой линией, выбранная подсвечена фоном и
+ * полосой слева. Пояснение тише и не длиннее двух строк, у выбранной — целиком.
+ */
+.gate-choices {
+  display: flex;
+  flex-direction: column;
+  margin-top: .75rem;
+  max-width: 46rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.gate-choice {
+  display: flex;
+  gap: .55rem;
+  align-items: flex-start;
+  text-align: left;
+  font: inherit;
+  color: var(--foreground);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  padding: .5rem .75rem;
+  cursor: pointer;
+}
+.gate-choice:first-child { border-top: 0; }
+.gate-choice:hover:not(:disabled) { background: var(--muted); }
+.gate-choice:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.gate-choice:disabled { opacity: .55; cursor: default; }
+.gate-choice.checked { background: var(--accent); box-shadow: inset 3px 0 0 var(--primary); }
+.gate-choice.checked .gate-outcome-mark { border-color: var(--primary); background: radial-gradient(circle, var(--primary) 0 45%, var(--card) 50%); }
+.gate-choice-label { font-weight: 600; overflow-wrap: anywhere; }
+.gate-choice-description {
+  font-size: .8rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gate-choice.checked .gate-choice-description { display: block; overflow: visible; }
+
+.gate-form { display: flex; flex-direction: column; gap: .55rem; margin-top: .75rem; }
+.gate-field { display: flex; flex-direction: column; gap: .2rem; }
+.gate-field-label { font-size: .8rem; font-weight: 600; }
+.gate-reason { width: 100%; max-width: 40rem; box-sizing: border-box; resize: vertical; font-family: inherit; }
+
+.gate-actions { display: flex; gap: .7rem; align-items: center; flex-wrap: wrap; margin-top: .8rem; }
+.gate-submit.sc-button { padding: .35rem .9rem; }
+.gate-sent:empty { display: none; }
+.gate-card > .sc-alert { margin: .7rem 0 0; }

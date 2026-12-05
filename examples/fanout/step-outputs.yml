@@ -1,0 +1,20 @@
+# Выход шага внутри работы: шаг report читает структурированный выход шага
+# count той же работы через ${steps.count.output.<поле>}. Подстановка
+# раскрывается прямо перед шагом report; линт сверяет, что шаг count выше,
+# объявляет output_schema и поле в ней есть.
+#
+#   burnex run examples/fanout/step-outputs.yml
+version: 1
+kind: pipeline
+name: fanout-step-outputs
+budget: { wallclock: 10m }
+jobs:
+  stats:
+    steps:
+      - id: count
+        run: [sh, -c, 'echo "{\"lang\":\"ru\",\"words\":3}"']
+        output_schema: schemas/count.json
+        timeout: 1m
+      - id: report
+        run: [echo, "язык ${steps.count.output.lang}: слов ${steps.count.output.words}"]
+        timeout: 1m

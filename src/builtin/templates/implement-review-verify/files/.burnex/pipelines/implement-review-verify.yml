@@ -1,0 +1,109 @@
+# Реализация → ревью свежим агентом → починка находок → финальная проверка →
+# решение человека. Каждое «готово» подтверждает движок: проверка — кодом
+# возврата команды check, ревью — структурированным вердиктом по схеме, итог
+# — человеком, который видит сводку изменений.
+#
+#   burnex run .burnex/pipelines/implement-review-verify.yml --input task="добавь экспорт отчёта в CSV"
+#   burnex run ... --input gate=false          # без решения человека в конце
+#
+# Работа идёт в каталоге запуска (workspace по умолчанию — cwd), чтобы
+# проверке были доступны зависимости и сборка проекта.
+version: 1
+kind: pipeline
+name: implement-review-verify
+
+inputs:
+  task: { type: string, required: true }
+  check: { type: string, default: "npm test" }
+  review_rounds: { type: int, default: 2 }
+  gate: { type: bool, default: true }
+
+budget:
+  cost: $25
+  wallclock: 2h
+
+# Ревью и починка — проходами: ревьюер смотрит снова, пока починка что-то
+# меняла. Проход с починкой на последнем разрешённом круге — отказ цикла: не
+# перепроверенная правка зелёной не считается.
+loops:
+  review-fix:
+    jobs: [review, fix]
+    while: "jobs.fix.status == 'success'"
+    max_iterations: ${inputs.review_rounds}
+    cost: 10
+
+jobs:
+  implement:
+    description: Реализовать задачу, пока проверка не пройдёт
+    budget: { cost: $10, wallclock: 1h }
+    until:
+      max_iterations: 3
+      check:
+        - cmd: ${inputs.check}
+    steps:
+      - id: code
+        # Агент не назван — defaults.agent конфигурации. Словарь
+        # permissions.mode бэкендовый: acceptEdits у Claude Code, у Codex —
+        # workspace-write.
+        model_tier: balance
+        prompt: file:../prompts/irv-implement.md
+        permissions: { mode: acceptEdits }
+        timeout: 40m
+        budget: { tokens: 4M }
+
+  review:
+    description: Ревью изменений свежим агентом, не видевшим реализацию
+    needs: [implement]
+    output: { from: inspect }
+    steps:
+      - id: inspect
+        # Отдельная работа — отдельная сессия: ревьюер не помнит рассуждений
+        # имплементатора. Второй бэкенд для ревью: agent: codex и плагин
+        # burnex/backends/codex в .burnex/config.yml; панель из нескольких
+        # ревьюеров — шаг review: со стратегией (docs/pipeline-format.md).
+        model_tier: deep
+        prompt: file:../prompts/irv-review.md
+        output_schema: ../schemas/irv-review.json
+        permissions: { allow: [Read, Grep, Glob, "Bash(git diff*)", "Bash(git status*)"], enforce: strict }
+        timeout: 20m
+        budget: { tokens: 1500k }
+
+  fix:
+    description: Починить находки ревью
+    needs: [review]
+    if: "jobs.review.output.verdict == 'changes_requested'"
+    budget: { cost: $5, wallclock: 40m }
+    until:
+      max_iterations: 2
+      check:
+        - cmd: ${inputs.check}
+    steps:
+      - id: repair
+        model_tier: balance
+        prompt: file:../prompts/irv-fix.md
+        permissions: { mode: acceptEdits }
+        timeout: 30m
+        budget: { tokens: 3M }
+
+  verify:
+    description: Финальная проверка — движком, а не словами агента
+    needs: [review, fix]
+    steps:
+      - id: check
+        run: ${inputs.check}
+        timeout: 20m
+        expect: [{ exit_code: 0 }]
+
+  gate:
+    description: Человек принимает результат, видя сводку изменений
+    needs: [verify]
+    if: "inputs.gate"
+    steps:
+      - id: accept
+        decision:
+          prompt: "Задача: ${inputs.task} — принять изменения?"
+          outcomes:
+            accept: continue
+            reject: { effect: reject, label: Отклонить }
+          show:
+            - diff: true

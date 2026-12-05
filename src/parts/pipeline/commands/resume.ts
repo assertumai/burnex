@@ -1,15 +1,19 @@
 import { resolveConfig, type Config } from '../config/resolve.js';
 import { resolveConfigWithAgent } from '../config/agentOverride.js';
 import type { Registry } from '../../../kernel/registry.js';
-import { ExitCode, isBurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
+import { BurnexError, ExitCode, isBurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { findProjectRoot, shortRunId, type RunPaths } from '../run/journal/paths.js';
 import type { PipelineCommandEnv } from '../contract.js';
-import { resolveRun } from '../run/journal/reader.js';
+import { isRunAlive, readManifestSoft, resolveRun } from '../run/journal/reader.js';
+import { reconcileRun, settleOrphanServices } from '../run/journal/recover.js';
 import { describePlan, planResume, readSourceRun } from '../run/resumePlan.js';
 import { runPipeline } from '../run/runner.js';
+import { cancelOnSignals } from '../run/signals.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
 import { formatDiagnostic } from './lint.js';
+import { createRunNotifier } from '../notify/runEvents.js';
+import type { Event } from '../run/journal/schema.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
 
 /**
@@ -38,6 +42,8 @@ export async function continueRestartChain(
    * звене, стоящем на шаге решения, которое ждёт бессрочно.
    */
   signal?: AbortSignal,
+  /** Наблюдатель уведомлений команды, начавшей цепочку: звенья — тоже её прогоны. */
+  onEvent?: (event: Event) => void,
 ): Promise<ExitCodeValue> {
   const projectRoot = findProjectRoot(cwd);
   const source = readSourceRun(sourcePaths);
@@ -59,6 +65,7 @@ export async function continueRestartChain(
     cwd,
     ...(registry === undefined ? {} : { registry }),
     ...(signal === undefined ? {} : { signal }),
+    ...(onEvent === undefined ? {} : { onEvent }),
     resume: { plan, source },
   });
 
@@ -66,7 +73,7 @@ export async function continueRestartChain(
   write(`журнал: ${result.journal.paths.dir}`);
 
   if (result.restart !== undefined) {
-    return continueRestartChain(result.restart.from, result.journal.paths, baseConfig, cwd, write, registry, signal);
+    return continueRestartChain(result.restart.from, result.journal.paths, baseConfig, cwd, write, registry, signal, onEvent);
   }
   return result.exitCode;
 }
@@ -100,6 +107,21 @@ export async function runResumeCommand(
 
   try {
     const sourcePaths = resolveRun(baseConfig.runs.root, projectRoot, args.positional[0]);
+    // Прогон, чей процесс исчез, не записав исхода, получает его здесь: план
+    // возобновления строится по терминальному состоянию. А прогон с живым
+    // владельцем возобновлять нельзя — второй процесс работал бы в тех же
+    // рабочих деревьях одновременно с первым. Пробный запуск ничего не
+    // исполняет и отказа не заслуживает.
+    reconcileRun(sourcePaths, Date.now(), write);
+    if (args.flags['dry-run'] !== true && isRunAlive(sourcePaths)) {
+      const pid = readManifestSoft(sourcePaths).manifest?.pid;
+      throw new BurnexError(
+        `Прогон ${shortRunId(sourcePaths.runId)} ещё исполняется${pid === undefined ? '' : ` (процесс ${pid})`} — возобновить можно только остановленный прогон`,
+        {
+          hint: `Дождитесь его конца или остановите процесс${pid === undefined ? '' : ` (kill ${pid})`}; состояние: burnex status --run ${shortRunId(sourcePaths.runId)}`,
+        },
+      );
+    }
     const source = readSourceRun(sourcePaths);
     const config = configForSource(baseConfig, source.manifest.agent_override, cwd, registry);
 
@@ -127,10 +149,13 @@ export async function runResumeCommand(
     // Отмена — тем же приёмом, что у `burnex run`: возобновлённый прогон
     // останавливается на шаге решения так же, как первый, и выйти из него
     // Ctrl-C обязан так же.
+    // Сервисы оборванного прогона, снятые сверкой выше, должны освободить
+    // свои порты до того, как возобновлённый прогон поднимет их заново.
+    await settleOrphanServices();
     const controller = new AbortController();
-    const onSignal = (): void => controller.abort();
-    process.once('SIGINT', onSignal);
-    process.once('SIGTERM', onSignal);
+    const releaseSignals = cancelOnSignals(controller);
+    // Возобновлённый прогон — такой же прогон: о решении и итоге сообщает он сам.
+    const notifier = createRunNotifier({ config, projectRoot, report: write });
 
     try {
       const result = await runPipeline({
@@ -140,6 +165,7 @@ export async function runResumeCommand(
         cwd,
         ...(registry === undefined ? {} : { registry }),
         signal: controller.signal,
+        ...(notifier === undefined ? {} : { onEvent: notifier.onEvent }),
         resume: { plan, source },
       });
 
@@ -147,7 +173,9 @@ export async function runResumeCommand(
       write(`журнал: ${result.journal.paths.dir}`);
 
       if (result.restart !== undefined) {
-        return continueRestartChain(
+        // `await` держит обработчики сигналов и уведомитель до конца цепочки
+        // (см. тот же вызов в `run.ts`).
+        return await continueRestartChain(
           result.restart.from,
           result.journal.paths,
           baseConfig,
@@ -155,12 +183,13 @@ export async function runResumeCommand(
           write,
           registry,
           controller.signal,
+          notifier?.onEvent,
         );
       }
       return result.exitCode;
     } finally {
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
+      await notifier?.settle();
+      releaseSignals();
     }
   } catch (error) {
     if (!isBurnexError(error)) throw error;
@@ -188,6 +217,10 @@ export const row = commandRow<PipelineCommandEnv>(
         set: { kind: 'keyValue', description: 'переопределить вход: --set имя=значение' },
         'dry-run': { kind: 'boolean', description: 'показать план, ничего не исполняя' },
       },
+      group: 'continue',
+      order: 1,
+      requiredPositional: 0,
+      examples: ['burnex resume', 'burnex resume 3f9a1c --from build/check', 'burnex resume --dry-run'],
     },
     run: (args, io, env) => runResumeCommand(args, io.out, env.cwd, env.registry, env.config),
   },

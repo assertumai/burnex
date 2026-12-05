@@ -81,7 +81,7 @@ function overview(extra: Partial<PackagesOverview> = {}): PackagesOverview {
 }
 
 function section(html: string, title: string): string {
-  const start = html.indexOf(`aria-label="${title}"`);
+  const start = html.indexOf(`class="sc-section-title">${title}<`);
   assert.notEqual(start, -1, title);
   const next = html.indexOf('<section', start + 1);
   return next === -1 ? html.slice(start) : html.slice(start, next);
@@ -91,7 +91,7 @@ describe('Packages: разметка по ответу API', () => {
   const html = renderToStaticMarkup(<PackagesList overview={overview()} />);
 
   it('секции Project и Home идут в порядке поиска, пакеты — в своём слое', () => {
-    assert.ok(html.indexOf('aria-label="Project"') < html.indexOf('aria-label="Home"'));
+    assert.ok(html.indexOf('sc-section-title">Project<') < html.indexOf('sc-section-title">Home<'));
     const project = section(html, 'Project');
     assert.ok(project.includes('/work/.burnex/packages/hello'));
     assert.ok(!project.includes('/home/me/.burnex/packages/broken'));
@@ -99,7 +99,7 @@ describe('Packages: разметка по ответу API', () => {
   });
 
   it('карточка: имя, версия, описание, каталог и статусы с причиной и затенением', () => {
-    for (const text of ['0.2.0', 'Пример пакета', 'in effect', 'shadowed', 'broken']) assert.ok(html.includes(text), text);
+    for (const text of ['0.2.0', 'Пример пакета', 'In effect', 'Shadowed', 'Broken']) assert.ok(html.includes(text), text);
     assert.ok(html.includes('package.yml: YAML не разобран'));
     assert.ok(html.includes('Shadowed by a project package'));
   });
@@ -144,6 +144,14 @@ describe('Packages: пустой слой и ошибка плагинов', () 
     assert.equal(html.split('No packages').length - 1, 2);
     assert.ok(html.includes('/work/.burnex/packages'));
     assert.ok(html.includes('/home/me/.burnex/packages'));
+  });
+
+  it('секции слоёв со счётчиком; пустой слой — компактное пустое состояние с каталогом в <code>', () => {
+    const html = renderToStaticMarkup(<PackagesList overview={overview({ packages: [], problems: [] })} />);
+    assert.equal(html.split('sc-empty--compact').length - 1, 2);
+    assert.ok(html.includes('<code>/work/.burnex/packages</code>'));
+    const full = renderToStaticMarkup(<PackagesList overview={overview()} />);
+    assert.match(full, /sc-section-title">Project<span class="sc-section-count">2</);
   });
 
   it('pluginsError — отдельным предупреждением, остальное показывается', () => {

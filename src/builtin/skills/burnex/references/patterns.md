@@ -16,6 +16,11 @@ the structure is what makes the run trustworthy.
 6. [Unattended run: skip, wait, triage](#6-unattended-run-skip-wait-triage)
 7. [Deterministic sandwich around an agent](#7-deterministic-sandwich-around-an-agent)
 8. [Reusable job with parameters](#8-reusable-job-with-parameters)
+9. [Human feedback loop](#9-human-feedback-loop)
+10. [Human feedback loop with evidence](#10-human-feedback-loop-with-evidence)
+11. [Matrix fan-out for locales or variants](#11-matrix-fan-out-for-locales-or-variants)
+12. [Preview service during a gate](#12-preview-service-during-a-gate)
+13. [Product from a prompt](#13-product-from-a-prompt)
 
 ## 1. Fix until a command is green
 
@@ -458,3 +463,326 @@ jobs:
 `.burnex/config.yml` ([config.md](config.md)), so the job carries no
 stack-specific command and moves between repositories unchanged. The prompt
 file reads the goal as `${params.goal}`.
+
+## 9. Human feedback loop
+
+A person looks at the result and either accepts it or sends it back *with
+their own words*, as many times as needed. A `decision` whose "again" outcome
+has effect `continue` is the entry point of a `loops` group; the reason given
+to `burnex decide` becomes the next job's task.
+
+```yaml
+version: 1
+kind: pipeline
+name: feedback-loop
+budget: { tokens: 3M, wallclock: 3h }
+loops:
+  rounds:
+    jobs: [review, polish]
+    while: "jobs.review.output.outcome == 'again'"
+    max_iterations: 5
+    cost: 20
+jobs:
+  build:
+    steps:
+      - id: make
+        run: [npm, run, build]
+        timeout: 10m
+        expect: [{ exit_code: 0 }]
+  review:
+    needs: [build]
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: "Try the build. Accept it (ship) or send it back: burnex decide <run> again --reason '…'"
+          outcomes:
+            ship: continue
+            again: { effect: continue, label: Send back with feedback }
+            stop: { effect: reject, label: Reject }
+  polish:
+    needs: [review]
+    if: "jobs.review.output.outcome == 'again'"
+    budget: { tokens: 500k }
+    until:
+      max_iterations: 2
+      check:
+        - cmd: npm test
+    steps:
+      - id: apply
+        agent: claude
+        prompt: |
+          The owner tried the build and asks for this change:
+          ${jobs.review.output.reason}
+          Apply it in src/.
+        permissions: { mode: acceptEdits }
+        timeout: 30m
+        expect:
+          - changed_only: ["src/**"]
+  publish:
+    needs: [review, polish]
+    steps:
+      - id: pack
+        run: [npm, pack]
+        timeout: 5m
+        expect: [{ exit_code: 0 }]
+```
+
+```sh
+burnex decide <run> again --reason "the start button is too small"
+burnex decide <run> ship
+```
+
+- `again` makes `while` true: `polish` runs with the reason, and the next
+  pass asks the person again about the reworked tree. `ship` skips `polish`
+  through its own `if`, makes `while` false and closes the loop; `publish`
+  then runs once.
+- `review` declares `output: { from: ask }` — without it the outcome is not
+  published and lint rejects every reference to it.
+- `publish` needs **both** `review` and `polish`. With `needs: [polish]`
+  alone, `ship` would skip its only dependency and the run would end
+  `success` without publishing (lint warns about exactly this).
+- The published output is reset between passes and the tree continues: the
+  next pass does not see the previous reason. If later work needs the history,
+  have `polish` append it to a file.
+- `again` on the last allowed pass ends the loop as `loop_exhausted`; size
+  `max_iterations` as the person's patience and `cost` as the money for all
+  passes together.
+- No `deadline` here: an interactive loop waits for its person. For an
+  unattended variant add `deadline` + `on_expire: stop`.
+
+## 10. Human feedback loop with evidence
+
+Pattern 9 asks the person with a bare question. When the person has to judge
+something visual, put the evidence next to the buttons: screenshots, the diff,
+a summary file, a live link. And keep every comment in a file, because the
+published output of a loop participant is reset between passes.
+
+```yaml
+version: 1
+kind: pipeline
+name: feedback-with-evidence
+budget: { cost: $20, wallclock: 3h }
+workspace: { mode: worktree }
+loops:
+  rounds:
+    jobs: [review, polish]
+    while: "jobs.polish.status == 'success'"
+    max_iterations: 5
+    cost: 15
+jobs:
+  build:
+    steps:
+      - id: shots
+        run: [npm, run, screenshots]   # writes .qa/shots/*.png and .qa/summary.md
+        timeout: 10m
+        expect: [{ exit_code: 0 }]
+  review:
+    needs: [build]
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: "Ship it, or send it back with a comment?"
+          outcomes:
+            ship: continue
+            again: { effect: continue, label: Send back }
+            stop: { effect: reject, label: Reject }
+          show:
+            - image: .qa/shots/*.png
+              title: Screens
+            - file: .qa/summary.md
+              title: QA summary
+            - diff: true
+  polish:
+    needs: [review]
+    if: "jobs.review.output.outcome == 'again'"
+    budget: { cost: $4 }
+    until:
+      max_iterations: 2
+      check:
+        - cmd: npm test
+    steps:
+      - id: note
+        run: [sh, -c, 'printf "\n## round %s\n\n%s\n" "$BURNEX_LOOP_ITERATION" "$1" >> design/feedback.md', sh, "${jobs.review.output.reason}"]
+        timeout: 1m
+      - id: apply
+        agent: claude
+        prompt: |
+          The owner reviewed the screenshots and sent the build back.
+          All their comments so far, newest last, are in design/feedback.md.
+          Address the newest one without undoing the earlier ones.
+        permissions: { mode: acceptEdits }
+        timeout: 30m
+  publish:
+    needs: [review, polish]
+    steps:
+      - id: pack
+        run: [npm, pack]
+        timeout: 5m
+        expect: [{ exit_code: 0 }]
+```
+
+- `show` paths are relative to the job's tree; globs are resolved when the
+  wait opens, so the screenshots of *this* pass are shown. `burnex status`
+  prints the evidence; the run page in `burnex up` renders it.
+- The loop runs while `polish` succeeded, not while the outcome was `again`:
+  a `while` that reads the output of a job with `if` gets a lint warning,
+  because that output is empty whenever the job was skipped.
+- `history` of the wait carries the earlier rounds' outcomes and reasons, so
+  the person sees what they already asked for.
+
+## 11. Matrix fan-out for locales or variants
+
+One job, one instance per value: `localize-en`, `localize-ru`, … Each instance
+is a normal job with its own status, retries and budget, running in its own
+tree in parallel. The next job folds the instances' files back into its tree
+with a `merge_trees` step, then checks all instances together.
+
+```yaml
+version: 1
+kind: pipeline
+name: localize
+inputs:
+  langs: { type: string, default: "en,ru,de" }
+  base: { type: string, default: en }
+budget: { cost: $10, wallclock: 1h }
+workspace: { mode: worktree }          # own trees need an isolated workspace
+concurrency: 4
+jobs:
+  strings:
+    steps:
+      - id: extract
+        run: [npm, run, extract-strings]   # writes locales/<base>.json
+        timeout: 5m
+        expect: [{ exit_code: 0 }]
+  localize:
+    matrix:
+      lang: ${inputs.langs}
+    needs: [strings]
+    if: "'${matrix.lang}' != '${inputs.base}'"
+    workspace: { tree: own }           # own tree per instance -> parallel
+    steps:
+      - id: translate
+        agent: claude
+        model_tier: fast
+        prompt: |
+          You are a professional localizer for ${matrix.lang}.
+          Translate locales/${inputs.base}.json into locales/${matrix.lang}.json.
+          Keep every key and every {placeholder}; adapt tone, not meaning.
+        permissions: { mode: acceptEdits }
+        timeout: 15m
+        expect:
+          - file_exists: "locales/${matrix.lang}.json"
+          - changed_only: ["locales/${matrix.lang}.json"]
+  parity:
+    needs: [localize]
+    steps:
+      - id: merge
+        merge_trees: { from: [localize] }   # matrix name = every instance
+      - id: check
+        uses: i18n-parity
+        with: { dir: locales, base: "${inputs.base}", langs: "${inputs.langs}" }
+        timeout: 1m
+```
+
+- `matrix` values come from an input string split on commas, or a list.
+  `${matrix.<axis>}` is substituted at expansion, so it works in prompts,
+  paths, predicates and `if`.
+- `needs: [localize]` waits for every instance; a skipped instance (the base
+  language here) does not block the dependent job.
+- `merge_trees` applies each instance's diff (the same diff `burnex apply
+  --job` would apply) into the job's tree, in `from` order; skipped instances
+  are listed, not merged. Two instances editing the same file conflict: the
+  step fails naming the file and both trees, and the job's tree is rolled
+  back. So give every instance **its own file**.
+- `changed_only` per instance is what makes the fan-out safe: an instance
+  that edits another language's file fails before the merge.
+- Without `tree: own` the instances share one tree and run one by one (lint
+  warns when `concurrency > 1`). An own tree that a dependent job needs but
+  nobody merges is a lint warning too.
+
+## 12. Preview service during a gate
+
+A service declared on the job lives while the job runs, including while its
+`decision` waits for a person. The person clicks a link and tries the real
+thing; the service stops when the job ends.
+
+```yaml
+version: 1
+kind: pipeline
+name: preview-gate
+budget: { wallclock: 1h }
+jobs:
+  accept:
+    output: { from: ask }
+    services:
+      preview:
+        run: [npx, --no-install, serve, -l, "${service.port}", dist]
+        port: auto
+        ready: { http: "${service.url}/", timeout: 30s }
+    steps:
+      - id: smoke
+        run: [node, -e, "fetch(process.env.BURNEX_SERVICE_PREVIEW_URL).then((r) => process.exit(r.ok ? 0 : 1))"]
+        timeout: 1m
+        expect: [{ exit_code: 0 }]
+      - id: ask
+        decision:
+          prompt: "Preview: ${services.preview.url} — ship?"
+          outcomes:
+            ship: continue
+            stop: { effect: reject, label: Reject }
+          show:
+            - link: ${services.preview.url}
+              title: Open preview
+```
+
+- `port: auto` picks a free port; `${service.port}`/`${service.url}` inside
+  the service, `${services.<name>.url}` in steps and the
+  `BURNEX_SERVICE_<NAME>_URL` variable in commands.
+- `ready` is a hard gate: a service that does not answer fails the job before
+  any step runs, so the person is never sent to a dead link.
+- The service command runs in the job's tree. In `worktree` mode that tree is
+  built from `HEAD`: a server script must be committed, and `node_modules` of
+  the checkout is not there.
+- Put browser checks (`uses: browser-check`, `url: ${services.preview.url}`)
+  in the same job, before the decision, and show their screenshots.
+
+## 13. Product from a prompt
+
+The whole chain from a one-line prompt to a shipped static product, generic
+over games, landing pages and tools. Do not write it from scratch: unpack the
+template and adapt it.
+
+```sh
+burnex init --template web-product
+git add -A && git commit -m "burnex: web-product"
+burnex run .burnex/pipelines/web-product.yml --input prompt="match-three with cats" --input langs=en,ru
+```
+
+The stages, each one a pattern above:
+
+| Stage | Jobs | Pattern |
+|---|---|---|
+| brief from the prompt, human approval with redo | `concept`, `concept-gate`, `concept-feedback` | 10 |
+| design by debate | `design` (`discuss`) | collaboration.md |
+| content plan and base strings | `content` | 7 |
+| build until the static check is clean | `implement` (`until` + `web-static-check`) | 1 |
+| one job instance per language, then parity | `localize`, `i18n` | 11 |
+| QA rounds: engine checks, fresh reviewers, fixer fed through files | `qa-check`, `qa-review`, `qa-fix` | 3 |
+| acceptance on a live preview with evidence, polish loop | `acceptance`, `polish` | 10, 12 |
+| archive and report into run artifacts | `package` | 7 |
+| explain a failure | `triage` | 6 |
+
+- Every check is a builtin step run by the engine — `web-static-check`,
+  `i18n-parity`, `browser-check` — never the agent's own claim. Missing
+  Playwright fails `browser-check` with the install command; skipping is
+  explicit (`skip: true`, input `skip_browser`).
+- Checks publish findings with `fail_on_findings: false`; the loops decide.
+  `until.check` sees no step output, so the check writes a report file and a
+  `script:` predicate reads it.
+- `autopilot=true` skips both gates through `if`; loops use status-based
+  `while`, so a skipped gate ends its loop instead of warning.
+- Fixers and polishers get findings and human comments as files
+  (`.burnex-qa/*.json`, `design/feedback.md`), because loop outputs reset
+  between passes.

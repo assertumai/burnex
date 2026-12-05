@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { resolveConfig } from '../config/resolve.js';
-import { findProjectRoot } from '../run/journal/paths.js';
+import { findProjectRoot, parsePassDirName, serviceLogDir } from '../run/journal/paths.js';
 import { findStepDir, follow, resolveRun } from '../run/journal/reader.js';
 import { ExitCode, BurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
@@ -56,6 +56,18 @@ function stepLogFiles(paths: ReturnType<typeof resolveRun>, target: string): str
 
   const jobId = target.slice(0, separator);
   const stepId = target.slice(separator + 1);
+
+  // `<работа>/services/<сервис>` — логи сервиса работы. Идентификатор шага
+  // косой черты не содержит, так что адрес с ним не спорит.
+  if (stepId.startsWith('services/')) {
+    const service = stepId.slice('services/'.length);
+    const dir = latestServiceLogDir(paths, jobId, service);
+    if (dir === undefined) {
+      throw new BurnexError(`Сервиса ${service} у работы ${jobId} в прогоне не найдено`, { file: paths.dir });
+    }
+    return [join(dir, 'stdout.log'), join(dir, 'stderr.log')];
+  }
+
   const dir = findStepDir(paths, jobId, stepId);
 
   if (dir === undefined) {
@@ -63,6 +75,18 @@ function stepLogFiles(paths: ReturnType<typeof resolveRun>, target: string): str
   }
 
   return [join(dir, 'stdout.log'), join(dir, 'stderr.log')];
+}
+
+/** Каталог логов сервиса; у участника цикла — последнего прохода, в котором сервис поднимался. */
+function latestServiceLogDir(paths: ReturnType<typeof resolveRun>, jobId: string, service: string): string | undefined {
+  const dir = serviceLogDir(paths, jobId, service);
+  if (!existsSync(dir)) return undefined;
+  const passes = readdirSync(dir)
+    .map(parsePassDirName)
+    .filter((value): value is number => value !== undefined)
+    .sort((a, b) => a - b);
+  const last = passes.at(-1);
+  return last === undefined ? dir : serviceLogDir(paths, jobId, service, last);
 }
 
 export const row = commandRow(
@@ -74,6 +98,15 @@ export const row = commandRow(
       flags: {
         follow: { kind: 'boolean', description: 'продолжать показывать вывод по мере записи' },
       },
+      group: 'observe',
+      order: 3,
+      requiredPositional: 0,
+      examples: [
+        'burnex logs',
+        'burnex logs latest build/check',
+        'burnex logs 3f9a1c build/check --follow',
+        'burnex logs latest e2e/services/web',
+      ],
     },
     run: (args, io, env) => runLogsCommand(args, io.out, env.cwd),
   },

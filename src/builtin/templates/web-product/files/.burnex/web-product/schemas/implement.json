@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Implementation report",
+  "type": "object",
+  "properties": {
+    "summary": { "type": "string" },
+    "entry": { "type": "string" },
+    "files": { "type": "array", "items": { "type": "string" } },
+    "i18n": { "type": "string", "description": "How the product picks and loads its locale." },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["summary", "entry", "files", "i18n", "limitations"],
+  "additionalProperties": false
+}

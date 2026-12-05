@@ -6,6 +6,7 @@ import { listRunsByKey } from '../../pipeline/run/journal/reader.js';
 import { shownProjects } from '../projects.js';
 import { isAbandoned, readOwner } from '../../pipeline/domain/lockfile.js';
 import { runPaths, usageDatabasePath, usageStorePath } from '../../pipeline/run/journal/paths.js';
+import { reconcileRun } from '../../pipeline/run/journal/recover.js';
 import { buildBacklog, lockPathOf, type BacklogOverview } from '../backlog.js';
 import { BOARD_FILE } from '../boardFile.js';
 import { RUN_DATA_KEYS, runDataPath } from '../../pipeline/run/journal/runData.js';
@@ -475,7 +476,22 @@ export function createWatcher(options: WatcherOptions): Watcher {
   let packages: readonly PackageSummary[] = summarizePackages({ packages: packageIndexOf(home, projectRoot) });
   reportProblems(overview);
 
+  /**
+   * Смерть процесса прогона файлов не трогает, и отпечаток её не видит:
+   * прогон, убитый `SIGKILL`, оставался бы в обзоре идущим до первой чужой
+   * записи. Поэтому идущие прогоны сверяются на каждом такте — запись обрыва
+   * сдвигает `status.json`, и обзор пересобирается этим же тактом.
+   */
+  const reconcileRunning = (): void => {
+    for (const project of overview.projects) {
+      for (const run of project.runs) {
+        if (run.running && !run.abandoned) reconcileRun(runPaths(runsRoot, project.key, run.runId));
+      }
+    }
+  };
+
   const poll = (): void => {
+    reconcileRunning();
     const next = fingerprint(runsRoot, home, projectRoot, builtinPath);
     if (
       next.runs === mark.runs &&

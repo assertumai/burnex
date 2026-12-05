@@ -1,0 +1,52 @@
+/*
+ * Тона состояния для страницы прогона и карточки решения. «Ждёт человека» —
+ * отдельный тон: у темы «идёт» и «ждёт» прежде были одного цвета, и прогон,
+ * которому нужен ответ, выглядел работающим. Значение берётся из токена
+ * оболочки `--status-waiting`, когда он есть; запасное объявлено здесь.
+ */
+:root {
+  --tone-attention: var(--status-waiting, #5b47b8);
+  --tone-attention-bg: var(--status-waiting-bg, #ebe6fa);
+  --tone-neutral: var(--muted-foreground);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tone-attention: var(--status-waiting, #c3b3ff);
+    --tone-attention-bg: var(--status-waiting-bg, #2b2545);
+  }
+}
+
+.status-glyph { flex: none; vertical-align: -3px; }
+.tone-running { color: var(--status-running); }
+.tone-attention { color: var(--tone-attention); }
+.tone-success { color: var(--status-success); }
+.tone-failed { color: var(--status-failed); }
+.tone-neutral { color: var(--tone-neutral); }
+.status-knockout { stroke: var(--card); stroke-width: 1.9; }
+
+.status-spin { transform-origin: 8px 8px; animation: status-spin 1.1s linear infinite; }
+@keyframes status-spin { to { transform: rotate(360deg); } }
+/* Без движения кольцо остаётся кольцом: силуэт и слово несут смысл сами. */
+@media (prefers-reduced-motion: reduce) {
+  .status-spin { animation: none; }
+}
+
+/* Слово состояния со значком — пилюля шапки прогона и строки шага. */
+.status-word {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: .12rem .55rem .12rem .4rem;
+  border-radius: 99px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.status-word.tone-running { background: var(--status-running-bg); }
+.status-word.tone-attention { background: var(--tone-attention-bg); }
+.status-word.tone-success { background: var(--status-success-bg); }
+.status-word.tone-failed { background: var(--status-failed-bg); }
+.status-word.tone-neutral { background: var(--muted); }
+.status-word .status-glyph { vertical-align: 0; }

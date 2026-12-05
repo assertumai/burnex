@@ -313,8 +313,16 @@ export async function schedule(options: ScheduleOptions): Promise<ScheduleResult
     if (state !== undefined && !state.finished) {
       for (const [id, outcome] of state.passOutcomes) jobs[id] = jobEntry(id, outcome);
     }
-    return { inputs: pipeline.inputs, jobs, ...(options.scopeExtras ?? {}) };
+    // Участнику — и его `if`, и подстановкам `${loop.*}` — виден свой проход.
+    const loop = state === undefined || state.finished ? undefined : loopEntry(state);
+    return { inputs: pipeline.inputs, jobs, ...(options.scopeExtras ?? {}), ...(loop === undefined ? {} : { loop }) };
   };
+
+  const loopEntry = (state: LoopState): Record<string, unknown> => ({
+    id: state.loop.id,
+    iteration: state.iteration,
+    max_iterations: state.loop.maxIterations,
+  });
 
   /**
    * Продолжать ли цикл, если ничего внешнего не остановило его. Область
@@ -328,10 +336,7 @@ export async function schedule(options: ScheduleOptions): Promise<ScheduleResult
     }
     const jobs: Record<string, unknown> = {};
     for (const [id, outcome] of state.passOutcomes) jobs[id] = jobEntry(id, outcome);
-    return evaluate(parseExpression(loop.while), {
-      jobs,
-      loop: { id: loop.id, iteration: state.iteration, max_iterations: loop.maxIterations },
-    });
+    return evaluate(parseExpression(loop.while), { jobs, loop: loopEntry(state) });
   };
 
   /** Вердикт на границе прохода, в порядке design.md (решение 3). */
@@ -567,7 +572,11 @@ export async function schedule(options: ScheduleOptions): Promise<ScheduleResult
 
 /** Причина, по которой любая следующая работа упёрлась бы в то же самое. */
 function isUnrunnable(cause: HaltCauseValue | undefined): boolean {
-  return cause === HaltCause.backendRateLimited || cause === HaltCause.backendUnauthenticated;
+  return (
+    cause === HaltCause.backendRateLimited ||
+    cause === HaltCause.backendUnauthenticated ||
+    cause === HaltCause.backendUnavailable
+  );
 }
 
 /**

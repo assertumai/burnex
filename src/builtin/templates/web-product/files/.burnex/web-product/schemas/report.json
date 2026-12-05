@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Delivery report",
+  "type": "object",
+  "properties": {
+    "title": { "type": "string" },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["title", "limitations"],
+  "additionalProperties": false
+}

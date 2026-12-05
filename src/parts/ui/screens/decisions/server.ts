@@ -4,7 +4,9 @@ import { readStatus } from '../../../pipeline/run/journal/reader.js';
 import { shownProjects } from '../../projects.js';
 import { runPaths } from '../../../pipeline/run/journal/paths.js';
 import { isBurnexError } from '../../../../kernel/errors.js';
-import { selectAwaiting, validateDecision } from '../../../pipeline/run/decision.js';
+import { selectAwaiting, validateDecision, type ValidatedDecision } from '../../../pipeline/run/decision.js';
+import { resolveOfferedRestart } from '../../../pipeline/run/restartPoint.js';
+import type { AwaitingDecision, DecisionEffect } from '../../../pipeline/run/journal/schema.js';
 import { readBody, sendJson } from '../../daemon/http.js';
 import { parseRunAddress } from '../../runAddress.js';
 import { screenRow, type ApiHandler } from '../registry.js';
@@ -30,6 +32,7 @@ const PostBodySchema = z
     step: z.string().min(1).optional(),
     reason: z.string().min(1).optional(),
     from: z.string().min(1).optional(),
+    choice: z.string().min(1).optional(),
   })
   .strict();
 
@@ -52,7 +55,7 @@ const handlePost: ApiHandler = async (req, res, env) => {
 
   const parsed = PostBodySchema.safeParse(raw);
   if (!parsed.success) {
-    sendJson(res, 400, { error: 'Request body does not match the format: run, outcome and, optionally, step, reason, from' });
+    sendJson(res, 400, { error: 'Request body does not match the format: run, outcome and, optionally, step, reason, from, choice' });
     return;
   }
 
@@ -77,16 +80,42 @@ const handlePost: ApiHandler = async (req, res, env) => {
     return;
   }
 
+  let found: AwaitingDecision;
   try {
-    const found = selectAwaiting(awaiting ?? [], parsed.data.step);
-    validateDecision(
+    found = selectAwaiting(awaiting ?? [], parsed.data.step);
+  } catch {
+    const pending = (awaiting ?? []).map((item) => `${item.job}/${item.step}`);
+    sendJson(res, 400, {
+      error:
+        pending.length === 0
+          ? 'The run is not waiting for a decision'
+          : `Name the waiting step: ${pending.join(', ')}`,
+    });
+    return;
+  }
+
+  // Ответ витрине — по-английски и до порождения команды: решение, которое
+  // ждущий прогон отверг бы, обязано вернуться отказом здесь, пока ожидание
+  // открыто, а не пропасть в отсоединённом процессе.
+  const refusal = englishRefusal(found, parsed.data);
+  if (refusal !== undefined) {
+    sendJson(res, 400, { error: refusal });
+    return;
+  }
+
+  let validated: ValidatedDecision;
+  try {
+    validated = validateDecision(
       found,
       {
         outcome: parsed.data.outcome,
         ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
         ...(parsed.data.from === undefined ? {} : { restartFrom: parsed.data.from }),
+        ...(parsed.data.choice === undefined ? {} : { choice: parsed.data.choice }),
       },
-      // Без knownSteps: существование шага проверит `burnex decide`.
+      // Без knownSteps: точки перезапуска названы самим ожиданием
+      // (`restart_targets`); у ожидания прежней формы существование шага
+      // проверит `burnex decide`.
       undefined,
     );
   } catch (error) {
@@ -101,11 +130,67 @@ const handlePost: ApiHandler = async (req, res, env) => {
     ...(parsed.data.step === undefined ? {} : { step: parsed.data.step }),
     ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
     ...(parsed.data.from === undefined ? {} : { from: parsed.data.from }),
+    ...(parsed.data.choice === undefined ? {} : { choice: parsed.data.choice }),
   });
   // 202: подтверждение приёма, не обещание применения (design.md, риски) —
-  // настоящую проверку и запись сделает порождённая команда.
-  sendJson(res, 202, { ok: true });
+  // запись сделает порождённая команда. Действующая точка перезапуска
+  // возвращается, чтобы витрина назвала её честно, если она шире выбранной.
+  const target = found.restart_targets?.find((item) => item.from === validated.restartFrom);
+  sendJson(res, 202, {
+    ok: true,
+    ...(validated.restartFrom === undefined ? {} : { restart_from: validated.restartFrom }),
+    ...(target === undefined ? {} : { restart_label: target.label }),
+  });
 };
+
+/**
+ * Отказ решения словами витрины: те же проверки, что у `validateDecision`, но
+ * по-английски — браузер показывает текст как есть.
+ */
+function englishRefusal(
+  awaiting: AwaitingDecision,
+  body: {
+    readonly outcome: string;
+    readonly reason?: string | undefined;
+    readonly from?: string | undefined;
+    readonly choice?: string | undefined;
+  },
+): string | undefined {
+  const spec = awaiting.outcomes[body.outcome];
+  if (spec === undefined) {
+    return `Outcome ${body.outcome} is not offered here. Choose one of: ${Object.keys(awaiting.outcomes).join(', ')}`;
+  }
+  if (spec.effect === 'reject' && (body.reason === undefined || body.reason.trim() === '')) {
+    return 'Rejecting needs a reason';
+  }
+  const choiceRefusal = englishChoiceRefusal(awaiting, spec.effect, body.choice);
+  if (choiceRefusal !== undefined) return choiceRefusal;
+  if (spec.effect !== 'restart') return undefined;
+  const targets = awaiting.restart_targets;
+  if (body.from === undefined) {
+    return targets === undefined || targets.length === 0
+      ? 'Choose the step to restart from'
+      : `Choose the step to restart from: ${targets.map((target) => target.label).join(', ')}`;
+  }
+  if (targets !== undefined && resolveOfferedRestart(targets, body.from) === undefined) {
+    return `The run cannot restart from ${body.from}. Choose one of: ${targets.map((target) => target.label).join(', ')}`;
+  }
+  return undefined;
+}
+
+/** Выбор варианта (`decision.choices`) — те же правила, что у `validateDecision`, словами витрины. */
+function englishChoiceRefusal(
+  awaiting: AwaitingDecision,
+  effect: DecisionEffect,
+  choice: string | undefined,
+): string | undefined {
+  const choices = awaiting.choices;
+  if (choices === undefined) return choice === undefined ? undefined : 'This decision offers no options to choose from';
+  const offered = choices.map((item) => item.label ?? item.id).join(', ');
+  if (choice === undefined) return effect === 'continue' ? `Choose one of the options: ${offered}` : undefined;
+  if (!choices.some((item) => item.id === choice)) return `Option ${choice} is not offered here. Choose one of: ${offered}`;
+  return undefined;
+}
 
 export const row = screenRow(declaration.id, ['screens', 'api'], (ctx) => {
   ctx.screens.register(declaration);

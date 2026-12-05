@@ -28,7 +28,7 @@ jobs:
 ## A graph, not a script
 
 - `needs` declares dependencies. Jobs with no mutual dependencies run in parallel, up to `concurrency` (1 by default).
-- `on: success | failure | always` is a condition on the outcome of dependencies; `if:` is a condition on data: `if: "jobs.plan.output.risk == 'high'"`. Expressions can see inputs and job statuses and outputs.
+- `on: success | failure | always` is a condition on the outcome of dependencies; `if:` is a condition on data: `if: "jobs.plan.output.risk == 'high'"`. Expressions can see inputs and job statuses and outputs, and know `in`, `contains()` and `len()`: `if: "'ru' in inputs.langs"`, `if: "len(jobs.plan.output.findings) > 0"`.
 - `fail_fast: true` (the default): the first failure stops new jobs from starting, jobs already running finish, and then jobs with `on: failure` run.
 - An unbounded loop, an unreachable job, or a reference to a nonexistent job are `burnex lint` errors, caught before the run.
 
@@ -40,6 +40,23 @@ A job returns one JSON: the engine takes it from the `output.from` step (the las
   plan:
     output: { from: draft, schema: ./schemas/plan.json }
 ```
+
+## One job, many instances
+
+`matrix` multiplies a job over values known before the run — a literal list or a comma-separated input. Each instance is an ordinary job (`translate-en`, `translate-ru`) with its own log line and resume point; a job that `needs: [translate]` waits for all of them. A list computed by a job during the run is not a matrix — process it in one step. More in [Fan-out with matrix](/burnex/en/guides/matrix/).
+
+```yaml
+  translate:
+    matrix: { lang: "${inputs.langs}" }        # "en,ru,es" → three instances
+    steps:
+      - id: tr
+        agent: claude
+        prompt: Translate the strings to ${matrix.lang}.
+```
+
+## Services
+
+A job can declare `services` — background processes that live as long as the job: a dev server, a preview of the build, a test database. The engine picks a free port, waits for a readiness probe (`http`, `tcp`, `log`, or `delay`), passes the address as `${services.<name>.url}`, and stops the process when the job ends. A job waiting on a `decision` keeps its services up, so a human can open the preview while deciding.
 
 ## A job in a separate file
 
@@ -59,4 +76,5 @@ jobs:
 ## In the Reference
 
 - [Top level](/burnex/en/reference/pipeline-format/#верхний-уровень), [dependencies and conditions](/burnex/en/reference/pipeline-format/#зависимости-и-условия), [order and failures](/burnex/en/reference/pipeline-format/#порядок-и-отказы)
+- [Expressions](/burnex/en/reference/pipeline-format/#выражения), [matrix](/burnex/en/reference/pipeline-format/#матрица-matrix), [services](/burnex/en/reference/pipeline-format/#сервисы-services)
 - [Job file](/burnex/en/reference/pipeline-format/#файл-работы), [job results](/burnex/en/reference/pipeline-format/#результаты-работ), [working directory](/burnex/en/reference/pipeline-format/#рабочая-директория)

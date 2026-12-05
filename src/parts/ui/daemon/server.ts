@@ -17,6 +17,7 @@ import {
   type KernelCache,
 } from '../pipelines.js';
 import type { ActiveScreen, RequestEnv } from '../screens/registry.js';
+import type { ConfigProblem } from '../configProblem.js';
 import { isApiPath, isPluginPath, isSafeSegment, isSharedPath, isWidgetPath } from '../routes.js';
 import { createWatcher, type Watcher } from './watcher.js';
 import {
@@ -41,6 +42,7 @@ import {
 import { SHARED_MODULE_BY_SEGMENT, sharedModuleText } from './sharedModules.js';
 import { directoryFingerprint, type PluginsOverview } from '../plugins.js';
 import { homeRoot } from '../../../kernel/dirs.js';
+import { createTriggerService, type TriggerService, type TriggerServiceOptions } from '../triggers/service.js';
 
 /**
  * HTTP-витрина журнала.
@@ -123,11 +125,20 @@ export interface UiServerOptions {
   readonly systemHost?: SystemHost;
   /** Точка входа CLI, которой порождаются процессы обслуживания. По умолчанию — `process.argv[1]` демона. */
   readonly entry?: string;
+  /**
+   * Поднять сервис триггеров (`../triggers/service.ts`): расписания
+   * срабатывают, пока жив этот сервер. Поднимает его `burnex up`; проверкам и
+   * встраиванию по умолчанию он не нужен — обороты запускали бы прогоны.
+   * Объект — подмены сервиса для проверок (часы, удержание бодрости).
+   */
+  readonly triggers?: boolean | Pick<TriggerServiceOptions, 'now' | 'keepAwake' | 'launchWaitMs'>;
 }
 
 export interface UiServer {
   readonly server: Server;
   readonly port: number;
+  /** Сервис триггеров, если он поднят (`UiServerOptions.triggers`). */
+  readonly triggers?: TriggerService;
   close(): Promise<void>;
 }
 
@@ -432,6 +443,25 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
     createWidgetCompiler(options.log === undefined ? {} : { log: options.log });
   const ownsWidgetCompiler = options.widgetCompiler === undefined;
 
+  // Сервис триггеров запускает прогоны тем же путём, что `POST /api/run`, и
+  // делит с сервером кеш ядер: пайплайны проекта раскрываются один раз.
+  const triggers =
+    options.triggers === undefined || options.triggers === false || config === undefined
+      ? undefined
+      : createTriggerService({
+          runsRoot,
+          config,
+          home: homeDir,
+          kernelCache,
+          ...(options.projectRoot === undefined ? {} : { projectRoot: options.projectRoot }),
+          launchRun: options.launchRun ?? defaultLaunchRun,
+          // Решения сервиса — в лог демона (`ui.log`, его stderr) с меткой
+          // времени: «почему ночью ничего не запустилось» читается там.
+          log: options.log ?? ((line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`)),
+          port: () => boundPort,
+          ...(options.triggers === true ? {} : options.triggers),
+        });
+
   /**
    * Действующий состав браузерных строк для потока событий — пересечение двух
    * взглядов, и оба нужны целиком: членство берётся у ядра демона
@@ -462,9 +492,17 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
    * соединение, обязательно (`ui-daemon`, «Поток событий несёт действующие
    * маршруты и состав экранов»).
    */
-  const activeScreens = async (): Promise<{ screens: ReadonlyMap<string, ActiveScreen>; buildError: string | undefined }> => {
+  const activeScreens = async (): Promise<{
+    screens: ReadonlyMap<string, ActiveScreen>;
+    buildError: string | undefined;
+    buildProblem?: ConfigProblem;
+  }> => {
     const daemon = await currentDaemonKernel(kernelCache, homeDir);
-    return { screens: daemon.screens, buildError: daemon.buildError };
+    return {
+      screens: daemon.screens,
+      buildError: daemon.buildError,
+      ...(daemon.buildProblem === undefined ? {} : { buildProblem: daemon.buildProblem }),
+    };
   };
 
   /**
@@ -489,12 +527,14 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
 
     const env: RequestEnv = {
       runsRoot,
+      ...(triggers === undefined ? {} : { triggers }),
       watcher,
       config,
       home,
       kernelCache,
       screens: daemon.screens,
       buildError: daemon.buildError,
+      ...(daemon.buildProblem === undefined ? {} : { buildProblem: daemon.buildProblem }),
       dashboardBuild: (dashboardFile === undefined ? dashboardPage() : dashboardPage(dashboardFile))?.build,
       projectRoot: options.projectRoot,
       activePlugins,
@@ -587,11 +627,16 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
       const address = server.address();
       const port = typeof address === 'object' && address !== null ? address.port : options.port;
       boundPort = port;
+      triggers?.start();
 
       resolve({
         server,
         port,
+        ...(triggers === undefined ? {} : { triggers }),
         close: async () => {
+          // Остановка снимает таймер оборотов и только: прогоны, запущенные
+          // сервисом, — отсоединённые процессы и живут дальше.
+          triggers?.stop();
           if (ownsWatcher) watcher.dispose();
           // Служебный процесс esbuild переживает `burnex down` и вешает
           // `node --test`, если его не остановить (design.md, Решение 12);

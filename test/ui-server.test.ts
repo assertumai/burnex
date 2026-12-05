@@ -54,7 +54,7 @@ import {
   type EsbuildTransformApi,
   type WidgetCompiler,
 } from '../src/parts/ui/widgets.js';
-import { makeJournalBed, seedRun, withHome } from './helpers.js';
+import { makeJournalBed, seedRun, waitFor, withHome } from './helpers.js';
 import { tempDir } from './tmp.js';
 
 function gcArgs(flags: ParsedArgs['flags'] = {}): ParsedArgs {
@@ -210,10 +210,38 @@ function openStream(t: TestContext, server: UiServer, path: string): Stream {
       }
     });
   });
+  // Сервер закрывается раньше потока (`t.after` идут в порядке регистрации) и
+  // рвёт соединение: обрыв при снятии — ожидаемый конец потока, а не отказ
+  // проверки. Без слушателя он стал бы необработанным исключением уже после
+  // конца теста и ронял бы весь файл.
+  req.on('error', () => {});
   req.end();
   t.after(() => req.destroy());
 
   return { events, close: () => req.destroy() };
+}
+
+/**
+ * События `name`, пришедшие потоком, — как только их стало не меньше
+ * `count`. Поток ждут по событию, а не паузой: под нагрузкой такт
+ * наблюдателя и отправка доходят до клиента когда угодно позже угаданного
+ * срока.
+ */
+function eventsNamed(stream: Stream, name: string, count = 1): Promise<Array<{ event: string; data: Json }>> {
+  return waitFor(() => {
+    const found = stream.events.filter((event) => event.event === name);
+    return found.length >= count ? found : undefined;
+  }, `${count}-е событие ${name} потока`);
+}
+
+/**
+ * Первый обмен при подключении закончен. Состав плагинов и состав экранов
+ * идут в нём последними — после обращения к ядру демона, а первое обращение
+ * к свежему серверу ждёт его сборки (`src/parts/ui/shell/row.ts`).
+ */
+async function firstExchange(stream: Stream): Promise<void> {
+  await eventsNamed(stream, 'plugins');
+  await eventsNamed(stream, 'screens');
 }
 
 /** Запрос произвольным методом: write-API проверяется тем же способом, что и чтение. */
@@ -257,7 +285,12 @@ async function sendJson(
   return { code, json: JSON.parse(body === '' ? '{}' : body) as Json };
 }
 
-const settle = (ms = 80): Promise<void> => new Promise((done) => setTimeout(done, ms));
+/**
+ * Пауза, от длины которой исход проверки не зависит: она лишь даёт
+ * параллельному участнику шанс дойти до спорного места. Ждать условия —
+ * через `waitFor`/`eventsNamed`, не через неё.
+ */
+const pause = (ms: number): Promise<void> => new Promise<void>((done) => setTimeout(done, ms));
 
 /**
  * Собранная витрина для проверки страницы.
@@ -349,7 +382,8 @@ describe('ui-dashboard: отпечаток сборки страницы', () =>
     const page = await fetchPath(first, '/');
     const firstStream = openStream(t, first, '/api/events');
     const secondStream = openStream(t, second, '/api/events');
-    await settle();
+    await firstExchange(firstStream);
+    await firstExchange(secondStream);
 
     const buildOf = (stream: Stream): unknown => stream.events.find((event) => event.event === 'build')?.data.build;
     assert.equal(/content="([0-9a-f]{16})"/.exec(page.body)?.[1], buildOf(firstStream));
@@ -361,7 +395,7 @@ describe('ui-dashboard: отпечаток сборки страницы', () =>
     const server = await startServer(t, { runsRoot, dashboardFile: join(runsRoot, 'нет', 'index.html') });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     assert.ok(stream.events.length > 0);
     assert.equal(stream.events.some((event) => event.event === 'build'), false);
@@ -570,7 +604,7 @@ describe('ui-dashboard: HTTP-витрина', () => {
     const server = await startServer(t, { runsRoot, watcher, dashboardFile: dashboardCopy(runsRoot) });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     // Соединение открывает отпечаток страницы демона — он один на запуск.
     // Дальше каждый кадр несёт обзор, очередь улучшений, состав виджетов, очередь
@@ -584,7 +618,10 @@ describe('ui-dashboard: HTTP-витрина', () => {
     assert.deepEqual(pick(stream.events[1]?.data, 'projects'), []);
 
     seedRun(runsRoot, projectRoot, { runId: 'новый' });
-    await settle(300);
+    await waitFor(
+      () => pick(stream.events.filter((event) => event.event === 'overview').at(-1)?.data, 'projects', 0, 'runs', 0, 'runId') === 'новый',
+      'обзор с новым прогоном',
+    );
 
     const overviews = stream.events.filter((event) => event.event === 'overview');
     assert.ok(overviews.length > 1, 'появление прогона должно дойти до клиента');
@@ -598,7 +635,7 @@ describe('ui-dashboard: HTTP-витрина', () => {
     const server = await startServer(t, { runsRoot, dashboardFile: join(runsRoot, 'нет', 'index.html') });
 
     const stream = openStream(t, server, `/api/events?run=${address(key, 'a')}`);
-    await settle();
+    await firstExchange(stream);
 
     // Состав браузерных строк и состав экранов отстают от прочих событий
     // такта: оба спрашиваются у ядра демона (`activePlugins`/`activeScreens`,
@@ -627,7 +664,7 @@ describe('ui-dashboard: HTTP-витрина', () => {
     const server = await startServer(t, { runsRoot });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     const event = stream.events.find((item) => item.event === 'proposals');
     assert.ok(event !== undefined, 'поток обязан нести состав очереди');
@@ -644,16 +681,18 @@ describe('ui-dashboard: HTTP-витрина', () => {
     const server = await startServer(t, { runsRoot, watcher });
 
     const first = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(first);
     first.close();
-    await settle();
 
     seedRun(runsRoot, projectRoot, { runId: 'a' });
-    await settle(300);
 
-    const after = await fetchJson(server, '/api/overview');
+    // Демон, упавший на отключении, не ответил бы вовсе; живой отвечает и
+    // доносит прогон, как только такт наблюдателя его увидит.
+    const after = await waitFor(async () => {
+      const response = await fetchJson(server, '/api/overview');
+      return pick(response.json, 'projects', 0, 'runs', 0, 'runId') === 'a' ? response : undefined;
+    }, 'обзор с прогоном после отключения клиента');
     assert.equal(after.code, 200);
-    assert.equal(pick(after.json, 'projects', 0, 'runs', 0, 'runId'), 'a');
   });
 
   // Требование ui-daemon: изменения ограничены двумя названными действиями
@@ -926,7 +965,7 @@ describe('screen-scrum: перенос пункта доской', () => {
         server,
         movePayload({ project: projectKey(projectRoot), slug: 'two', column: 'todo', before: 'one' }),
       );
-      await settle(100);
+      await pause(100);
       const other = await fetchJson(server, '/api/overview');
       const moved = await pending;
 
@@ -964,7 +1003,7 @@ describe('screen-scrum: перенос пункта доской', () => {
           server,
           movePayload({ project: projectKey(projectRoot), slug: `old-${attempt}`, column: 'archive' }),
         );
-        await settle(300);
+        await pause(300);
         unlinkSync(lock);
 
         assert.equal(await finished, 0);
@@ -1210,7 +1249,7 @@ describe('ui-dashboard: маршрут и поток очереди', () => {
     const server = await startServer(t, { runsRoot, watcher, dashboardFile: join(runsRoot, 'нет', 'index.html') });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     assert.deepEqual(
       stream.events.map((event) => event.event),
@@ -1220,7 +1259,10 @@ describe('ui-dashboard: маршрут и поток очереди', () => {
 
     seedRun(runsRoot, projectRoot, { runId: 'a' });
     writeFileSync(join(projectRoot, 'backlog.md'), BACKLOG_ITEM('todo'));
-    await settle(300);
+    await waitFor(
+      () => pick(stream.events.filter((event) => event.event === 'backlog').at(-1)?.data, 'projects', 0, 'items', 0, 'status'),
+      'кадр очереди с пунктом',
+    );
 
     const events = stream.events.filter((event) => event.event === 'backlog');
     assert.equal(
@@ -1239,11 +1281,11 @@ describe('ui-dashboard: маршрут и поток очереди', () => {
     const server = await startServer(t, { runsRoot, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     // Очередь не трогаем — меняется только корень прогонов.
     seedRun(runsRoot, projectRoot, { runId: 'b' });
-    await settle(300);
+    await eventsNamed(stream, 'overview', 2);
 
     assert.ok(
       stream.events.filter((event) => event.event === 'overview').length > 1,
@@ -1496,7 +1538,13 @@ describe('ui-dashboard: удаление прогона', () => {
   // Сценарий: «Прогон прежней формы без идентификатора процесса»
   it('удаляет прогон в running без pid в манифесте', async (t) => {
     const { runsRoot, projectRoot } = makeJournalBed();
-    seedRun(runsRoot, projectRoot, { runId: 'a', status: 'running' });
+    // Момент старта назван явно: без него идущий прогон получил бы владельцем
+    // процесс теста.
+    seedRun(runsRoot, projectRoot, {
+      runId: 'a',
+      status: 'running',
+      manifest: { started_at: '2026-08-01T00:00:00.000Z' },
+    });
     const key = projectKey(projectRoot);
     const server = await startServer(t, { runsRoot });
 
@@ -4645,7 +4693,7 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
     const server = await startServer(t, { runsRoot, watcher, dashboardFile: join(runsRoot, 'нет', 'index.html') });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     assert.deepEqual(
       stream.events.map((event) => event.event),
       ['overview', 'backlog', 'widgets', 'proposals', 'routes', 'dashboards', 'plugins', 'screens'],
@@ -4654,7 +4702,7 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
 
     writeWidget(projectRoot, 'clock', HOOK_WIDGET);
     watcher.poll();
-    await settle();
+    await eventsNamed(stream, 'widgets', 2);
 
     const widgetsEvents = stream.events.filter((event) => event.event === 'widgets');
     assert.equal(widgetsEvents.length, 2, 'появление файла обязано прислать второе событие widgets');
@@ -4669,8 +4717,9 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
     const server = await startServer(t, { runsRoot, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     const before = stream.events.filter((event) => event.event === 'widgets').length;
+    const overviews = stream.events.filter((event) => event.event === 'overview').length;
 
     journal.writeStatus({
       run_id: journal.paths.runId,
@@ -4684,7 +4733,8 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
       updated_at: '2026-08-01T01:00:00.000Z',
     });
     watcher.poll();
-    await settle();
+    // Обзор открывает кадр такта: дошёл он — дошло и то, что такт шлёт вслед.
+    await eventsNamed(stream, 'overview', overviews + 1);
 
     const after = stream.events.filter((event) => event.event === 'widgets').length;
     assert.equal(after, before, 'смена только обзора не должна прислать widgets повторно');
@@ -4698,7 +4748,7 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
     const server = await startServer(t, { runsRoot, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     const firstVersion = pick(
       stream.events.filter((event) => event.event === 'widgets').at(-1)?.data,
       'projects',
@@ -4712,7 +4762,7 @@ describe('ui-dashboard: событие widgets в потоке /api/events', () 
     const bumped = new Date(Date.now() + 5_000);
     utimesSync(file, bumped, bumped);
     watcher.poll();
-    await settle();
+    await eventsNamed(stream, 'widgets', 2);
 
     const secondVersion = pick(
       stream.events.filter((event) => event.event === 'widgets').at(-1)?.data,
@@ -4981,14 +5031,14 @@ describe('ui-routes: экран «Маршруты»', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     // Такты идут: появление прогона будит наблюдателя, и обзор приходит
     // снова. Ни таблица маршрутов, ни состав экранов при этом не менялись —
     // значит, и повторяться не должны (`ui-daemon`, «Неизменное не
     // пересылается»).
     seedRun(runsRoot, projectRoot, { runId: 'a' });
-    await settle(300);
+    await eventsNamed(stream, 'overview', 2);
 
     const overviews = stream.events.filter((event) => event.event === 'overview').length;
     assert.ok(overviews > 1, 'такты обязаны идти, иначе проверка ничего не сторожит');
@@ -5003,11 +5053,11 @@ describe('ui-routes: экран «Маршруты»', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
 
     mkdirSync(join(home, '.burnex'), { recursive: true });
     writeFileSync(join(home, '.burnex', 'routes.yml'), 'routes:\n  - id: screen-cleanup\n    nav:\n      title: Чистка\n');
-    await settle(300);
+    await eventsNamed(stream, 'routes', 2);
 
     const routeEvents = stream.events.filter((event) => event.event === 'routes');
     assert.equal(routeEvents.length, 2, 'правка обязана дойти до открытой вкладки вторым событием');
@@ -5252,7 +5302,7 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     const count = (name: string): number => stream.events.filter((event) => event.event === name).length;
     const before = { routes: count('routes'), screens: count('screens'), widgets: count('widgets') };
     assert.equal(count('dashboards'), 1, 'состав дашбордов приходит первым же обменом');
@@ -5261,7 +5311,7 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
     const bumped = new Date(Date.now() + 5_000);
     utimesSync(path, bumped, bumped);
     watcher.poll();
-    await settle();
+    await eventsNamed(stream, 'dashboards', 2);
 
     const dashboards = stream.events.filter((event) => event.event === 'dashboards');
     assert.equal(dashboards.length, 2, 'правка файла обязана прислать новое содержимое');
@@ -5283,8 +5333,9 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     const before = stream.events.filter((event) => event.event === 'dashboards').length;
+    const overviews = stream.events.filter((event) => event.event === 'overview').length;
 
     journal.writeStatus({
       run_id: journal.paths.runId,
@@ -5298,7 +5349,8 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
       updated_at: '2026-08-01T01:00:00.000Z',
     });
     watcher.poll();
-    await settle();
+    // Обзор открывает кадр такта: дошёл он — дошло и то, что такт шлёт вслед.
+    await eventsNamed(stream, 'overview', overviews + 1);
 
     const after = stream.events.filter((event) => event.event === 'dashboards').length;
     assert.equal(after, before, 'смена только обзора не должна прислать dashboards повторно');
@@ -5313,7 +5365,7 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
     const server = await startServer(t, { runsRoot, home });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     const last = stream.events.filter((event) => event.event === 'dashboards').at(-1)?.data;
     assert.equal(pick(last, 'dashboards', 0, 'id'), 'release');
     assert.equal(pick(last, 'failures', 0, 'id'), 'broken');
@@ -5342,7 +5394,7 @@ describe('ui-dashboards: GET/POST /api/dashboards', () => {
     // заводит строка каркаса `ui-shell`, а не `ui-dashboards` (`ui-dashboards`,
     // Решение 11 — конструктор отдельно от показа).
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await firstExchange(stream);
     assert.ok(stream.events.some((event) => event.event === 'dashboards'), 'показ дашбордов не должен гаснуть');
   });
 });
@@ -5515,6 +5567,47 @@ describe('ui-daemon: POST /api/run', () => {
     assert.equal(calls.length, 2);
   });
 
+  it('входы сверяются с объявлениями до пуска: отказы по полям, текст многострочен, ведущий @ текста удвоен', async (t) => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'seed' });
+    writeFileSync(
+      join(projectRoot, 'burnex.yml'),
+      [
+        'version: 1',
+        'kind: pipeline',
+        'inputs:',
+        '  prompt: { type: text, required: true }',
+        '  lang: { type: string, enum: [en, ru], default: en }',
+        '  n: { type: int, max: 3, default: 1 }',
+        'jobs:',
+        '  a:',
+        '    steps: [{ id: s, run: [node, -v] }]',
+        '',
+      ].join('\n'),
+    );
+    const key = projectKey(projectRoot);
+    const { launchRun, calls } = stubLaunch();
+    const server = await createUiServer({ runsRoot, port: 0, launchRun });
+    t.after(() => server.close());
+    const post = (inputs: Record<string, string>) =>
+      sendJson(server, { method: 'POST', path: '/api/run', body: JSON.stringify({ project: key, pipeline: 'burnex.yml', inputs }) });
+
+    const refused = await post({ lang: 'fr', n: '9', ghost: 'x' });
+    assert.equal(refused.code, 400);
+    assert.deepEqual((refused.json as { fields?: unknown }).fields, {
+      ghost: 'This pipeline does not declare this input',
+      prompt: 'Required',
+      lang: 'Choose one of: en, ru',
+      n: 'Must be at most 3',
+    });
+    assert.equal(calls.length, 0);
+
+    assert.equal((await post({ prompt: 'line 1\nline 2' })).code, 202);
+    assert.deepEqual((calls[0] as { inputs?: unknown } | undefined)?.inputs, { prompt: 'line 1\nline 2' });
+    assert.equal((await post({ prompt: '@handle' })).code, 202);
+    assert.deepEqual((calls[1] as { inputs?: unknown } | undefined)?.inputs, { prompt: '@@handle' });
+  });
+
   it('лишние поля тела отклонены', async (t) => {
     const { runsRoot, projectRoot } = makeJournalBed();
     seedRun(runsRoot, projectRoot, { runId: 'seed' });
@@ -5601,7 +5694,7 @@ describe('ui-daemon: POST /api/run', () => {
       execPath: join(projectRoot, 'нет-такого-узла'),
       onError: (error) => errors.push(error),
     });
-    await settle();
+    await waitFor(() => errors.length > 0, 'отказ порождения процесса');
 
     assert.equal(errors.length, 1);
     assert.match(errors[0]?.message ?? '', /ENOENT/);
@@ -5641,6 +5734,7 @@ describe('ui-daemon: POST /api/run/decision', () => {
     readonly step?: string;
     readonly reason?: string;
     readonly from?: string;
+    readonly choice?: string;
   }
 
   function stubDecide(): { launchDecide: (options: Decided) => void; calls: Decided[] } {
@@ -5732,6 +5826,112 @@ describe('ui-daemon: POST /api/run/decision', () => {
     assert.equal(calls.length, 0);
   });
 
+  it('ожидание с вариантами: continue без варианта и с чужим — 400, с предложенным — пуск с --choice', async (t) => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    const awaiting = [{ ...AWAITING[0]!, choices: [{ id: 'neon', label: 'Neon Drift' }, { id: 'moss' }] }];
+    seedRun(runsRoot, projectRoot, { runId: 'seed', status: 'running', awaiting });
+    const key = projectKey(projectRoot);
+    const { launchDecide, calls } = stubDecide();
+    const server = await createUiServer({ runsRoot, port: 0, launchDecide });
+    t.after(() => server.close());
+
+    const post = (body: Record<string, string>) =>
+      sendJson(server, { method: 'POST', path: '/api/run/decision', body: JSON.stringify({ run: `${key}/seed`, ...body }) });
+
+    const missing = await post({ outcome: 'approve' });
+    assert.equal(missing.code, 400);
+    assert.match(String(missing.json.error), /Choose one of the options: Neon Drift, moss/);
+    const unknown = await post({ outcome: 'approve', choice: 'zzz' });
+    assert.equal(unknown.code, 400);
+    assert.match(String(unknown.json.error), /Option zzz is not offered here/);
+    // Отклонению вариант не нужен.
+    assert.equal((await post({ outcome: 'deny', reason: 'не то' })).code, 202);
+    assert.equal(calls.length, 1);
+
+    const accepted = await post({ outcome: 'approve', choice: 'moss' });
+    assert.equal(accepted.code, 202);
+    assert.equal(calls[1]?.choice, 'moss');
+  });
+
+  it('вариант у ожидания без вариантов отклонён без единого пуска', async (t) => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'seed', status: 'running', awaiting: AWAITING });
+    const key = projectKey(projectRoot);
+    const { launchDecide, calls } = stubDecide();
+    const server = await createUiServer({ runsRoot, port: 0, launchDecide });
+    t.after(() => server.close());
+
+    const written = await sendJson(server, {
+      method: 'POST',
+      path: '/api/run/decision',
+      body: JSON.stringify({ run: `${key}/seed`, outcome: 'approve', choice: 'moss' }),
+    });
+    assert.equal(written.code, 400);
+    assert.match(String(written.json.error), /offers no options/);
+    assert.equal(calls.length, 0);
+  });
+
+  const RESTARTABLE = [
+    {
+      ...AWAITING[0]!,
+      restart_targets: [
+        { from: 'build', scope: 'job' as const, label: 'build (whole job — its steps share one agent session)', why: 'shared_session' as const },
+        { from: 'apply', scope: 'job' as const, label: 'apply (whole job)' },
+        { from: 'apply/gate', scope: 'step' as const, label: 'apply › gate' },
+      ],
+    },
+  ];
+
+  it('перезапуск с шага работы, предложенной целиком: 202 с действующей точкой и её подписью', async (t) => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'seed', status: 'running', awaiting: RESTARTABLE });
+    const key = projectKey(projectRoot);
+    const { launchDecide, calls } = stubDecide();
+    const server = await createUiServer({ runsRoot, port: 0, launchDecide });
+    t.after(() => server.close());
+
+    const written = await sendJson(server, {
+      method: 'POST',
+      path: '/api/run/decision',
+      body: JSON.stringify({ run: `${key}/seed`, outcome: 'redo', from: 'build/render' }),
+    });
+    assert.equal(written.code, 202);
+    assert.deepEqual(written.json, {
+      ok: true,
+      restart_from: 'build',
+      restart_label: 'build (whole job — its steps share one agent session)',
+    });
+    assert.equal(calls[0]?.from, 'build/render');
+  });
+
+  it('точка перезапуска вне перечня ожидания: 400 по-английски, без пуска, ожидание не тронуто', async (t) => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'seed', status: 'running', awaiting: RESTARTABLE });
+    const key = projectKey(projectRoot);
+    const { launchDecide, calls } = stubDecide();
+    const server = await createUiServer({ runsRoot, port: 0, launchDecide });
+    t.after(() => server.close());
+
+    const refused = await sendJson(server, {
+      method: 'POST',
+      path: '/api/run/decision',
+      body: JSON.stringify({ run: `${key}/seed`, outcome: 'redo', from: 'deploy' }),
+    });
+    assert.equal(refused.code, 400);
+    assert.equal(
+      (refused.json as { error: string }).error,
+      'The run cannot restart from deploy. Choose one of: build (whole job — its steps share one agent session), apply (whole job), apply › gate',
+    );
+    const missing = await sendJson(server, {
+      method: 'POST',
+      path: '/api/run/decision',
+      body: JSON.stringify({ run: `${key}/seed`, outcome: 'redo' }),
+    });
+    assert.equal(missing.code, 400);
+    assert.match((missing.json as { error: string }).error, /^Choose the step to restart from/);
+    assert.equal(calls.length, 0);
+  });
+
   it('отказ порождения не роняет демон', async () => {
     const { projectRoot } = makeJournalBed();
     const errors: Error[] = [];
@@ -5742,7 +5942,7 @@ describe('ui-daemon: POST /api/run/decision', () => {
       execPath: join(projectRoot, 'нет-такого-узла'),
       onError: (error) => errors.push(error),
     });
-    await settle();
+    await waitFor(() => errors.length > 0, 'отказ порождения процесса');
     assert.equal(errors.length, 1);
     assert.match(errors[0]?.message ?? '', /ENOENT/);
   });
@@ -5821,7 +6021,11 @@ describe('ui-daemon: POST /api/run/resume', () => {
     const result = await post(server, { run: `${key}/seed`, from: 'build' });
 
     assert.equal(result.code, 202);
-    assert.deepEqual(calls, [{ cwd: projectRoot, run: 'seed', from: 'build' }]);
+    // Пуск получает ещё и `onSpawn` — им маршрут узнаёт начатый прогон; сверяется то, что уходит в argv.
+    assert.deepEqual(
+      calls.map(({ cwd, run, from }) => ({ cwd, run, from })),
+      [{ cwd: projectRoot, run: 'seed', from: 'build' }],
+    );
     assert.equal(readFileSync(statusFile, 'utf8'), before);
   });
 
@@ -5892,7 +6096,7 @@ describe('ui-daemon: POST /api/run/resume', () => {
       execPath: join(projectRoot, 'нет-такого-узла'),
       onError: (error) => errors.push(error),
     });
-    await settle();
+    await waitFor(() => errors.length > 0, 'отказ порождения процесса');
     assert.equal(errors.length, 1);
     assert.match(errors[0]?.message ?? '', /ENOENT/);
   });
@@ -6605,7 +6809,7 @@ describe('ui-schedule-view: GET /api/schedule', () => {
     const before = snapshot(projectRoot);
     const response = await fetchJson(server, '/api/schedule');
     assert.equal(response.code, 200);
-    assert.deepEqual(pick(response.json, 'service'), { present: false });
+    assert.deepEqual(pick(response.json, 'service'), { present: true, enabled: false, running: false, keepAwake: false, maxCatchupHours: 2 });
     assert.equal(pick(response.json, 'projects', 0, 'pipelines', 0, 'entries', 0, 'cron'), '0 4 * * *');
     assert.deepEqual(snapshot(projectRoot), before);
 

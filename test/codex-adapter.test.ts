@@ -300,14 +300,18 @@ describe('codex-backend: разбор записанного потока', () =
   });
 
   // Сценарий: «Ошибка без класса»
-  it('run3: предупреждение пропущено, error и turn.failed — отказ без класса с сообщением как есть', () => {
+  it('run3: предупреждение пропущено, error и turn.failed с кодом 400 — некорректный запрос с сообщением как есть', () => {
     const list = events(adapter, fixture('run3.jsonl'));
     assert.equal(list[1]?.kind, 'ignored', 'item.completed типа error — предупреждение');
     const results = ofKind(list, 'result');
     assert.equal(results.length, 2);
     for (const result of results) {
       assert.equal(result.failed, true);
-      assert.equal(result.refusal, undefined, 'код 400 — не лимит и не аутентификация');
+      // Код 400 — не лимит и не аутентификация, но и не обычный отказ: повтор
+      // с тем же входом получит тот же ответ.
+      assert.equal(result.refusal?.class, 'invalid_request');
+      assert.equal(result.refusal?.statusCode, 400);
+      assert.equal(result.refusal?.message, result.text);
       assert.match(result.text ?? '', /"status":400/);
       assert.match(result.text ?? '', /not supported when using Codex/);
     }
@@ -373,14 +377,90 @@ describe('codex-backend: классификация отказов', () => {
         type: 'turn.failed',
         error: { message: JSON.stringify({ type: 'error', status: 429, error: { type: 'rate_limit', message: 'slow down', ...extra } }) },
       });
-    const iso = adapter.parseLine(body({ resets_at: '2026-09-08T12:00:00Z' }));
-    assert.equal(iso.kind === 'result' ? iso.refusal?.resetAt : undefined, Date.parse('2026-09-08T12:00:00Z'));
-    const epoch = adapter.parseLine(body({ resets_at: 1_800_000_000 }));
-    assert.equal(epoch.kind === 'result' ? epoch.refusal?.resetAt : undefined, 1_800_000_000_000);
+    const soon = new Date(Date.now() + 3_600_000).toISOString();
+    const iso = adapter.parseLine(body({ resets_at: soon }));
+    assert.equal(iso.kind === 'result' ? iso.refusal?.resetAt : undefined, Date.parse(soon));
+    const seconds = Math.floor(Date.now() / 1000) + 3_600;
+    const epoch = adapter.parseLine(body({ resets_at: seconds }));
+    assert.equal(epoch.kind === 'result' ? epoch.refusal?.resetAt : undefined, seconds * 1000);
     const before = Date.now();
     const relative = adapter.parseLine(body({ resets_in_seconds: 60 }));
     const at = relative.kind === 'result' ? relative.refusal?.resetAt ?? 0 : 0;
     assert.ok(at >= before + 60_000 && at <= Date.now() + 60_000);
+  });
+
+  it('момент сброса в прошлом и нулевой остаток — не момент сброса', () => {
+    // Ожидание по такому моменту длилось бы нуль миллисекунд, и прогон крутил
+    // бы «переисполнить шаг → тот же отказ» без сна и без предела.
+    const body = (extra: Record<string, unknown>): string =>
+      JSON.stringify({
+        type: 'turn.failed',
+        error: { message: JSON.stringify({ type: 'error', status: 429, error: { type: 'rate_limit', message: 'slow down', ...extra } }) },
+      });
+    for (const extra of [
+      { resets_at: '2020-01-01T00:00:00Z' },
+      { resets_at: 1_500_000_000 },
+      { resets_in_seconds: 0 },
+      { resets_in_seconds: -5 },
+    ]) {
+      const event = adapter.parseLine(body(extra));
+      assert.equal(event.kind === 'result' ? event.refusal?.class : undefined, 'rate_limit', JSON.stringify(extra));
+      assert.equal(event.kind === 'result' ? event.refusal?.resetAt : 0, undefined, JSON.stringify(extra));
+    }
+  });
+
+  it('ПОДМЕНА КОДА: 5xx и 408 — временный сбой', () => {
+    for (const status of [500, 502, 503, 529, 408]) {
+      const event = adapter.parseLine(withStatus(status));
+      assert.equal(event.kind === 'result' ? event.refusal?.class : undefined, 'transient', String(status));
+      assert.equal(event.kind === 'result' ? event.refusal?.statusCode : undefined, status);
+    }
+  });
+
+  it('turn.failed без кода: обрыв потока — временный сбой, переполнение окна — context_overflow', () => {
+    const failedWith = (message: string): string => JSON.stringify({ type: 'turn.failed', error: { message } });
+    const classOf = (line: string): string | undefined => {
+      const event = adapter.parseLine(line);
+      return event.kind === 'result' ? event.refusal?.class : undefined;
+    };
+    assert.equal(classOf(failedWith('stream disconnected before completion: error sending request')), 'transient');
+    assert.equal(classOf(failedWith('exceeded retry limit, last status: 500 Internal Server Error')), 'transient');
+    assert.equal(
+      classOf(failedWith('Your input exceeds the context window of this model. Please adjust your input and try again.')),
+      'context_overflow',
+    );
+  });
+
+  it('запись error без кода временным сбоем не объявляется: так CLI пишет и о переподключении', () => {
+    // Турн после такого уведомления может завершиться успехом; класс по одним
+    // словам вправе объявить только `turn.failed`. Отказ процесса с этой
+    // записью разбирает `classifyFailure` — уже по ненулевому коду возврата.
+    const notice = adapter.parseLine(
+      JSON.stringify({ type: 'error', message: 'stream disconnected before completion; reconnecting 1/5' }),
+    );
+    assert.equal(notice.kind === 'result' ? notice.refusal : null, undefined);
+    assert.equal(
+      adapter.classifyFailure?.({
+        exitCode: 1,
+        stderr: '',
+        message: 'stream disconnected before completion; reconnecting 5/5',
+      })?.class,
+      'transient',
+    );
+  });
+
+  it('строка null — неразобранная запись, а не падение разбора', () => {
+    assert.deepEqual(adapter.parseLine('null'), { kind: 'unparsed', line: 'null' });
+    assert.deepEqual(adapter.parseLine('[1,2]'), { kind: 'unparsed', line: '[1,2]' });
+  });
+
+  it('называет права, которые принимает и не применяет', () => {
+    assert.deepEqual(adapter.ignoredPermissions?.({ mode: 'read-only' }), []);
+    assert.deepEqual(
+      adapter.ignoredPermissions?.({ mode: 'read-only', allow: ['Read'], deny: ['Bash(rm *)'], enforce: 'strict' }),
+      ['allow', 'deny', 'enforce: strict'],
+    );
+    assert.deepEqual(adapter.ignoredPermissions?.({ allow: [], enforce: 'inherit' }), []);
   });
 });
 

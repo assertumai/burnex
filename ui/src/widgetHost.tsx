@@ -11,6 +11,8 @@ import {
 import { widgetModuleHref } from '../../src/parts/ui/routes';
 import { WIDGET_ERROR_EXPORT } from '../../src/parts/ui/daemon/sharedModules';
 import type { WidgetCompileFailure } from './api';
+import { Icon, Skeleton } from '@burnex/ui';
+import './widgetHost.css';
 
 /**
  * Хост одного виджета: загружает модуль по адресу с версией, отличает
@@ -45,8 +47,11 @@ function WidgetCard({
   readonly children: ReactNode;
 }): JSX.Element {
   return (
-    <div className="widget-card widget-card-error">
-      <div className="widget-card-title">{title}</div>
+    <div className="widget-card widget-card-error" role="alert">
+      <div className="widget-card-title">
+        <Icon name="circle-alert" size={14} />
+        {title}
+      </div>
       {children}
     </div>
   );
@@ -113,7 +118,15 @@ class WidgetErrorBoundary extends Component<BoundaryProps, BoundaryState> {
 }
 
 function WidgetModuleView({ state }: { readonly state: LoadState }): JSX.Element {
-  if (state.kind === 'loading') return <div className="widget-card dim">Loading…</div>;
+  if (state.kind === 'loading') {
+    return (
+      <div className="widget-card widget-card-loading" role="status" aria-busy="true">
+        <span className="sr-only">Loading widget…</span>
+        <Skeleton width="60%" />
+        <Skeleton width="40%" />
+      </div>
+    );
+  }
   if (state.kind === 'compile-error') return <CompileFailureCard failure={state.failure} />;
   if (state.kind === 'import-error') return <ImportErrorCard message={state.message} />;
   const Widget = state.Widget;

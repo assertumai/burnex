@@ -1,24 +1,32 @@
-import { useEffect, useState, type FormEvent, type JSX } from 'react';
+import { useState, type FormEvent, type JSX } from 'react';
 
 import type { RouteDefinition } from '../../../src/parts/ui/routes.ts';
 import {
   Alert,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   EmptyState,
+  ErrorState,
+  Field,
+  Icon,
   Input,
-  Label,
+  LoadingState,
+  Page,
   PageHeader,
+  Section,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  StatusBadge,
   Switch,
   Table,
   TableBody,
@@ -26,9 +34,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
+  Truncate,
+  toast,
 } from '@burnex/ui';
 import { TargetLink } from '../routeLink';
 import { useRoute } from '../router';
+import { useResource } from '../useResource';
 import './routes.css';
 
 /**
@@ -39,14 +51,14 @@ import './routes.css';
  * состава одна, каркас лишь выбирает, где её показать.
  */
 
-interface RouteFieldSource {
+export interface RouteFieldSource {
   readonly layer: 'builtin' | 'home' | 'project';
   /** Пакет, чей `routes.yml` дал поле (`packages-directory-layer`); `layer` — слой самого пакета. */
   readonly package?: string;
   readonly file: string;
 }
 
-interface RouteSources {
+export interface RouteSources {
   readonly path: RouteFieldSource;
   readonly target: RouteFieldSource;
   readonly params?: RouteFieldSource;
@@ -58,12 +70,12 @@ interface RouteSources {
   readonly enabled?: RouteFieldSource;
 }
 
-interface RouteRow extends RouteDefinition {
+export interface RouteRow extends RouteDefinition {
   readonly sources: RouteSources;
 }
 
 /** Отключённая строка: в действующей таблице её нет, но включить её обратно — та же форма (`ui-routes`, Решение 12). */
-interface DisabledRouteRow {
+export interface DisabledRouteRow {
   readonly id: string;
   readonly path?: string;
   readonly target?: { readonly kind: string; readonly id: string };
@@ -110,27 +122,56 @@ const FIELD_ORDER: readonly (keyof RouteSources)[] = [
  * каждой версией); домашний и проектный слои — файлом, который он правит.
  */
 function sourceLabel(source: RouteFieldSource): string {
-  return source.layer === 'builtin' ? 'bundled' : `${source.file} (${source.layer})`;
+  if (source.layer === 'builtin') return 'bundled';
+  return source.package === undefined ? source.layer : `${source.layer} · package ${source.package}`;
+}
+
+export interface FieldSourceLine {
+  readonly field: string;
+  readonly source: string;
+  readonly file: string;
 }
 
 /**
  * Источник каждого поля, а не одной лишь строки (`ui-routes`, «Перечень с
- * источниками»; design.md Решение 2): слияние идёт по листьям, и случай «путь
- * из проектного файла, название пункта — из домашнего» должен быть виден
- * здесь, иначе слияние по листьям нечем и проверить.
+ * источниками»; design.md Решение 2): слияние идёт по листьям. Поля из
+ * файлов пользователя названы поимённо; поля поставки сведены в одно слово
+ * `bundled` — у встроенной строки это вся её родословная, и восемь строк
+ * «— bundled» под каждым маршрутом были бы шумом, а не сведением.
  */
+export function fieldSourceSummary(sources: RouteSources): { readonly custom: readonly FieldSourceLine[]; readonly bundled: boolean } {
+  const fields = FIELD_ORDER.filter((field) => sources[field] !== undefined);
+  const custom = fields
+    .filter((field) => (sources[field] as RouteFieldSource).layer !== 'builtin')
+    .map((field) => {
+      const source = sources[field] as RouteFieldSource;
+      return { field: FIELD_LABEL[field], source: sourceLabel(source), file: source.file };
+    });
+  return { custom, bundled: custom.length < fields.length };
+}
+
 function FieldSources({ sources }: { readonly sources: RouteSources }): JSX.Element {
+  const { custom, bundled } = fieldSourceSummary(sources);
+  // Все поля из одного файла — одна строка, а не повтор того же слоя на каждое поле.
+  const first = custom[0];
+  const single =
+    !bundled && first !== undefined && custom.length > 1 && custom.every((line) => line.source === first.source && line.file === first.file);
+  const lines = single ? [{ ...first, field: 'all fields' }] : custom;
   return (
-    <ul className="routes-sources">
-      {FIELD_ORDER.filter((field) => sources[field] !== undefined).map((field) => {
-        const source = sources[field] as RouteFieldSource;
-        return (
-          <li key={field}>
-            <span className="routes-source-field">{FIELD_LABEL[field]}</span>
-            <span className="dim"> — {sourceLabel(source)}</span>
-          </li>
-        );
-      })}
+    <ul className="route-sources">
+      {lines.map((line) => (
+        <li key={line.field}>
+          <span className="route-source-field">{line.field}</span>{' '}
+          <Tooltip content={line.file} decorative>
+            <Badge variant="secondary" className="routes-layer">
+              {line.source}
+            </Badge>
+          </Tooltip>
+        </li>
+      ))}
+      {bundled ? (
+        <li className="dim">{custom.length === 0 ? 'bundled' : 'other fields bundled'}</li>
+      ) : null}
     </ul>
   );
 }
@@ -145,7 +186,7 @@ async function fetchRoutes(): Promise<RoutesResponse> {
 type TargetKind = 'screen' | 'widget';
 type Layer = 'home' | 'project';
 
-interface FormState {
+export interface FormState {
   readonly id: string;
   readonly path: string;
   readonly targetKind: TargetKind;
@@ -157,7 +198,7 @@ interface FormState {
   readonly layer: Layer;
 }
 
-const EMPTY_FORM: FormState = {
+export const EMPTY_FORM: FormState = {
   id: '',
   path: '',
   targetKind: 'screen',
@@ -200,21 +241,63 @@ const LAYER_FILE: Readonly<Record<Layer, string>> = {
   project: '.burnex/routes.yml',
 };
 
-type LoadState =
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly data: RoutesResponse }
-  | { readonly kind: 'error'; readonly message: string };
+export type RouteFormErrors = Partial<Record<'id' | 'path' | 'targetId' | 'navOrder', string>>;
 
-function MenuCell({ route }: { readonly route: RouteRow }): JSX.Element {
-  const nav = route.nav;
-  if (nav === undefined) return <>—</>;
+/** Проверка формы до отправки — у каждого поля своя причина, а не одна строка над формой. */
+export function validateRouteForm(form: FormState): RouteFormErrors {
+  const errors: { -readonly [K in keyof RouteFormErrors]: string } = {};
+  if (form.id.trim() === '') errors.id = 'An ID is required';
+  if (form.path.trim() === '') errors.path = 'A path is required';
+  else if (!form.path.trim().startsWith('/')) errors.path = 'A path starts with “/”';
+  if (form.targetId.trim() === '') errors.targetId = 'A target is required';
+  if (form.navOrder.trim() !== '' && !Number.isFinite(Number(form.navOrder))) errors.navOrder = 'Order is a number';
+  return errors;
+}
+
+function routePayload(form: FormState): Record<string, unknown> {
+  const nav: Record<string, unknown> = {};
+  if (form.navTitle.trim() !== '') nav.title = form.navTitle.trim();
+  if (form.navOrder.trim() !== '') nav.order = Number(form.navOrder);
+  if (form.navGroup.trim() !== '') nav.group = form.navGroup.trim();
+  return {
+    id: form.id.trim(),
+    path: form.path.trim(),
+    target: form.targetKind === 'screen' ? { screen: form.targetId.trim() } : { widget: form.targetId.trim() },
+    ...(Object.keys(nav).length > 0 ? { nav } : {}),
+    // Признак пишется всегда, а не только когда он `false`: включённая
+    // строка обязана перебивать `enabled: false` нижнего слоя, иначе
+    // маршрут, отключённый однажды, витрина включить бы не смогла.
+    enabled: form.enabled,
+  };
+}
+
+async function saveRoute(form: FormState): Promise<void> {
+  const response = await fetch('/api/routes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ layer: form.layer, route: routePayload(form) }),
+  });
+  const data = (await response.json()) as { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Daemon responded with ${response.status}`);
+}
+
+/** Цель строкой для человека: вид словом, идентификатор — моноширинным. */
+function TargetText({ target }: { readonly target: { readonly kind: string; readonly id: string } | undefined }): JSX.Element {
+  if (target === undefined) return <span className="dim">—</span>;
+  return (
+    <span className="routes-target">
+      <span className="dim">{target.kind}</span> <Truncate text={target.id} mono maxWidth="14rem" />
+    </span>
+  );
+}
+
+function MenuCell({ nav }: { readonly nav: RouteDefinition['nav'] }): JSX.Element {
+  if (nav === undefined) return <span className="dim">Not in menu</span>;
   return (
     <span className="routes-menu-cell">
-      <span>
-        {nav.title ?? route.target.id}
-        {nav.order === undefined ? '' : ` (${nav.order})`}
-      </span>
-      {nav.group === undefined ? null : <Badge variant="secondary">{nav.group}</Badge>}
+      {nav.title === undefined ? null : <span>{nav.title}</span>}
+      {nav.group === undefined ? null : <span className="dim">in {nav.group}</span>}
+      {nav.order === undefined ? null : <span className="dim">#{nav.order}</span>}
     </span>
   );
 }
@@ -233,7 +316,7 @@ export function PackageFailureAlert({
   readonly navigate: (href: string) => void;
 }): JSX.Element {
   return (
-    <Alert variant="destructive" className="routes-listing-error">
+    <Alert variant="destructive" className="route-alert">
       {failure.id === undefined ? `Package ${failure.packages.join(', ')}: routes excluded` : `Route ${failure.id} excluded`}:{' '}
       {failure.message}{' '}
       <TargetLink target={{ kind: 'screen', id: 'screen-packages' }} navigate={navigate}>
@@ -243,280 +326,368 @@ export function PackageFailureAlert({
   );
 }
 
-export function RoutesEditor(): JSX.Element {
-  const { navigate } = useRoute();
-  const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+/**
+ * Таблица маршрутов: действующие строки и следом отключённые — тут же, а не
+ * спрятаны: маршрут, выключенный из витрины, иначе исчезал бы из перечня
+ * совсем, и включить его обратно можно было бы только правкой файла руками
+ * (`ui-routes`, Решение 12).
+ */
+export function RoutesTable({
+  routes,
+  disabled,
+  onEdit,
+  onEnable,
+}: {
+  readonly routes: readonly RouteRow[];
+  readonly disabled: readonly DisabledRouteRow[];
+  readonly onEdit: (route: RouteRow) => void;
+  readonly onEnable: (route: DisabledRouteRow) => void;
+}): JSX.Element {
+  return (
+    <Table sticky stack className="route-table">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Path</TableHead>
+          <TableHead>Opens</TableHead>
+          <TableHead>Menu</TableHead>
+          <TableHead>Field sources</TableHead>
+          <TableHead>
+            <span className="sr-only">Actions</span>
+          </TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {routes.map((route) => (
+          <TableRow key={route.id}>
+            <TableCell>
+              <code className="routes-path">{route.path}</code>
+              {/* Идентификатор, совпавший с целью, повторял бы соседний столбец «Opens». */}
+              {route.id === route.target?.id ? null : <div className="routes-id">{route.id}</div>}
+            </TableCell>
+            <TableCell data-label="Opens">
+              <TargetText target={route.target} />
+            </TableCell>
+            <TableCell data-label="Menu">
+              <MenuCell nav={route.nav} />
+            </TableCell>
+            <TableCell data-label="Sources">
+              <FieldSources sources={route.sources} />
+            </TableCell>
+            <TableCell className="routes-actions">
+              <Tooltip content={`Edit ${route.id}`} side="left" decorative>
+                <Button variant="ghost" size="icon" aria-label={`Edit ${route.id}`} onClick={() => onEdit(route)}>
+                  <Icon name="pencil" />
+                </Button>
+              </Tooltip>
+            </TableCell>
+          </TableRow>
+        ))}
+        {disabled.map((route) => (
+          <TableRow key={`disabled:${route.id}`} className="route-row-disabled">
+            <TableCell>
+              {route.path === undefined ? <span className="dim">—</span> : <code className="routes-path">{route.path}</code>}
+              <div className="routes-id">{route.id}</div>
+            </TableCell>
+            <TableCell data-label="Opens">
+              <TargetText target={route.target} />
+            </TableCell>
+            <TableCell data-label="Menu">
+              <StatusBadge kind="skipped" label="Disabled" size="sm" />
+            </TableCell>
+            <TableCell data-label="Sources">
+              <span className="dim">disabled by </span>
+              <Tooltip content={route.disabledBy.file} decorative>
+                <Badge variant="secondary" className="routes-layer">
+                  {sourceLabel(route.disabledBy)}
+                </Badge>
+              </Tooltip>
+            </TableCell>
+            <TableCell className="routes-actions">
+              <Button variant="secondary" size="sm" onClick={() => onEnable(route)}>
+                Enable
+              </Button>
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** Форма строки маршрута окном: правка встроенной строки кладёт её `id` в выбранный слой, файл поставки не трогается. */
+function RouteFormDialog({
+  initial,
+  editing,
+  wasEnabled,
+  onClose,
+  onSaved,
+}: {
+  readonly initial: FormState;
+  readonly editing: boolean;
+  readonly wasEnabled: boolean;
+  readonly onClose: () => void;
+  readonly onSaved: (form: FormState) => void;
+}): JSX.Element {
+  const [form, setForm] = useState<FormState>(initial);
+  const [errors, setErrors] = useState<RouteFormErrors>({});
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [saving, setSaving] = useState(false);
+  const [confirmDisable, setConfirmDisable] = useState(false);
 
-  const reload = (): void => {
-    void fetchRoutes()
-      .then((data) => setState({ kind: 'ready', data }))
-      .catch((error: Error) => setState({ kind: 'error', message: error.message }));
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]): void => {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (key in errors) setErrors((current) => ({ ...current, [key]: undefined }));
   };
 
-  useEffect(reload, []);
-
-  const save = (event: FormEvent): void => {
-    event.preventDefault();
-    if (form.id.trim() === '' || form.path.trim() === '' || form.targetId.trim() === '') {
-      setSaveError('ID, path and target are required');
-      return;
-    }
-
-    const nav: Record<string, unknown> = {};
-    if (form.navTitle.trim() !== '') nav.title = form.navTitle.trim();
-    if (form.navOrder.trim() !== '') nav.order = Number(form.navOrder);
-    if (form.navGroup.trim() !== '') nav.group = form.navGroup.trim();
-
-    const route: Record<string, unknown> = {
-      id: form.id.trim(),
-      path: form.path.trim(),
-      target: form.targetKind === 'screen' ? { screen: form.targetId.trim() } : { widget: form.targetId.trim() },
-      ...(Object.keys(nav).length > 0 ? { nav } : {}),
-      // Признак пишется всегда, а не только когда он `false`: включённая
-      // строка обязана перебивать `enabled: false` нижнего слоя, иначе
-      // маршрут, отключённый однажды, витрина включить бы не смогла.
-      enabled: form.enabled,
-    };
-
+  const commit = (): void => {
     setSaving(true);
     setSaveError(undefined);
-    fetch('/api/routes', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ layer: form.layer, route }),
-    })
-      .then(async (response) => {
-        const data = (await response.json()) as { error?: string };
-        if (!response.ok) throw new Error(data.error ?? `Daemon responded with ${response.status}`);
-        setForm(EMPTY_FORM);
-        reload();
+    saveRoute(form)
+      .then(() => onSaved(form))
+      .catch((error: Error) => {
+        setSaveError(error.message);
+        setConfirmDisable(false);
       })
-      .catch((error: Error) => setSaveError(error.message))
       .finally(() => setSaving(false));
   };
 
-  if (state.kind === 'loading') return <div className="routes-editor dim">Loading…</div>;
-  if (state.kind === 'error') {
-    return (
-      <div className="routes-editor">
-        <Alert variant="destructive">Routes were not loaded: {state.message}</Alert>
-      </div>
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    const found = validateRouteForm(form);
+    setErrors(found);
+    if (Object.keys(found).length > 0) return;
+    // Выключение действующего маршрута убирает адрес из витрины — спрашивается отдельно.
+    if (editing && wasEnabled && !form.enabled) {
+      setConfirmDisable(true);
+      return;
+    }
+    commit();
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => (open || saving ? undefined : onClose())}>
+      <DialogContent className="routes-dialog">
+        <DialogHeader>
+          <DialogTitle>{editing ? `Edit ${initial.id}` : 'New route'}</DialogTitle>
+          <DialogDescription>
+            {editing
+              ? 'Saved under the same ID into the layer you pick; the bundled file is never touched.'
+              : 'An address, what it opens and, optionally, its place in the menu.'}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="route-form" noValidate>
+          <Field label="ID" required error={errors.id} help={editing ? 'The row is matched by ID across layers.' : undefined}>
+            <Input value={form.id} readOnly={editing} onChange={(event) => set('id', event.target.value)} />
+          </Field>
+          <Field label="Path" required error={errors.path} help="Segments starting with “:” become parameters.">
+            <Input
+              className="mono"
+              value={form.path}
+              placeholder="/my/path/:param"
+              onChange={(event) => set('path', event.target.value)}
+            />
+          </Field>
+          <div className="routes-form-row">
+            <Field label="Opens" htmlFor="route-target-kind">
+              <Select value={form.targetKind} onValueChange={(value) => set('targetKind', value as TargetKind)}>
+                <SelectTrigger id="route-target-kind">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="screen">Screen</SelectItem>
+                  <SelectItem value="widget">Widget</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label={form.targetKind === 'widget' ? 'Widget' : 'Screen ID'} required error={errors.targetId}>
+              <Input
+                className="mono"
+                value={form.targetId}
+                placeholder={form.targetKind === 'widget' ? 'project/id' : 'screen-id'}
+                onChange={(event) => set('targetId', event.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="routes-form-row">
+            <Field label="Menu title" help="Empty — not in the menu unless a lower layer puts it there.">
+              <Input value={form.navTitle} onChange={(event) => set('navTitle', event.target.value)} />
+            </Field>
+            <Field label="Menu group">
+              <Input value={form.navGroup} placeholder="work" onChange={(event) => set('navGroup', event.target.value)} />
+            </Field>
+            <Field label="Order" error={errors.navOrder}>
+              <Input inputMode="numeric" value={form.navOrder} onChange={(event) => set('navOrder', event.target.value)} />
+            </Field>
+          </div>
+          <div className="routes-switch">
+            <Switch
+              id="route-enabled"
+              checked={form.enabled}
+              onCheckedChange={(checked) => set('enabled', checked)}
+            />
+            <label htmlFor="route-enabled">Enabled</label>
+            <span className="routes-switch-help">A disabled route stops resolving its address.</span>
+          </div>
+          <Field
+            label="Save to"
+            htmlFor="route-layer"
+            help="Home applies to every project on this machine; Project is committed with the repository."
+          >
+            <Select value={form.layer} onValueChange={(value) => set('layer', value as Layer)}>
+              <SelectTrigger id="route-layer">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="home">Home — {LAYER_FILE.home}</SelectItem>
+                <SelectItem value="project">Project — {LAYER_FILE.project}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {saveError === undefined ? null : (
+            <Alert variant="destructive" className="routes-save-error">
+              {saveError}
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button variant="secondary" disabled={saving} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={saving}>
+              {saving ? 'Saving…' : 'Save route'}
+            </Button>
+          </DialogFooter>
+        </form>
+        <ConfirmDialog
+          open={confirmDisable}
+          onOpenChange={setConfirmDisable}
+          title={`Disable ${form.id}?`}
+          description={`The address ${form.path} stops opening and its menu item disappears. You can enable it again from this screen.`}
+          confirmLabel="Disable route"
+          variant="danger"
+          busy={saving}
+          onConfirm={commit}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface Editing {
+  readonly form: FormState;
+  readonly editing: boolean;
+  readonly wasEnabled: boolean;
+}
+
+export interface RoutesEditorProps {
+  /**
+   * Перечень под причиной неразобранного адреса: своя шапка экрана там уже
+   * есть («Page not found»), и таблица идёт разделом под ней.
+   */
+  readonly embedded?: boolean;
+}
+
+export function RoutesEditor({ embedded = false }: RoutesEditorProps): JSX.Element {
+  const { navigate } = useRoute();
+  const resource = useResource(fetchRoutes);
+  const [editing, setEditing] = useState<Editing | undefined>(undefined);
+
+  const newRoute = (
+    <Button variant={embedded ? 'secondary' : 'primary'} onClick={() => setEditing({ form: EMPTY_FORM, editing: false, wasEnabled: true })}>
+      <Icon name="plus" />
+      New route
+    </Button>
+  );
+
+  const header = embedded ? null : (
+    <PageHeader
+      title="Routes"
+      description="Every address the dashboard resolves, what it opens, and which layer file each field comes from."
+      actions={resource.data === undefined ? undefined : newRoute}
+    />
+  );
+
+  const data = resource.data;
+  let body: JSX.Element;
+  if (data === undefined) {
+    body =
+      resource.error === undefined ? (
+        <LoadingState label="Loading routes…" />
+      ) : (
+        <ErrorState title="Couldn't load routes" description={resource.error} onRetry={resource.reload} retrying={resource.reloading} />
+      );
+  } else {
+    const disabled = data.disabled ?? [];
+    const packageFailures = data.packageFailures ?? [];
+    body = (
+      <>
+        {data.buildError === undefined ? null : (
+          <Alert variant="destructive" className="route-alert">
+            Route table was not rebuilt: {data.buildError}
+          </Alert>
+        )}
+        {packageFailures.map((failure) => (
+          <PackageFailureAlert key={`${failure.packages.join('+')}:${failure.id ?? ''}`} failure={failure} navigate={navigate} />
+        ))}
+        <Section
+          title={embedded ? 'All routes' : 'Active routes'}
+          count={data.routes.length}
+          description={disabled.length === 0 ? undefined : `${disabled.length} disabled ${disabled.length === 1 ? 'route is' : 'routes are'} listed at the end.`}
+          actions={embedded ? newRoute : undefined}
+        >
+          {data.routes.length === 0 && disabled.length === 0 ? (
+            <EmptyState
+              icon="route"
+              className="routes-empty"
+              title="No routes"
+              description={
+                <>
+                  Nothing is declared in any layer. Add a route here or in <code>{LAYER_FILE.home}</code>.
+                </>
+              }
+              action={newRoute}
+            />
+          ) : (
+            <RoutesTable
+              routes={data.routes}
+              disabled={disabled}
+              onEdit={(route) => setEditing({ form: formFor(route, true), editing: true, wasEnabled: true })}
+              onEnable={(route) =>
+                setEditing({
+                  // Слой формы — тот, в котором лежит `enabled: false`: строка
+                  // «включён» обязана лечь поверх той самой, что выключила.
+                  form: { ...formFor(route, true), layer: route.disabledBy.layer === 'project' ? 'project' : 'home' },
+                  editing: true,
+                  wasEnabled: false,
+                })
+              }
+            />
+          )}
+        </Section>
+      </>
     );
   }
 
-  const { routes, buildError } = state.data;
-  const disabled = state.data.disabled ?? [];
-  const packageFailures = state.data.packageFailures ?? [];
-  const editing = form.id !== '';
-
   return (
-    <div className="routes-editor">
-      <PageHeader
-        title="Routes"
-        description="Active routes merged from the bundled, home and project layers, with the source of every field; edit a row or add a new one to write it into a layer file."
-        actions={
-          editing ? (
-            <Button variant="outline" size="sm" onClick={() => setForm(EMPTY_FORM)}>
-              New route
-            </Button>
-          ) : undefined
-        }
-      />
-      {buildError === undefined ? null : (
-        <Alert variant="destructive" className="routes-listing-error">
-          Route table was not rebuilt: {buildError}
-        </Alert>
-      )}
-      {packageFailures.map((failure) => (
-        <PackageFailureAlert key={`${failure.packages.join('+')}:${failure.id ?? ''}`} failure={failure} navigate={navigate} />
-      ))}
-      {routes.length === 0 && disabled.length === 0 ? (
-        <EmptyState
-          className="routes-empty"
-          title="No routes"
-          description="Nothing is declared in any layer; add the first route with the form below."
+    <Page width="wide" className="routes-editor">
+      {header}
+      {body}
+      {editing === undefined ? null : (
+        <RouteFormDialog
+          initial={editing.form}
+          editing={editing.editing}
+          wasEnabled={editing.wasEnabled}
+          onClose={() => setEditing(undefined)}
+          onSaved={(form) => {
+            setEditing(undefined);
+            toast({
+              title: `Saved ${form.id}`,
+              description: `Written to ${LAYER_FILE[form.layer]}.`,
+              variant: 'success',
+            });
+            resource.reload();
+          }}
         />
-      ) : (
-        <Table className="routes-table">
-          <TableHeader>
-            <TableRow>
-              <TableHead>ID</TableHead>
-              <TableHead>Path</TableHead>
-              <TableHead>Target</TableHead>
-              <TableHead>Menu</TableHead>
-              <TableHead>Field sources</TableHead>
-              <TableHead />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {routes.map((route) => (
-              <TableRow key={route.id}>
-                <TableCell>{route.id}</TableCell>
-                <TableCell>
-                  <code>{route.path}</code>
-                </TableCell>
-                <TableCell>
-                  {route.target.kind}:{route.target.id}
-                </TableCell>
-                <TableCell>
-                  <MenuCell route={route} />
-                </TableCell>
-                <TableCell>
-                  <FieldSources sources={route.sources} />
-                </TableCell>
-                <TableCell>
-                  <Button variant="ghost" size="sm" onClick={() => setForm(formFor(route, true))}>
-                    Edit
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-            {/* Отключённые строки — здесь же, а не спрятаны: маршрут,
-                выключенный из витрины, иначе исчезал бы из перечня совсем, и
-                включить его обратно можно было бы только правкой файла руками
-                (`ui-routes`, Решение 12). Слой формы — тот, в котором лежит
-                `enabled: false`: строка «включён» обязана лечь поверх той
-                самой, что выключила, а не под ней. */}
-            {disabled.map((route) => (
-              <TableRow key={`disabled:${route.id}`} className="routes-row-disabled">
-                <TableCell>{route.id}</TableCell>
-                <TableCell>{route.path === undefined ? '—' : <code>{route.path}</code>}</TableCell>
-                <TableCell>{route.target === undefined ? '—' : `${route.target.kind}:${route.target.id}`}</TableCell>
-                <TableCell>
-                  <Badge variant="secondary">disabled</Badge>
-                </TableCell>
-                <TableCell className="dim">disabled by {sourceLabel(route.disabledBy)}</TableCell>
-                <TableCell>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setForm({
-                        ...formFor(route, true),
-                        layer: route.disabledBy.layer === 'project' ? 'project' : 'home',
-                      })
-                    }
-                  >
-                    Enable
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
       )}
-
-      <Card className="routes-form-card">
-        <CardHeader>
-          <CardTitle>{editing ? `Edit ${form.id}` : 'New route'}</CardTitle>
-          <CardDescription>
-            {editing
-              ? 'The row is written under its own ID into the chosen layer; the bundled file is never touched.'
-              : 'Fill in the ID, the path and the target; the menu fields are optional.'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={save} className="routes-form">
-            <div className="routes-field">
-              <Label htmlFor="route-id">ID</Label>
-              <Input id="route-id" value={form.id} onChange={(event) => setForm({ ...form, id: event.target.value })} />
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-path">Path</Label>
-              <Input
-                id="route-path"
-                className="mono"
-                value={form.path}
-                onChange={(event) => setForm({ ...form, path: event.target.value })}
-                placeholder="/my/path/:param"
-              />
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-target-kind">Target</Label>
-              <Select
-                value={form.targetKind}
-                onValueChange={(value) => setForm({ ...form, targetKind: value as TargetKind })}
-              >
-                <SelectTrigger id="route-target-kind" aria-label="Target kind">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="screen">screen</SelectItem>
-                  <SelectItem value="widget">widget</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-target-id">Target ID</Label>
-              <Input
-                id="route-target-id"
-                className="mono"
-                value={form.targetId}
-                onChange={(event) => setForm({ ...form, targetId: event.target.value })}
-                placeholder={form.targetKind === 'widget' ? 'project/id' : 'screen-id'}
-              />
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-nav-title">Menu title</Label>
-              <Input
-                id="route-nav-title"
-                value={form.navTitle}
-                onChange={(event) => setForm({ ...form, navTitle: event.target.value })}
-              />
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-nav-order">Menu order</Label>
-              <Input
-                id="route-nav-order"
-                value={form.navOrder}
-                onChange={(event) => setForm({ ...form, navOrder: event.target.value })}
-              />
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-nav-group">Group</Label>
-              <Input
-                id="route-nav-group"
-                value={form.navGroup}
-                onChange={(event) => setForm({ ...form, navGroup: event.target.value })}
-                placeholder="menu group"
-              />
-            </div>
-            <div className="routes-field-inline">
-              <Switch
-                id="route-enabled"
-                checked={form.enabled}
-                onCheckedChange={(checked) => setForm({ ...form, enabled: checked })}
-              />
-              <Label htmlFor="route-enabled">Enabled</Label>
-            </div>
-            <div className="routes-field">
-              <Label htmlFor="route-layer">Layer</Label>
-              <Select value={form.layer} onValueChange={(value) => setForm({ ...form, layer: value as Layer })}>
-                <SelectTrigger id="route-layer" aria-label="Layer">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="home">home ({LAYER_FILE.home})</SelectItem>
-                  <SelectItem value="project">project ({LAYER_FILE.project})</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {saveError === undefined ? null : (
-              <Alert variant="destructive" className="routes-listing-error">
-                {saveError}
-              </Alert>
-            )}
-            <div className="routes-form-actions">
-              <Button type="submit" disabled={saving}>
-                Save to {LAYER_FILE[form.layer]}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+    </Page>
   );
 }

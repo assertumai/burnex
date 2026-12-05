@@ -1,7 +1,7 @@
 import { BurnexError } from '../../../kernel/errors.js';
 import { hasStepExecutor } from '../contract.js';
 import type { Registry } from '../../../kernel/registry.js';
-import { interpolateTree, interpolateTypedTree, type Scope } from './interpolate.js';
+import { interpolateTree, interpolateTypedTree, placeholderNamespaces, type Scope } from './interpolate.js';
 import type { Job, Step } from './model.js';
 
 /**
@@ -46,9 +46,20 @@ export interface LateWithheld {
   readonly reason: 'name' | 'value';
 }
 
+/** Выход шага той же работы, уже исполненного в этом её исполнении. */
+export interface StepScopeEntry {
+  readonly output: unknown;
+}
+
 export interface LateScope {
   /** Исходы и выходы завершившихся работ. Незавершённых здесь нет. */
   readonly jobs: Readonly<Record<string, JobScopeEntry>>;
+  /**
+   * Структурированные выходы шагов этой работы, исполненных (или
+   * переиспользованных) до текущего. Есть только у раскрытия одного шага
+   * (`resolveLateStep`): при раскрытии всей работы ни один её шаг ещё не шёл.
+   */
+  readonly steps?: Readonly<Record<string, StepScopeEntry>>;
   readonly run: RunScope;
   readonly env: Readonly<Record<string, string>>;
   /**
@@ -56,6 +67,31 @@ export interface LateScope {
    * отказа: без них вычеркнутая переменная выглядела бы просто необъявленной.
    */
   readonly withheld?: Readonly<Record<string, LateWithheld>>;
+  /**
+   * Сервисы работы: адрес и порт каждого, известные после выделения портов.
+   * У работы без сервисов пусто — ссылка на сервис тогда отказ, а не текст.
+   */
+  readonly services?: Readonly<Record<string, ServiceScopeEntry>>;
+  /**
+   * Проход цикла по группе работ, в котором исполняется работа-участник. У
+   * работы вне цикла его нет — ссылка на `${loop.*}` тогда отказ, а не текст.
+   */
+  readonly loop?: LoopScopeEntry;
+}
+
+/** Величины прохода для подстановок `${loop.*}` — те же, что в `while` цикла. */
+export interface LoopScopeEntry {
+  readonly id: string;
+  /** Номер прохода с единицы. */
+  readonly iteration: number;
+  readonly max_iterations: number;
+}
+
+/** Величины сервиса для подстановок `${services.<имя>.*}` и `${service.*}`. */
+export interface ServiceScopeEntry {
+  readonly host: string;
+  readonly port?: number;
+  readonly url?: string;
 }
 
 const RUN_NAMES = ['id', 'dir', 'workspace', 'scratch'];
@@ -67,6 +103,14 @@ const RUN_NAMES = ['id', 'dir', 'workspace', 'scratch'];
  */
 function explain(scope: LateScope) {
   return (expression: string, namespace: string, path: string): string | undefined => {
+    if (namespace === 'steps') {
+      const [stepId] = path.split('.');
+      if (stepId === undefined || scope.steps === undefined || !(stepId in scope.steps)) {
+        return `Шаг ${stepId ?? '?'} к этому моменту не дал структурированного выхода: подстановка доступна только из шага ниже по работе, и только от шага, который вернул выход (agent, script, run с output_schema)`;
+      }
+      return `Проверьте состав выхода шага ${stepId}`;
+    }
+
     if (namespace === 'run') {
       return `Пространство run содержит только ${RUN_NAMES.join(', ')}; величины уровня шага приходят переменными BURNEX_JOB_DIR и BURNEX_STEP_DIR`;
     }
@@ -77,6 +121,26 @@ function explain(scope: LateScope) {
       return hit.reason === 'name'
         ? `переменная ${path} — секрет ${hit.secret}; подстановкой он не раскрывается, назовите его в secrets: командного шага`
         : `значение переменной ${path} содержит секрет ${hit.secret}; подстановкой оно не раскрывается`;
+    }
+
+    if (namespace === 'services' || namespace === 'service') {
+      const [name, field] = namespace === 'service' ? ['', path] : path.split('.');
+      const entry = namespace === 'service' ? undefined : scope.services?.[name ?? ''];
+      if (namespace === 'services' && entry === undefined) {
+        const declared = Object.keys(scope.services ?? {});
+        return declared.length === 0
+          ? 'У работы нет сервисов: объявите их в services: этой работы'
+          : `Сервиса ${name ?? '?'} у работы нет; объявлены: ${declared.join(', ')}`;
+      }
+      return field === 'port' || field === 'url'
+        ? 'Порт и адрес есть только у сервиса с объявленным port (число либо auto)'
+        : 'Сервис даёт host, port и url';
+    }
+
+    if (namespace === 'loop') {
+      return scope.loop === undefined
+        ? 'Работа не состоит в цикле: ${loop.*} есть только у участников loops'
+        : 'Цикл даёт loop.id, loop.iteration и loop.max_iterations';
     }
 
     if (namespace !== 'jobs') return undefined;
@@ -150,6 +214,9 @@ function omitLateSkipped(step: Step): Step {
  * там — та же величина, что и `input` шага, и разъехаться им нельзя, иначе
  * замок и витрина показали бы параметры, отличные от уехавших в `input.json`.
  *
+ * Шаги, читающие выходы предыдущих шагов работы (`${steps.*}`), остаются
+ * нераскрытыми целиком — их раскрывает `resolveLateStep` перед исполнением.
+ *
  * Реестр нужен здесь одному — адресу непроходимой подстановки в полях шага
  * плагинного вида: у вклада с собственной формой записи имя вида в документе
  * не звучит вовсе, и `jobs.build.steps.0.deploy-kind` назвал бы путь, которого
@@ -160,66 +227,126 @@ function omitLateSkipped(step: Step): Step {
  * ключом и без него.
  */
 export function resolveLate(job: Job, scope: LateScope, registry?: Registry): Job {
-  const { display, ...resolvable } = job;
-  const lateScope: Scope = {
-    values: { jobs: scope.jobs, run: scope.run, env: scope.env },
+  const { display, steps, services, ...resolvable } = job;
+  const lateScope = scopeOf(scope);
+  return withJobFile(job, () => {
+    const resolved = interpolateTree(resolvable, lateScope, `jobs.${job.id}`).value;
+    // Шаг, читающий выходы предыдущих шагов (`${steps.*}`), раскрывается
+    // целиком позже — перед своим исполнением (`resolveLateStep`), одним
+    // проходом по всем пространствам. Раскрыть его здесь частично значило бы
+    // пройти текст дважды: значение выхода работы, подставленное первым
+    // проходом, второй принял бы за шаблон.
+    const resolvedSteps = steps.map((step, index) =>
+      readsStepOutputs(step) ? step : resolveStep(job.id, step, index, lateScope, registry),
+    );
+    // Сервис раскрывается отдельно, в своей области: `${service.*}` внутри
+    // объявления называет его самого, и у каждого сервиса это своё значение.
+    const resolvedServices = services?.map((service) =>
+      interpolateTree(
+        service,
+        { ...lateScope, values: { ...lateScope.values, service: scope.services?.[service.name] ?? {} } },
+        `jobs.${job.id}.services.${service.name}`,
+      ).value,
+    );
+    const withSteps = {
+      ...resolved,
+      ...(resolvedServices === undefined ? {} : { services: resolvedServices }),
+      steps: resolvedSteps,
+    };
+    return display === undefined ? withSteps : { ...withSteps, display };
+  });
+}
+
+/**
+ * Обращается ли шаг к выходам предыдущих шагов работы (`${steps.<id>.*}`).
+ * Такой шаг `resolveLate` оставляет нераскрытым: его раскрывает
+ * `resolveLateStep` перед самым исполнением.
+ */
+export function readsStepOutputs(step: Step): boolean {
+  const visit = (value: unknown): boolean => {
+    if (typeof value === 'string') return placeholderNamespaces(value).includes('steps');
+    if (Array.isArray(value)) return value.some(visit);
+    if (typeof value === 'object' && value !== null) return Object.values(value).some(visit);
+    return false;
+  };
+  return visit(step);
+}
+
+/**
+ * Раскрыть шаг, читающий выходы предыдущих шагов, — непосредственно перед его
+ * исполнением, когда эти выходы уже есть (`scope.steps`). Проход один на все
+ * отложенные пространства: `jobs`, `run`, `env` и `steps` раскрываются вместе,
+ * по тем же правилам, что и в `resolveLate`.
+ */
+export function resolveLateStep(job: Job, step: Step, index: number, scope: LateScope, registry?: Registry): Step {
+  const lateScope = scopeOf(scope);
+  return withJobFile(job, () => resolveStep(job.id, step, index, lateScope, registry));
+}
+
+function scopeOf(scope: LateScope): Scope {
+  return {
+    values: {
+      jobs: scope.jobs,
+      run: scope.run,
+      env: scope.env,
+      services: scope.services ?? {},
+      // Пространство есть и у работы вне цикла, пустым: иначе поздний проход
+      // счёл бы `${loop.*}` литералом от экранирования и отдал бы его шагу.
+      loop: scope.loop ?? {},
+      ...(scope.steps === undefined ? {} : { steps: scope.steps }),
+    },
     deferred: new Set(),
     mode: 'late',
     explain: explain(scope),
   };
+}
+
+function resolveStep(jobId: string, original: Step, index: number, lateScope: Scope, registry?: Registry): Step {
+  const base = `jobs.${jobId}.steps.${index}`;
+  const step = interpolateTree(omitLateSkipped(original), lateScope, base).value;
+  if (original.kind === 'plugin' && step.kind === 'plugin') {
+    const contribution = registry?.steps.get(original.name);
+    const ownDocument =
+      contribution !== undefined && hasStepExecutor(contribution) && contribution.document !== undefined;
+    const at = ownDocument ? base : `${base}.${original.name}`;
+    return { ...step, fields: interpolateTypedTree(original.fields, lateScope, at).value };
+  }
+  if (original.kind !== 'script' || step.kind !== 'script') return step;
+  if (original.input === undefined && original.uses === undefined) return step;
+  // Место объявления в документе: у шага `uses` это `with`, у шага
+  // `script` — `input`. Сообщение о непроходимой подстановке должно
+  // называть ключ, который автор действительно писал.
+  const at = original.uses === undefined ? `${base}.input` : `${base}.with`;
+  const input =
+    original.input === undefined
+      ? undefined
+      : interpolateTypedTree(original.input, lateScope, at).value;
+  // `params` блока `uses` и `input` шага — одна и та же величина:
+  // `expand.ts` кладёт в `input` ровно сведённый `with`. Раскрытая один
+  // раз, она ставится обеим, чтобы замок и `input.json` не разъехались.
+  const params =
+    original.uses?.params === undefined
+      ? undefined
+      : original.uses.params === original.input
+        ? (input as Readonly<Record<string, unknown>>)
+        : interpolateTypedTree(original.uses.params, lateScope, at).value;
+  return {
+    ...step,
+    ...(input === undefined ? {} : { input }),
+    ...(original.uses === undefined
+      ? {}
+      : { uses: { ...original.uses, ...(params === undefined ? {} : { params }) } }),
+  };
+}
+
+/**
+ * Файл, из которого пришло определение, интерполятору неизвестен, а без него
+ * сообщение не говорит, где искать.
+ */
+function withJobFile<T>(job: Job, resolve: () => T): T {
   try {
-    const stepsWithoutInput = resolvable.steps.map(omitLateSkipped);
-    const resolved = interpolateTree(
-      { ...resolvable, steps: stepsWithoutInput },
-      lateScope,
-      `jobs.${job.id}`,
-    ).value;
-    const resolvedSteps = resolved.steps.map((step, index) => {
-      const original = resolvable.steps[index];
-      if (original === undefined) return step;
-      if (original.kind === 'plugin' && step.kind === 'plugin') {
-        const contribution = registry?.steps.get(original.name);
-        const ownDocument =
-          contribution !== undefined && hasStepExecutor(contribution) && contribution.document !== undefined;
-        const base = `jobs.${job.id}.steps.${index}`;
-        const at = ownDocument ? base : `${base}.${original.name}`;
-        return { ...step, fields: interpolateTypedTree(original.fields, lateScope, at).value };
-      }
-      if (original.kind !== 'script' || step.kind !== 'script') return step;
-      if (original.input === undefined && original.uses === undefined) return step;
-      // Место объявления в документе: у шага `uses` это `with`, у шага
-      // `script` — `input`. Сообщение о непроходимой подстановке должно
-      // называть ключ, который автор действительно писал.
-      const at =
-        original.uses === undefined
-          ? `jobs.${job.id}.steps.${index}.input`
-          : `jobs.${job.id}.steps.${index}.with`;
-      const input =
-        original.input === undefined
-          ? undefined
-          : interpolateTypedTree(original.input, lateScope, at).value;
-      // `params` блока `uses` и `input` шага — одна и та же величина:
-      // `expand.ts` кладёт в `input` ровно сведённый `with`. Раскрытая один
-      // раз, она ставится обеим, чтобы замок и `input.json` не разъехались.
-      const params =
-        original.uses?.params === undefined
-          ? undefined
-          : original.uses.params === original.input
-            ? (input as Readonly<Record<string, unknown>>)
-            : interpolateTypedTree(original.uses.params, lateScope, at).value;
-      return {
-        ...step,
-        ...(input === undefined ? {} : { input }),
-        ...(original.uses === undefined
-          ? {}
-          : { uses: { ...original.uses, ...(params === undefined ? {} : { params }) } }),
-      };
-    });
-    const withSteps = { ...resolved, steps: resolvedSteps };
-    return display === undefined ? withSteps : { ...withSteps, display };
+    return resolve();
   } catch (error) {
-    // Файл, из которого пришло определение, интерполятору неизвестен, а без
-    // него сообщение не говорит, где искать.
     if (error instanceof BurnexError && error.file === undefined) {
       throw new BurnexError(error.message, {
         file: job.source,

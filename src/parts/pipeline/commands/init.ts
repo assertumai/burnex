@@ -1,44 +1,92 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
 
 import { BurnexError, ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
+import { suggest } from '../../../kernel/cli/suggest.js';
 import { cabinetDir } from '../../../kernel/dirs.js';
+import { findPackageRoot } from '../../../kernel/packageRoot.js';
 
 /**
- * Шаблон нарочно без агентского бэкенда: `burnex init && burnex run
- * burnex.yml` должен работать сразу после установки, без Claude Code и без
- * сетевого доступа.
+ * Шаблоны инициализации — каталоги `src/builtin/templates/<имя>/`: манифест
+ * `template.yml` (описание, главный пайплайн, следующие шаги, строки
+ * `.gitignore`) и дерево `files/`, копируемое в проект как есть. Файлы, а не
+ * строковые литералы: шаблон `web-product` — десятки промптов, схем и
+ * скриптов, которые читаются и правятся как обычные файлы проекта.
+ *
+ * Шаблон по умолчанию — `minimal`: прежняя заготовка нарочно без агентского
+ * бэкенда, чтобы `burnex init && burnex run burnex.yml` работало сразу после
+ * установки, без Claude Code и без сетевого доступа.
  */
-const PIPELINE_TEMPLATE = `version: 1
-kind: pipeline
-name: example
+const DEFAULT_TEMPLATE = 'minimal';
 
-jobs:
-  build:
-    description: Командный шаг, показывающий структуру файла
-    steps:
-      - id: check
-        run: [echo, ok]
-        expect:
-          - exit_code: 0
+const TemplateManifestSchema = z
+  .object({
+    name: z.string(),
+    description: z.string(),
+    pipeline: z.string(),
+    next: z.array(z.string()),
+    ignore: z.array(z.string()).optional(),
+  })
+  .strict();
 
-  example:
-    description: Работа, вынесенная в отдельный файл через uses
-    needs: [build]
-    uses: .burnex/jobs/example.yml
-`;
+type TemplateManifest = z.infer<typeof TemplateManifestSchema>;
 
-const EXAMPLE_JOB_TEMPLATE = `version: 1
-kind: job
+/** Каталог шаблонов поставки — от расположения движка, как `src/builtin/steps`. */
+export function templatesDir(): string {
+  return join(findPackageRoot(fileURLToPath(new URL('.', import.meta.url))), 'src', 'builtin', 'templates');
+}
 
-steps:
-  - id: hello
-    run: [echo, "привет из отдельного файла работы"]
-    expect:
-      - exit_code: 0
-`;
+/** Имена поставляемых шаблонов: каталоги с `template.yml`, по алфавиту. */
+export function templateNames(root: string = templatesDir()): string[] {
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, 'template.yml')))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function readTemplate(root: string, name: string): TemplateManifest {
+  const path = join(root, name, 'template.yml');
+  const parsed = TemplateManifestSchema.safeParse(parseYaml(readFileSync(path, 'utf8')));
+  if (!parsed.success || parsed.data.name !== name) {
+    throw new BurnexError(`Манифест шаблона ${name} повреждён`, { file: path });
+  }
+  return parsed.data;
+}
+
+/**
+ * Файлы шаблона в порядке записи: главный пайплайн первым, остальные по
+ * алфавиту. Порядок — часть вывода `init`, который читает человек: сперва
+ * то, что запускать, потом то, из чего оно собрано.
+ */
+function templateFiles(root: string, manifest: TemplateManifest): string[] {
+  const filesRoot = join(root, manifest.name, 'files');
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) out.push(relative(filesRoot, full).split(sep).join('/'));
+    }
+  };
+  walk(filesRoot);
+  const rest = out.filter((path) => path !== manifest.pipeline).sort();
+  return out.includes(manifest.pipeline) ? [manifest.pipeline, ...rest] : rest;
+}
+
+function unknownTemplate(name: string, known: readonly string[]): BurnexError {
+  const near = suggest(name, known);
+  return new BurnexError(`Неизвестный шаблон: ${name}`, {
+    hint: [
+      ...(near.length === 0 ? [] : [`Возможно, вы имели в виду: ${near.join(', ')}`]),
+      'Перечень шаблонов: burnex init --list-templates',
+    ].join('\n'),
+  });
+}
 
 /**
  * Строка `.gitignore` каталога очереди предложений (`ui-proposals`, Решение
@@ -48,21 +96,26 @@ steps:
  */
 const PROPOSALS_GITIGNORE_LINE = '.burnex/proposals/';
 
+/** Путь созданного файла от каталога запуска: абсолютный длинен и повторяет то, что читатель и так знает. */
+function shown(cwd: string, path: string): string {
+  return relative(cwd, path) || path;
+}
+
 /**
- * Внести строку каталога очереди в `.gitignore` проекта, не дублируя её при
- * повторном вызове и не трогая остальное содержимое файла: `.gitignore`
- * почти всегда уже существует и несёт чужие правила, которые дописывание не
- * вправе стереть.
+ * Внести строки в `.gitignore` проекта, не дублируя их при повторном вызове и
+ * не трогая остальное содержимое файла: `.gitignore` почти всегда уже
+ * существует и несёт чужие правила, которые дописывание не вправе стереть.
+ * Первой всегда идёт строка каталога очереди предложений.
  */
-function ensureProposalsIgnored(cwd: string, write: (line: string) => void): void {
+function ensureIgnored(cwd: string, lines: readonly string[], write: (line: string) => void): void {
   const path = join(cwd, '.gitignore');
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-  if (existing !== undefined && existing.split('\n').some((line) => line.trim() === PROPOSALS_GITIGNORE_LINE)) {
-    return;
-  }
+  const present = new Set((existing ?? '').split('\n').map((line) => line.trim()));
+  const missing = [...new Set(lines)].filter((line) => !present.has(line));
+  if (missing.length === 0) return;
   const prefix = existing === undefined || existing === '' || existing.endsWith('\n') ? existing ?? '' : `${existing}\n`;
-  writeFileSync(path, `${prefix}${PROPOSALS_GITIGNORE_LINE}\n`);
-  write(`${existing === undefined ? 'создан' : 'дополнен'} ${path}`);
+  writeFileSync(path, `${prefix}${missing.map((line) => `${line}\n`).join('')}`);
+  write(`${existing === undefined ? 'создан' : 'дополнен'} ${shown(cwd, path)}`);
 }
 
 /** Каталог знания и файл правил встроенного источника — умолчания разворачивания. */
@@ -133,6 +186,11 @@ export function runInitCommand(
   const knowledge = args.flags.knowledge;
 
   if (knowledge !== undefined) {
+    if (args.flags.template !== undefined || args.flags['list-templates'] === true) {
+      throw new BurnexError('--knowledge не сочетается с --template и --list-templates', {
+        hint: 'Практика памяти разворачивается отдельным вызовом: burnex init --knowledge fs',
+      });
+    }
     if (knowledge !== 'fs') {
       throw new BurnexError(`Неизвестный источник знания: ${String(knowledge)}`, {
         hint: 'Разворачивается только встроенный источник: --knowledge fs. Свой объявляется вручную — provider: cmd',
@@ -141,23 +199,48 @@ export function runInitCommand(
     return initKnowledge(cwd, force, write);
   }
 
-  const pipelinePath = join(cwd, 'burnex.yml');
-
-  if (existsSync(pipelinePath) && !force) {
-    throw new BurnexError(`${pipelinePath} уже существует`, {
-      file: pipelinePath,
-      hint: 'Передайте --force, чтобы перезаписать',
-    });
+  const root = templatesDir();
+  const known = templateNames(root);
+  if (args.flags['list-templates'] === true) {
+    const width = Math.max(...known.map((name) => name.length));
+    for (const name of known) {
+      const manifest = readTemplate(root, name);
+      write(`${name.padEnd(width)}  ${manifest.description}${name === DEFAULT_TEMPLATE ? ' (по умолчанию)' : ''}`);
+    }
+    write('');
+    write('развернуть: burnex init --template <имя>');
+    return ExitCode.ok;
   }
 
-  const examplePath = join(cabinetDir(cwd), 'jobs', 'example.yml');
-  mkdirSync(dirname(examplePath), { recursive: true });
-  writeFileSync(pipelinePath, PIPELINE_TEMPLATE);
-  writeFileSync(examplePath, EXAMPLE_JOB_TEMPLATE);
+  const requested = args.flags.template;
+  const name = requested === undefined ? DEFAULT_TEMPLATE : String(requested);
+  if (!known.includes(name)) throw unknownTemplate(name, known);
+  const manifest = readTemplate(root, name);
+  const files = templateFiles(root, manifest);
 
-  write(`создан ${pipelinePath}`);
-  write(`создан ${examplePath}`);
-  ensureProposalsIgnored(cwd, write);
+  // Существующий файл не перезаписывается без --force — ни один, а не только
+  // главный пайплайн: промпт или схема, которые автор уже поправил под себя,
+  // стоят не меньше. Проверка идёт до первой записи, так что отказ ничего не
+  // оставляет наполовину развёрнутым.
+  const occupied = files.map((file) => join(cwd, file)).filter((path) => existsSync(path));
+  if (occupied.length > 0 && !force) {
+    const [first] = occupied as [string, ...string[]];
+    throw new BurnexError(
+      occupied.length === 1 ? `${first} уже существует` : `Файлы шаблона ${name} уже существуют: ${occupied.map((path) => shown(cwd, path)).join(', ')}`,
+      { file: first, hint: 'Передайте --force, чтобы перезаписать' },
+    );
+  }
+
+  for (const file of files) {
+    const target = join(cwd, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, readFileSync(join(root, name, 'files', file)));
+    write(`создан ${shown(cwd, target)}`);
+  }
+  ensureIgnored(cwd, [PROPOSALS_GITIGNORE_LINE, ...(manifest.ignore ?? [])], write);
+  write('');
+  write('дальше:');
+  for (const line of manifest.next) write(`  ${line}`);
   return ExitCode.ok;
 }
 
@@ -201,12 +284,12 @@ function initKnowledge(cwd: string, force: boolean, write: (line: string) => voi
         hint: 'Передайте --force, чтобы перезаписать каталог знания; конфигурацию правьте руками',
       });
     }
-    write(`конфигурация ${configPath} уже есть — допишите в неё:`);
+    write(`конфигурация ${shown(cwd, configPath)} уже есть — допишите в неё:`);
     for (const line of KNOWLEDGE_CONFIG_TEMPLATE.split('\n').slice(2)) write(`  ${line}`);
   } else {
     mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(configPath, KNOWLEDGE_CONFIG_TEMPLATE);
-    write(`создан ${configPath}`);
+    write(`создан ${shown(cwd, configPath)}`);
   }
 
   mkdirSync(dirPath, { recursive: true });
@@ -215,8 +298,11 @@ function initKnowledge(cwd: string, force: boolean, write: (line: string) => voi
   const samplePath = join(dirPath, 'knowledge-index-is-derived.md');
   writeFileSync(samplePath, KNOWLEDGE_SAMPLE_TEMPLATE);
 
-  write(`создан ${rulesPath}`);
-  write(`создан ${samplePath}`);
+  write(`создан ${shown(cwd, rulesPath)}`);
+  write(`создан ${shown(cwd, samplePath)}`);
+  write('');
+  write('дальше:');
+  write('  burnex knowledge check    проверить развёрнутую память');
   return ExitCode.ok;
 }
 
@@ -230,14 +316,27 @@ export const row = commandRow(
   {
     name: 'init',
     spec: {
-      description: 'создать burnex.yml и пример работы в текущем каталоге',
+      description: 'создать burnex.yml с примером работы или пайплайн по шаблону',
       flags: {
-        force: { kind: 'boolean', description: 'перезаписать существующий burnex.yml' },
+        force: { kind: 'boolean', description: 'перезаписать файлы заготовки или шаблона, если они уже есть' },
+        template: {
+          kind: 'string',
+          description: 'развернуть шаблон вместо минимального: fix-until-green, implement-review-verify, web-product',
+        },
+        'list-templates': { kind: 'boolean', description: 'перечислить шаблоны с описаниями и ничего не создавать' },
         knowledge: {
           kind: 'string',
           description: 'развернуть практику памяти вместо пайплайна: fs — встроенный источник',
         },
       },
+      group: 'start',
+      order: 1,
+      examples: [
+        'burnex init',
+        'burnex init --list-templates',
+        'burnex init --template web-product',
+        'burnex init --knowledge fs',
+      ],
     },
     run: (args, io, env) => runInitCommand(args, io.out, env.cwd),
   },

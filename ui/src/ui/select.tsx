@@ -1,6 +1,7 @@
 import { forwardRef, type ComponentPropsWithoutRef } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 
+import { Icon } from './icon';
 import { cn } from './utils';
 import './select.css';
 
@@ -19,7 +20,9 @@ export const SelectTrigger = forwardRef<HTMLButtonElement, ComponentPropsWithout
     return (
       <SelectPrimitive.Trigger ref={ref} className={cn('sc-select-trigger', className)} {...props}>
         {children}
-        <SelectPrimitive.Icon className="sc-select-icon">▾</SelectPrimitive.Icon>
+        <SelectPrimitive.Icon className="sc-select-icon">
+          <Icon name="chevron-down" size={14} />
+        </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
     );
   },
@@ -46,7 +49,9 @@ export const SelectItem = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<ty
   function SelectItem({ className, children, ...props }, ref) {
     return (
       <SelectPrimitive.Item ref={ref} className={cn('sc-select-item', className)} {...props}>
-        <SelectPrimitive.ItemIndicator className="sc-select-item-indicator">✓</SelectPrimitive.ItemIndicator>
+        <SelectPrimitive.ItemIndicator className="sc-select-item-indicator">
+          <Icon name="check" size={13} />
+        </SelectPrimitive.ItemIndicator>
         <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
       </SelectPrimitive.Item>
     );

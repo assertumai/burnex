@@ -2,7 +2,8 @@ import { resolveConfig, type Config } from '../config/resolve.js';
 import { describePlan, planResume, readSourceRun } from '../run/resumePlan.js';
 import type { RunPaths } from '../run/journal/paths.js';
 import { findProjectRoot } from '../run/journal/paths.js';
-import { readManifestSoft, readStatus, resolveRun } from '../run/journal/reader.js';
+import { readManifestSoft, readStatus, resolveRun, runLiveness } from '../run/journal/reader.js';
+import { reconcileRun } from '../run/journal/recover.js';
 import { describeBudgetAmounts } from '../run/budget/accumulator.js';
 import { estimateMark, estimateNote } from '../run/budget/costSource.js';
 import type { RunStatus } from '../run/journal/schema.js';
@@ -10,8 +11,11 @@ import { shortRunId } from '../run/journal/paths.js';
 import { formatDuration, formatMoney, formatTokens } from '../../../kernel/units.js';
 import { ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
 import { knownLanes } from '../domain/lanes/lanes.js';
+import { describeRunMerges } from '../run/treeMerge.js';
 import { mergedLanes, readLaneMerge, type LaneMergeRecord } from '../domain/lanes/mergeRecord.js';
 import { formatColumns } from '../../../kernel/cli/output.js';
+import { paintStatus, palette, type Palette } from '../../../kernel/cli/color.js';
+import { BurnexError } from '../../../kernel/errors.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
@@ -26,25 +30,106 @@ const STATUS_LABEL: Record<string, string> = {
   budget_exceeded: 'бюджет исчерпан',
 };
 
+/**
+ * Ответ `burnex status --json`: устойчивая выжимка состояния для сценариев.
+ * Полное состояние прогона лежит рядом, в `status.json` каталога `dir`.
+ */
+export interface StatusReport {
+  readonly run_id: string;
+  readonly short_id: string;
+  readonly pipeline: string;
+  readonly status: RunStatus['status'];
+  readonly dir: string;
+  /** Момент пробуждения прогона, уснувшего до сброса окна лимита; иначе `null`. */
+  readonly wake_at: string | null;
+  readonly awaiting: readonly { readonly job: string; readonly step: string; readonly outcomes: readonly string[] }[];
+  readonly jobs: readonly {
+    readonly id: string;
+    readonly status: string;
+    /** Причина отказа или пропуска; `null` у работы без неё. */
+    readonly detail: string | null;
+    readonly failed_step: { readonly id: string; readonly attempt: number; readonly reason: string } | null;
+  }[];
+  readonly budget: RunStatus['budget'];
+  /** Команда возобновления, если прогон можно продолжить; иначе `null`. */
+  readonly resume: string | null;
+  /** Успех, в котором не исполнилась ни одна работа: все пропущены условиями. */
+  readonly all_skipped: boolean;
+}
+
+function statusReport(status: RunStatus, dir: string): StatusReport {
+  return {
+    run_id: status.run_id,
+    short_id: shortRunId(status.run_id),
+    pipeline: status.pipeline,
+    status: status.status,
+    dir,
+    wake_at: status.wake_at ?? null,
+    awaiting: (status.awaiting ?? []).map((entry) => ({
+      job: entry.job,
+      step: entry.step,
+      outcomes: Object.keys(entry.outcomes),
+    })),
+    jobs: status.jobs.map((job) => {
+      const detail = job.status === 'failed' ? failureDetail(job) : (job.reason ?? '');
+      return { id: job.id, status: job.status, detail: detail === '' ? null : detail, failed_step: failedStep(job) ?? null };
+    }),
+    budget: status.budget,
+    resume: status.resume?.command ?? null,
+    all_skipped: status.all_skipped === true,
+  };
+}
+
 export function runStatusCommand(
   args: ParsedArgs,
   write: (line: string) => void,
   cwd: string,
+  colors: Palette = palette(false),
+  notice: (line: string) => void = write,
 ): ExitCodeValue {
   const { config } = resolveConfig({ cwd });
   const projectRoot = findProjectRoot(cwd);
-  const paths = resolveRun(
-    config.runs.root,
-    projectRoot,
-    args.flags.run as string | undefined,
-  );
+  const flagRun = args.flags.run as string | undefined;
+  const positionalRun = args.positional[0];
+  if (flagRun !== undefined && positionalRun !== undefined && flagRun !== positionalRun) {
+    throw new BurnexError(`Прогон назван дважды и по-разному: ${positionalRun} и --run ${flagRun}`, {
+      hint: 'Назовите прогон один раз: burnex status <прогон>',
+    });
+  }
+  const paths = resolveRun(config.runs.root, projectRoot, flagRun ?? positionalRun);
+  // Прогон, чей процесс исчез, не записав исхода (SIGKILL, отключение
+  // питания), получает его здесь: иначе команда называла бы «идёт» прогон,
+  // которого уже некому вести.
+  reconcileRun(paths, Date.now(), notice);
   const status = readStatus(paths);
+  const exitCode = status.status === 'failed' ? ExitCode.jobFailed : ExitCode.ok;
+
+  if (args.flags.json === true) {
+    write(JSON.stringify(statusReport(status, paths.dir), null, 2));
+    return exitCode;
+  }
 
   const sleeping = status.status === 'running' && status.wake_at !== undefined;
-  write(
-    `прогон ${shortRunId(status.run_id)}  ${status.pipeline}  ${sleeping ? 'спит' : label(status.status)}`,
-  );
+  const state =
+    status.interrupted_at !== undefined
+      ? colors.red('оборван')
+      : sleeping
+        ? 'спит'
+        : paintStatus(colors, status.status, label(status.status));
+  write(`прогон ${shortRunId(status.run_id)}  ${status.pipeline}  ${state}`);
   write(`каталог: ${paths.dir}`);
+  if (status.all_skipped === true) {
+    write('ничего не исполнено: все работы пропущены условиями — проверьте if, on и входы');
+  }
+  if (status.interrupted_at !== undefined) {
+    write('процесс прогона завершился, не записав исхода; идущие работы помечены отказом');
+  }
+  if (status.error !== undefined) write(`ошибка движка: ${status.error}`);
+  // Состояние `running` без записи о владельце (манифест прежней формы):
+  // подтвердить, что прогон идёт, нечем, и молча называть его идущим нельзя.
+  if (status.status === 'running' && runLiveness(paths) === 'unknown') {
+    write('процесс прогона неизвестен: манифест не называет pid, жив ли прогон, проверить нечем');
+  }
   // Манифест журнала прежней версии engine не несёт вовсе — «версия движка не
   // умела писать это поле», а не «движок лежал вне дерева», и строка молчит,
   // не притворяясь одним из двух. Читается мягко: строка о движке —
@@ -67,6 +152,9 @@ export function runStatusCommand(
     const outcomes = Object.keys(entry.outcomes).join(', ');
     write(`ждёт решения: ${entry.job}/${entry.step} — исходы: ${outcomes}${entry.deadline === undefined ? '' : `, срок: ${entry.deadline}`}`);
   }
+  if ((status.awaiting ?? []).length > 0) {
+    write(`посмотреть вопрос и материалы: burnex decide ${shortRunId(paths.runId)}; ответить: burnex decide ${shortRunId(paths.runId)} <исход>`);
+  }
 
   const rows: string[][] = [];
   for (const job of status.jobs) {
@@ -74,9 +162,14 @@ export function runStatusCommand(
     // Работа с попытками: сколько их ушло, иначе шаг последней попытки читался
     // бы как единственный.
     const tries = job.attempts === undefined ? '' : ` (попыток работы: ${job.attempts})`;
-    rows.push([`  ${job.id}`, label(job.status), tries === '' ? detail : `${detail}${tries}`.trimStart()]);
+    rows.push([
+      `  ${job.id}`,
+      paintStatus(colors, job.status, label(job.status)),
+      tries === '' ? detail : `${detail}${tries}`.trimStart(),
+    ]);
   }
   for (const line of formatColumns(rows)) write(line);
+  for (const line of describeRunMerges(paths, status)) write(line);
 
   // Запись работы-участника описывает её последний проход; сколько проходов
   // прошёл цикл и чем кончил, видно только здесь.
@@ -136,7 +229,7 @@ export function runStatusCommand(
     for (const line of explainInvalidation(paths, config, cwd)) write(`  ${line}`);
   }
 
-  return status.status === 'failed' ? ExitCode.jobFailed : ExitCode.ok;
+  return exitCode;
 }
 
 export const row = commandRow(
@@ -144,15 +237,24 @@ export const row = commandRow(
     name: 'status',
     spec: {
       description: 'показать состояние прогона',
+      positional: ['run'],
+      requiredPositional: 0,
       flags: {
-        run: { kind: 'string', description: 'идентификатор прогона, по умолчанию последний' },
+        run: { kind: 'string', description: 'идентификатор прогона, по умолчанию последний — то же, что позиционный аргумент' },
         explain: {
           kind: 'boolean',
           description: 'объяснить по каждому шагу, будет ли он переиспользован при возобновлении',
         },
+        json: {
+          kind: 'boolean',
+          description: 'печатать состояние машинным JSON: прогон, работы с причинами отказа, расход, команда возобновления',
+        },
       },
+      group: 'observe',
+      order: 1,
+      examples: ['burnex status', 'burnex status 3f9a1c --explain', 'burnex status --json'],
     },
-    run: (args, io, env) => runStatusCommand(args, io.out, env.cwd),
+    run: (args, io, env) => runStatusCommand(args, io.out, env.cwd, palette(io.color?.out), io.err),
   },
   { inject: PIPELINE_SERVICES },
 );
@@ -220,12 +322,20 @@ function describeLaneMerge(record: LaneMergeRecord | undefined): string {
   }
 }
 
-function failureDetail(job: ReturnType<typeof readStatus>['jobs'][number]): string {
+/** Отказавший шаг работы: его последняя попытка и её причина. Нет — работа отказала не шагом. */
+export function failedStep(
+  job: RunStatus['jobs'][number],
+): { readonly id: string; readonly attempt: number; readonly reason: string } | undefined {
   const failed = job.steps.find((step) => step.status === 'failed');
+  if (failed === undefined) return undefined;
+  const attempt = failed.attempts.at(-1);
+  return { id: failed.id, attempt: attempt?.attempt ?? 1, reason: attempt?.reason ?? failed.reason ?? '' };
+}
+
+function failureDetail(job: RunStatus['jobs'][number]): string {
+  const failed = failedStep(job);
   if (failed !== undefined) {
-    const attempt = failed.attempts.at(-1);
-    const reason = attempt?.reason ?? failed.reason ?? '';
-    return `шаг ${failed.id}, попытка ${attempt?.attempt ?? 1}${reason === '' ? '' : `: ${reason}`}`;
+    return `шаг ${failed.id}, попытка ${failed.attempt}${failed.reason === '' ? '' : `: ${failed.reason}`}`;
   }
   if (job.last_check !== undefined) {
     const names = job.last_check

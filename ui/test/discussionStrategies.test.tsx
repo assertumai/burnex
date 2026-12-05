@@ -145,10 +145,10 @@ describe('ui-discussion-strategies: редактор и экран', () => {
   it('редактор: автор, агрегатор, участники, file:-фокус путём, схема хода и использование', () => {
     const html = editor(discussionDraftOf(DOCUMENT));
     assert.match(html, /How the discussion runs/);
-    assert.match(html, />author</);
-    assert.match(html, />aggregator</);
+    assert.match(html, /strategy-block-title">Author</);
+    assert.match(html, /strategy-block-title">Aggregator</);
     assert.match(html, /Своди честно/);
-    assert.match(html, /\.\/skeptic\.md <span class="dim">\(file, relative to the strategy/);
+    assert.match(html, /<span class="mono">\.\/skeptic\.md<\/span><\/span><div class="sc-field-help">Kept in a file next to the strategy/);
     assert.match(html, /design \/ plan \/ talk/);
   });
 

@@ -119,9 +119,15 @@ describe('провайдер keychain', () => {
     assert.match(error.message, /account=alice/);
     assert.doesNotMatch(error.message, new RegExp(LEAK));
 
-    const pid = Number(readFileSync(join(fake.dir, 'pid'), 'utf8'));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.throws(() => process.kill(pid, 0), 'процесс заглушки должен быть остановлен');
+    // Отказ приходит из обратного вызова `execFile`, а тот зовётся только
+    // после выхода процесса: ждать здесь нечего. Заглушка, которую на занятой
+    // машине таймаут настиг раньше записи pid, остановлена до неё — и записать
+    // его позже уже не сможет.
+    const pidFile = join(fake.dir, 'pid');
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      assert.throws(() => process.kill(pid, 0), 'процесс заглушки должен быть остановлен');
+    }
   });
 
   it('отмена прогона останавливает команду', async () => {

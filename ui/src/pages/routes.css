@@ -1,23 +1,58 @@
 /*
- * Экран «Маршруты»: полоса причины над перечнем, таблица на компонентах
- * библиотеки, форма правки карточкой. Сетка таблицы и колонка источников
- * остаются на прежних классах `.routes-*` из `styles.css`.
+ * Экран «Маршруты»: путь — главное в строке, идентификатор под ним
+ * приглушённо; цель и меню — тихим текстом; источник поля — словом слоя.
+ * Форма правки — окном. Неразобранный адрес — пустым состоянием с причиной.
  */
-.routes-notice { margin-bottom: 1rem; }
-.routes-notice-line { margin: .15rem 0 0; }
-.routes-notice-line:first-child { margin-top: 0; }
-.routes-notice code { font-family: var(--mono); }
+.routes-notice { margin-bottom: var(--space-6); }
+.routes-notice-line { display: block; }
+.routes-notice-line + .routes-notice-line { margin-top: .15rem; }
+.routes-notice .sc-empty-action a { text-decoration: none; }
 
-.routes-plain-list { margin: 0; padding-left: 1.2rem; font-size: .88rem; }
-.routes-plain-list code { font-family: var(--mono); }
+.routes-plain-list { display: grid; gap: .3rem; margin: 0; padding: 0; list-style: none; font-size: var(--text-base); }
+.routes-plain-list li { display: flex; gap: var(--space-3); align-items: baseline; flex-wrap: wrap; }
+.routes-plain-list code { font-family: var(--mono); min-width: 12rem; }
+.routes-plain-list .dim { font-size: var(--text-sm); }
 
-.routes-empty { margin: .5rem 0 1rem; }
+.route-alert { margin-bottom: var(--space-3); }
+.route-table .sc-table-cell { vertical-align: top; }
+.routes-path { font-family: var(--mono); font-weight: 600; font-size: var(--text-base); overflow-wrap: anywhere; }
+.routes-id { margin-top: .1rem; color: var(--muted-foreground); font-size: var(--text-xs); }
+.routes-target { display: inline-flex; gap: .35rem; align-items: baseline; min-width: 0; font-size: var(--text-sm); }
+.routes-menu-cell { display: inline-flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; font-size: var(--text-sm); }
+.route-sources { display: grid; gap: .2rem; margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); }
+.route-sources .dim { font-size: var(--text-xs); }
+.route-source-field { color: var(--foreground); }
+.routes-layer { font-size: var(--text-xs); }
+.routes-actions { width: 1%; text-align: right; white-space: nowrap; }
+.route-row-disabled .routes-path,
+.route-row-disabled .routes-target { opacity: .6; }
 
-.routes-menu-cell { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+/* Окно формы шире подтверждения: в строке стоят два-три поля. */
+.sc-dialog-content.routes-dialog { width: min(36rem, calc(100vw - 2rem)); }
+.route-form { display: grid; gap: var(--space-4); margin-top: var(--space-3); }
+.routes-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: var(--space-3); align-items: start; }
+.routes-switch { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-sm); font-weight: 600; }
+.routes-switch-help { font-weight: 400; font-size: var(--text-xs); color: var(--muted-foreground); }
+.routes-save-error { margin: 0; }
+.route-form .sc-dialog-footer { margin-top: 0; }
 
-/* Карточка формы: колонка полей, подпись над полем. */
-.routes-form-card { margin-top: 1.2rem; max-width: 36rem; }
-.routes-field { display: flex; flex-direction: column; gap: .25rem; }
-.routes-field .sc-input, .routes-field .sc-select-trigger { width: 100%; }
-.routes-field-inline { display: flex; gap: .6rem; align-items: center; }
-.routes-form-actions { display: flex; gap: .6rem; align-items: center; margin-top: .4rem; }
+@media (max-width: 48rem) {
+  .routes-plain-list code { min-width: 0; }
+  /* На телефоне кнопка правки — в правом верхнем углу строки, а не отдельной строкой под ней. */
+  .route-table.sc-table--stack .sc-table-body .sc-table-row { position: relative; padding-right: 2.75rem; }
+  .route-table.sc-table--stack .routes-actions { position: absolute; top: .4rem; right: 0; width: auto; }
+}
+
+/* Перечень на неизвестном адресе — свёрнут под причиной: фокус страницы — путь домой. */
+.routes-listing-all > summary {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  cursor: pointer; list-style: none;
+  color: var(--muted-foreground); font-size: var(--text-sm);
+}
+.routes-listing-all > summary::-webkit-details-marker { display: none; }
+.routes-listing-all > summary:hover { color: var(--foreground); }
+.routes-listing-all > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-sm, 4px); }
+.routes-listing-all[open] > summary { margin-bottom: var(--space-4); }
+.routes-listing-chevron { transition: transform .15s; }
+.routes-listing-all[open] .routes-listing-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .routes-listing-chevron { transition: none; } }

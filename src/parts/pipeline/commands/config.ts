@@ -7,6 +7,8 @@ import { expandPipeline } from '../document/expand.js';
 import { displayInputs } from '../document/displayInputs.js';
 import { resolvePipelineTarget } from '../domain/package-schema.js';
 import { renderAgentsReport } from './configAgents.js';
+import { HOME_RAISABLE_KEYS } from '../config/schema.js';
+import { maskWebhookUrl } from '../notify/dispatch.js';
 import { pluginDefaultsOf } from '../config/agentOverride.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
@@ -25,6 +27,7 @@ const DURATION_KEYS = new Set([
   'defaults.stall_timeout',
   'defaults.max_wait',
   'limits.wallclock',
+  'notify.timeout',
 ]);
 const MONEY_KEYS = new Set(['limits.cost']);
 
@@ -50,6 +53,12 @@ function describeNestedRepoEntry(item: unknown): string {
 }
 
 function renderValue(path: string, value: unknown): string {
+  // Секрет вебхука живёт в пути и запросе адреса — он не печатается ни
+  // значением `notify.webhook`, ни адресом внутри `notify.command` (`curl …`).
+  if (path === 'notify.webhook' && typeof value === 'string') return maskWebhookUrl(value);
+  if (path === 'notify.command' && typeof value === 'string') {
+    return value.replace(/https?:\/\/[^\s'"]+/g, (url) => maskWebhookUrl(url));
+  }
   if (typeof value === 'number') {
     if (TOKEN_KEYS.has(path)) return formatTokens(value);
     if (DURATION_KEYS.has(path)) return formatDuration(value);
@@ -63,7 +72,7 @@ function renderValue(path: string, value: unknown): string {
   // ответ на вопрос «чем исполнится .py»: команда и закреплённые расширения
   // видны рядом с тем слоем, который их назвал.
   if (Array.isArray(value)) {
-    if (path === 'project.tools' || path === 'project.edit_paths') return value.join(', ');
+    if (path === 'project.tools' || path === 'project.edit_paths' || path === 'notify.events') return value.join(', ');
     if (path === 'project.nested_repos') return value.map(describeNestedRepoEntry).join(', ');
     // Команда печатается пробелами — так её и набирают в оболочке; список
     // расширений остаётся списком.
@@ -140,6 +149,30 @@ function renderPluginsRow(resolved: ResolvedConfig): string[] {
   return ['plugins', effective.length === 0 ? 'нет' : effective.join(', '), breakdown];
 }
 
+/**
+ * Что с потолком случилось сверх обычного ужесточения: домашний конфиг поднял
+ * его над нижним слоем либо слой, которому поднимать не дано, просил больше.
+ * Без этих слов поднятый потолок читался бы обычным значением, а отклонённая
+ * просьба проектного конфига не читалась бы вовсе.
+ */
+function describeCeiling(path: string, resolved: ResolvedConfig): string[] {
+  const winner = resolved.provenance.get(path);
+  return (resolved.ceilings.get(path) ?? []).map((note) => {
+    if (note.kind === 'ignored') {
+      const why = (HOME_RAISABLE_KEYS as readonly string[]).includes(path)
+        ? 'потолок поднимает только домашний конфиг (~/.burnex/config.yml)'
+        : 'этот потолок только ужесточается';
+      return `; ${describeSource(note.source)} просит ${renderValue(path, note.value)} — не действует: ${why}`;
+    }
+    const over =
+      note.over === undefined ? '' : ` над ${renderValue(path, note.over.value)} (${describeSource(note.over.source)})`;
+    // Поднявший слой и есть источник действующего значения — повторять его путь незачем.
+    return winner !== undefined && describeSource(winner) === describeSource(note.source)
+      ? ` — поднят${over}`
+      : `; ${describeSource(note.source)} поднял потолок до ${renderValue(path, note.value)}${over}`;
+  });
+}
+
 export function renderConfigReport(resolved: ResolvedConfig): string[] {
   const rows: string[][] = [];
   const paths = [...resolved.provenance.keys()];
@@ -172,7 +205,7 @@ export function renderConfigReport(resolved: ResolvedConfig): string[] {
     rows.push([
       path,
       renderValue(path, resolved.values.get(path)),
-      source === undefined ? '' : describeSource(source),
+      [source === undefined ? '' : describeSource(source), ...describeCeiling(path, resolved)].join(''),
     ]);
   }
 
@@ -228,6 +261,9 @@ export const row = commandRow<PipelineCommandEnv>({
         description: 'раскрыть пайплайн (путь или burnex:<имя>) и показать агента, модель и effort каждого шага с источником',
       },
     },
+    group: 'project',
+    order: 2,
+    examples: ['burnex config', 'burnex config --pipeline burnex.yml'],
   },
   run: (args, io, env) => runConfigCommand(args, io.out, env.cwd, env.registry),
 });

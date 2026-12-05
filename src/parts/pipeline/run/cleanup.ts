@@ -9,7 +9,16 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { isRunAlive, listProjects, listRuns, listRunsByKey, readManifest, readStatus } from './journal/reader.js';
+import { removeFile } from '../../../kernel/fs/remove.js';
+import {
+  isRunAlive,
+  listProjects,
+  listRuns,
+  listRunsByKey,
+  readManifest,
+  readStatus,
+  runLiveness,
+} from './journal/reader.js';
 import { projectKey, runPaths, type RunPaths } from './journal/paths.js';
 import { isFailure, type StatusValue } from './journal/schema.js';
 import { ensureUsageRecord, readUsageStore, removeUsageRecords, usageRecordAddresses } from './journal/usageStore.js';
@@ -129,17 +138,31 @@ function candidateOf(paths: RunPaths, runId: string, now: Date): RunCandidate {
  * таких прогонов отдельно — но только тех, кого сам не отобрал, — чтобы
  * пустой отбор по признаку не выглядел чистым корнем.
  */
-function statusOf(paths: RunPaths): StatusValue | undefined {
+function statusOf(paths: RunPaths): { readonly status?: StatusValue; readonly interrupted: boolean } {
   try {
-    return readStatus(paths).status;
+    const state = readStatus(paths);
+    return { status: state.status, interrupted: state.interrupted_at !== undefined };
   } catch {
     // Состояние не читается — остаётся манифест.
   }
   try {
-    return readManifest(paths).status;
+    const status = readManifest(paths).status;
+    return { ...(status === undefined ? {} : { status }), interrupted: false };
   } catch {
-    return undefined;
+    return { interrupted: false };
   }
+}
+
+/**
+ * Оборванный прогон: его процесс исчез, не записав исхода. Таков и прогон,
+ * чьё состояние всё ещё `running` при доказуемо мёртвом владельце, и прогон,
+ * которому обрыв уже записала сверка (`interrupted_at`) — иначе признак
+ * переставал бы находить прогон, стоило кому-нибудь на него посмотреть.
+ * Прогон, о владельце которого ничего не известно, оборванным не считается.
+ */
+function isAbandoned(paths: RunPaths, state: ReturnType<typeof statusOf>, now: Date): boolean {
+  if (state.interrupted) return true;
+  return state.status === 'running' && runLiveness(paths, now.getTime()) === 'dead';
 }
 
 /** Прогоны проекта как кандидаты на уборку, новейшие первыми — как listRuns. */
@@ -227,13 +250,12 @@ export function selectCandidates(
     for (const runId of listRunsByKey(runsRoot, key)) {
       const paths = runPaths(runsRoot, key, runId);
       const candidate = candidateOf(paths, runId, now);
-      const status = statusOf(paths);
+      const state = statusOf(paths);
+      const status = state.status;
 
       const outcomeMatches =
         !outcomeAsked ||
-        (traits.abandoned === true &&
-          status === 'running' &&
-          !isRunAlive(paths, now.getTime())) ||
+        (traits.abandoned === true && isAbandoned(paths, state, now)) ||
         (traits.failed === true && status !== undefined && isFailure(status));
       const ageMatches = traits.olderThanMs === undefined || candidate.ageMs >= traits.olderThanMs;
       const matches = asked && outcomeMatches && ageMatches;
@@ -763,7 +785,7 @@ function repointLatest(projectDir: string, runsRoot: string, key: string): void 
   const [newest] = listRunsByKey(runsRoot, key);
 
   try {
-    rmSync(link, { force: true });
+    removeFile(link);
     if (newest !== undefined) symlinkSync(newest, link);
   } catch {
     // Платформа без символических ссылок: прогон адресуется идентификатором,

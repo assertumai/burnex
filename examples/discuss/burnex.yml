@@ -39,7 +39,7 @@ jobs:
     needs: [design]
     steps:
       - id: echo
-        run: [sh, -c, 'printf "agreed=%s\n" "${jobs.design.output.agreed}"']
+        run: [sh, -c, 'printf "agreed=%s\n" "$1"', sh, "${jobs.design.output.agreed}"]
       # Итог работы design лежит в artifacts/design.json; рендер — тем же
       # движком, что исполняет прогон (`node "$BURNEX_BIN"`, а не голый burnex).
       - id: html

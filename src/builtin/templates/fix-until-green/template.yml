@@ -1,0 +1,8 @@
+name: fix-until-green
+description: агент правит код, движок гоняет проверку и возвращает её вывод, пока она не станет зелёной
+pipeline: .burnex/pipelines/fix-until-green.yml
+next:
+  - "burnex lint .burnex/pipelines/fix-until-green.yml --input task=\"…\"     проверить, ничего не запуская"
+  - "burnex run  .burnex/pipelines/fix-until-green.yml --input task=\"почини падающие тесты парсера\""
+  - "входы: task (обязателен), check — команда проверки (npm test), rounds — сколько заходов (4)"
+  - "агент — defaults.agent конфигурации; burnex doctor покажет, какие агентские CLI доступны"

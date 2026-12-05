@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -184,6 +184,9 @@ describe('run-journal: раскладка и состояние', () => {
     const link = join(latest.paths.projectDir, 'latest');
     assert.ok(existsSync(link));
     assert.ok(lstatSync(link).isSymbolicLink());
+    // Ярлык прежнего прогона ведёт в каталог: он обязан быть снят и
+    // перевешен, а не остаться на первом прогоне проекта.
+    assert.equal(readlinkSync(link), 'newer');
   });
 
   // Сценарий: «Раскладка шага»
