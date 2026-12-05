@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -315,6 +315,43 @@ describe('session-optimize: разбор в конце шага', () => {
     assert.equal(step?.reused_from, first.journal.paths.runId);
     assert.ok(!existsSync(optimizeDir(second, 'build', 'generate')));
     assert.ok(!existsSync(optimizeDir(first, 'build', 'generate')));
+  });
+
+  it('шаг-продолжение (признак от исполнения): cache_rewrite не выдвигается, хотя записи шага на диске ещё нет', () => {
+    const message = (id: string, write: number, read: number): string =>
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: `msg-${id}`,
+          content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `/work/${id}.md` } }],
+          usage: { input_tokens: 10, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 1 },
+        },
+      });
+    const classes = (continued: boolean | undefined): string[] => {
+      const stepDir = join(tempDir('optimize-continued-'), 'jobs', 'build', 'steps', '01-generate');
+      mkdirSync(stepDir, { recursive: true });
+      // Второе сообщение записало в кеш почти весь вход и ничего не прочитало.
+      writeFileSync(
+        join(stepDir, 'stdout.log'),
+        [initLine({ cwd: '/work' }), message('a', 5000, 0), message('b', 5200, 0), resultLine({ text: 'готово' })].map((line) => `${line}\n`).join(''),
+      );
+      const outcome = optimizeStep({
+        paths: runPaths(tempDir('runs-'), 'key', '2026-01-01T00-00-00Z-aaaaaa'),
+        jobId: 'build',
+        stepId: 'generate',
+        stepDir,
+        history: 0,
+        sessionId: 'сессия',
+        ...(continued === undefined ? {} : { continued }),
+      });
+      assert.equal(outcome.error, undefined);
+      const file = JSON.parse(readFileSync(join(stepDir, 'optimize', 'candidates.json'), 'utf8')) as { candidates: { class: string }[] };
+      return file.candidates.map((candidate) => candidate.class);
+    };
+
+    assert.ok(classes(undefined).includes('cache_rewrite'));
+    assert.ok(classes(false).includes('cache_rewrite'));
+    assert.ok(!classes(true).includes('cache_rewrite'));
   });
 
   it('отказ разбора: шаг остаётся success, а причина записана в optimize/report.md', async () => {

@@ -2760,6 +2760,8 @@ async function runJobSteps(
                 jobContextSent,
                 budgetScopes,
                 changedPaths,
+                undefined,
+                continuing !== undefined,
               );
 
     for (const [index, results] of outcome.results.entries()) {
@@ -3602,6 +3604,11 @@ async function runAgentStep(
    * сводка разложена по участникам.
    */
   participant?: string,
+  /**
+   * Шаг продолжает сессию оборванного шага прошлого прогона: разбору сессии
+   * (`optimize`) это надо знать до того, как запись шага ляжет на диск.
+   */
+  continued = false,
 ): Promise<StepOutcome> {
   const { journal, config } = context;
   const { pipeline } = context.expanded;
@@ -3673,6 +3680,7 @@ async function runAgentStep(
                 stepDir: stepDirPath,
                 history: optimizeSetting.history,
                 sessionId,
+                continued,
               });
             },
           }),

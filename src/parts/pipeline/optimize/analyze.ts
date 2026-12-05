@@ -36,6 +36,12 @@ export interface OptimizeInput {
   readonly history: number;
   /** Сессия шага, если запись шага ещё не на диске (вызов из исполнения). */
   readonly sessionId?: string | undefined;
+  /**
+   * Шаг продолжает сессию оборванного шага прошлого прогона. Исполнение
+   * называет это само: запись шага с `continued_from` на момент разбора ещё
+   * не на диске.
+   */
+  readonly continued?: boolean | undefined;
 }
 
 export interface OptimizeOutcome {
@@ -55,6 +61,7 @@ export interface OptimizeOutcome {
  * другого прогона.
  */
 function continuesSession(input: OptimizeInput): boolean {
+  if (input.continued === true) return true;
   const own = readStepRecordRaw(input.stepDir);
   if (typeof own?.continued_from === 'string') return true;
   const sessionId = input.sessionId ?? (typeof own?.session === 'string' ? own.session : undefined);

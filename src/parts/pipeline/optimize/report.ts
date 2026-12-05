@@ -67,10 +67,16 @@ function candidateBlock(candidate: Candidate, index: number): string[] {
     '',
     `- Предложение: **${candidate.proposal}** — ${PROPOSAL_TEXT[candidate.proposal]}`,
     `- Цель: \`${candidate.target}\``,
-    `- Наблюдалось: обращений к модели — ${candidate.round_trips}, байт результатов в контексте — ${candidate.observed_result_bytes}`,
+    `- Наблюдалось: обращений к модели — ${candidate.round_trips ?? 'неизвестно (поток не размечает ходы)'}, ` +
+      `вызовов ${candidate.calls}, байт результатов в контексте — ${candidate.observed_result_bytes}`,
     `- Свидетельства: вызовы ${own === undefined || own.calls.length === 0 ? '—' : ranges(own.calls)} этого прогона` +
       (runs.length > 1 ? `; те же в прогонах ${runs.slice(1).map((run) => `\`${run.run}\``).join(', ')}` : ''),
     '- Детерминированность — гипотеза: проверьте по трейсу, что аргументы выводимы без модели',
+    // Получить до старта можно только то, что читает: у вызова MCP этого по
+    // потоку не видно, в отличие от команды оболочки с распознанным синтаксисом.
+    ...(candidate.target === 'mcp' && candidate.proposal === 'context'
+      ? ['- Предупреждение: проверьте, что вызов только читает — у MCP-инструмента это по потоку не видно']
+      : []),
     ...(candidate.items === undefined || candidate.items.length === 0 ? [] : ['- Что повторяется:', ...listed(candidate.items)]),
     '',
   ];

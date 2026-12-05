@@ -14,7 +14,7 @@ import { mergeToolOutcomes, parseTranscript, type TranscriptEntry } from '../../
  * `fake` пишет строки формы Claude, а плагинный бэкенд может писать любые.
  */
 
-export const TRACE_VERSION = 1;
+export const TRACE_VERSION = 2;
 
 export type TraceFormat = 'claude' | 'codex' | 'unsupported';
 
@@ -30,6 +30,19 @@ export interface TraceCall {
   readonly name: string;
   readonly inputDigest: string;
   readonly inputSummary: string;
+  /**
+   * Идентичность читаемого файла: дайджест полного нормализованного пути у
+   * `Read` и `NotebookRead`, без окна строк (`offset`/`limit`). `null` — вызов
+   * другого инструмента или вход без корректного пути. `inputSummary` для
+   * сравнения не годится: он обрезан, и длинные пути с общим началом совпали бы.
+   */
+  readonly sourceDigest: string | null;
+  /**
+   * Полная команда вызова оболочки (`Bash`, `command_execution`) после
+   * нормализации путей и без обёртки запуска; у прочих вызовов — `null`.
+   * Берётся из потока шага, то есть уже маскированной: секрет в ней — `***`.
+   */
+  readonly command: string | null;
   /** Размер результата в байтах; `null` — вызов остался без результата. */
   readonly resultBytes: number | null;
   readonly isError: boolean | null;
@@ -232,6 +245,29 @@ function summarize(input: unknown): string {
   return clip(JSON.stringify(record));
 }
 
+function digest(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+/** Инструменты чтения файла и поле входа, в котором лежит путь. */
+const FILE_PATH_KEYS: Readonly<Record<string, string>> = { Read: 'file_path', NotebookRead: 'notebook_path' };
+
+/** Вызовы оболочки: `Bash` у Claude, `command_execution` у Codex. */
+const SHELL_CALLS = new Set(['Bash', 'command_execution']);
+
+function sourceDigestOf(name: string, input: unknown): string | null {
+  const key = FILE_PATH_KEYS[name];
+  if (key === undefined) return null;
+  const path = asRecord(input)?.[key];
+  return typeof path === 'string' && path.trim() !== '' ? digest(path) : null;
+}
+
+function commandOf(name: string, input: unknown): string | null {
+  if (!SHELL_CALLS.has(name)) return null;
+  const command = asRecord(input)?.command;
+  return typeof command === 'string' ? unwrapShell(command) : null;
+}
+
 function bytesOf(content: unknown): number {
   if (content === undefined || content === null) return 0;
   if (typeof content === 'string') return Buffer.byteLength(content);
@@ -410,8 +446,10 @@ export function traceFromStreams(streams: readonly TraceStream[], options: Trace
         requestId: entry.requestId ?? null,
         parent: entry.parent ?? null,
         name: entry.name,
-        inputDigest: createHash('sha256').update(JSON.stringify(input ?? null)).digest('hex').slice(0, 16),
+        inputDigest: digest(JSON.stringify(input ?? null)),
         inputSummary: summarize(input),
+        sourceDigest: sourceDigestOf(entry.name, input),
+        command: commandOf(entry.name, input),
         resultBytes: entry.outcome === undefined ? null : bytesOf(entry.outcome.content),
         isError: entry.outcome === undefined ? null : entry.outcome.isError,
         at: entry.at ?? null,

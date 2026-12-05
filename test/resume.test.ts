@@ -2566,6 +2566,58 @@ describe('run-resume: продолжение сессии оборванного
     );
   });
 
+  // `agent-session-optimize`: разбор в конце шага-продолжения узнаёт о
+  // продолжении от исполнения — записи шага с `continued_from` ещё нет.
+  it('шаг-продолжение с optimize: cache_rewrite не выдвигается, хотя второе сообщение подходит под порог', async () => {
+    const b = bed(
+      {
+        // У второго шага свой диалог: общую сессию с первым разбор распознал бы
+        // и без признака продолжения, и тест ничего бы не проверял.
+        'burnex.yml': SESSION_CONTINUATION_PIPELINE.replace('    session: shared\n', '    optimize: true\n').replace(
+          '        prompt: "Второй"\n',
+          '        prompt: "Второй"\n        session: свой\n',
+        ),
+      },
+      { git: true },
+    );
+    const config = configWithFakeSessions(b, true);
+
+    const { first } = await runFirstCanceledAtSecondStep(b, config);
+    const { plan } = planResume({ cwd: b.project.root, config, source: readSourceRun(first.journal.paths) });
+    assert.equal(decisions(plan)['работа/второй'], 'continue');
+
+    const message = (id: string): string =>
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: `msg-${id}`,
+          content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: `/work/${id}.md` } }],
+          usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 5000, output_tokens: 1 },
+        },
+      });
+    const lines = [initLine(), message('a'), message('b'), resultLine({ text: 'готово' })];
+    const run = async (resume: boolean): Promise<string[]> => {
+      const backend = createFakeBackend({ lines });
+      const result = await runPipeline({
+        expanded: expandPipeline({ pipelinePath: b.project.path('burnex.yml'), config }),
+        config,
+        projectRoot: b.project.root,
+        cwd: b.project.root,
+        ...(resume ? { resume: { plan, source: readSourceRun(first.journal.paths) } } : {}),
+        adapterFor: () => backend.adapter,
+      });
+      assert.equal(result.status, 'success');
+      const dir = findStepDir(result.journal.paths, 'работа', 'второй');
+      assert.ok(dir, 'каталог шага найден');
+      const file = JSON.parse(readFileSync(join(dir, 'optimize', 'candidates.json'), 'utf8')) as { candidates: { class: string }[] };
+      return file.candidates.map((candidate) => candidate.class);
+    };
+
+    assert.ok(!(await run(true)).includes('cache_rewrite'), 'у продолжения кандидата нет');
+    // Тот же поток у шага, начавшего сессию сам, кандидата даёт.
+    assert.ok((await run(false)).includes('cache_rewrite'), 'у обычного шага кандидат есть');
+  });
+
   // Сценарий: «Бэкенд без поддержки сессий»
   it('без поддержки сессий у бэкенда работа переисполняется целиком', async () => {
     const b = bed({ 'burnex.yml': SESSION_CONTINUATION_PIPELINE }, { git: true });

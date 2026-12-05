@@ -53,7 +53,7 @@ describe('session-optimize: трейс потока Claude', () => {
   it('записанный поток Claude Code разбирается без нераспознанных строк и называет версию CLI', () => {
     const trace = traceFromStreams([{ attempt: 1, text: fixture('claude-stream.jsonl') }]);
 
-    assert.equal(trace.version, 1);
+    assert.equal(trace.version, 2);
     assert.equal(trace.format, 'claude');
     assert.equal(trace.cliVersion, '2.1.312');
     assert.equal(trace.coverage.unrecognized, 0);
@@ -165,6 +165,70 @@ describe('session-optimize: трейс потока Claude', () => {
     );
   });
 
+  it('sourceDigest — идентичность файла у Read и NotebookRead: полный путь, без окна строк', () => {
+    const prefix = `/work/${'каталог/'.repeat(40)}`;
+    const trace = traceFromStreams([
+      {
+        attempt: 1,
+        text: stream([
+          { type: 'system', subtype: 'init', cwd: '/work' },
+          assistant({
+            id: 'm',
+            tools: [
+              { id: 'a', name: 'Read', input: { file_path: `${prefix}a.md` } },
+              { id: 'b', name: 'Read', input: { file_path: `${prefix}b.md` } },
+              { id: 'c', name: 'Read', input: { file_path: `${prefix}a.md`, offset: 100, limit: 20 } },
+              { id: 'd', name: 'NotebookRead', input: { notebook_path: '/work/n.ipynb' } },
+              { id: 'e', name: 'Read', input: { offset: 1 } },
+              { id: 'f', name: 'Read', input: { file_path: 42 } },
+              { id: 'g', name: 'Grep', input: { pattern: 'x', path: '/work/src' } },
+              { id: 'h', name: 'Bash', input: { command: 'cat /work/a.md' } },
+            ],
+          }),
+        ]),
+      },
+    ]);
+    const [a, b, c, d, e, f, g, h] = trace.calls.map((call) => call.sourceDigest);
+
+    // Краткое содержание обрезано, и по нему длинные пути не различить.
+    assert.equal(trace.calls[0]?.inputSummary, trace.calls[1]?.inputSummary);
+    assert.match(a ?? '', /^[0-9a-f]{16}$/);
+    assert.notEqual(a, b);
+    assert.equal(a, c);
+    assert.match(d ?? '', /^[0-9a-f]{16}$/);
+    assert.deepEqual([e, f, g, h], [null, null, null, null]);
+  });
+
+  it('command — полная команда оболочки после нормализации путей; маска секрета в ней сохраняется', () => {
+    const long = `echo ${'x'.repeat(300)}`;
+    const trace = traceFromStreams(
+      [
+        {
+          attempt: 1,
+          text: stream([
+            { type: 'system', subtype: 'init', cwd: '/work' },
+            assistant({
+              id: 'm',
+              tools: [
+                { id: 'a', name: 'Bash', input: { command: `cd /work/app && ${long}`, description: 'шум' } },
+                // Поток шага уже маскирован: значение секрета в нём — `***`.
+                { id: 'b', name: 'Bash', input: { command: 'curl -H "Authorization: Bearer ***" https://example.test' } },
+                { id: 'c', name: 'Read', input: { file_path: '/work/a.md' } },
+                { id: 'd', name: 'Bash', input: {} },
+              ],
+            }),
+          ]),
+        },
+      ],
+      { roots: ['/work'] },
+    );
+
+    assert.equal(trace.calls[0]?.command, `cd app && ${long}`);
+    assert.ok((trace.calls[0]?.inputSummary.length ?? 0) <= 200);
+    assert.equal(trace.calls[1]?.command, 'curl -H "Authorization: Bearer ***" https://example.test');
+    assert.deepEqual([trace.calls[2]?.command, trace.calls[3]?.command], [null, null]);
+  });
+
   it('интервал между вызовами считается по отметкам времени событий', () => {
     const trace = traceFromStreams([
       {
@@ -201,6 +265,7 @@ describe('session-optimize: трейс потока Codex', () => {
     assert.equal(commands.length, 11);
     // Обёртка запуска `/bin/zsh -lc '…'` — не часть решения модели.
     assert.match(commands[0]?.inputSummary ?? '', /^cat /);
+    assert.match(commands[0]?.command ?? '', /^cat /);
     assert.equal(trace.usage.outputTokens, 6891);
     assert.equal(trace.usage.cacheReadTokens, 417920);
   });

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { Witness } from './history.js';
 import type { Trace, TraceCall } from './trace.js';
 
@@ -9,7 +11,7 @@ import type { Trace, TraceCall } from './trace.js';
  * порог уходит в отклонённые с причиной. Ничего не применяется.
  */
 
-export const CANDIDATES_VERSION = 1;
+export const CANDIDATES_VERSION = 2;
 
 export type CandidateClass = 'chain' | 'polling' | 'prefetch' | 'tool_scope' | 'cache_rewrite';
 export type CandidateTarget = 'cli' | 'mcp' | 'file';
@@ -33,8 +35,14 @@ export interface Candidate {
   /** Ход модели — у `cache_rewrite`. */
   readonly turn?: number;
   readonly evidence: { readonly runs: readonly EvidenceRun[] };
-  /** Наблюдаемое число обращений к модели, которые занял повтор. */
-  readonly round_trips: number;
+  /** Число вызовов в свидетельствах текущего прогона; вызовы свидетелей не суммируются. */
+  readonly calls: number;
+  /**
+   * Наблюдаемое число обращений к модели, которые занял повтор. `null` — поток
+   * не размечает ходы (Codex): хотя бы у одного вызова `turn` неизвестен, и
+   * число вызовов за число обращений не выдаётся.
+   */
+  readonly round_trips: number | null;
   /** Наблюдаемый размер результатов, прошедших через контекст. Байты в токены не переводятся. */
   readonly observed_result_bytes: number;
   /** Детерминированность повтора — гипотеза до проверки человеком. */
@@ -113,6 +121,161 @@ export function shellProgram(command: string): string | undefined {
   return word === undefined ? undefined : word.split('/').pop();
 }
 
+/**
+ * Распознаватель простого чтения оболочкой — для правила `prefetch`
+ * (design.md, Решение 7). Консервативный: принимает узкий язык и отказывает
+ * всему, чего не узнал. Гарантия условная: команда только читает, если её
+ * синтаксис распознан и утилиты ведут себя стандартно (подмена `cat` в `PATH`
+ * или алиас вне ведения разбора).
+ *
+ * Лексика. Слова разделяют пробел и таб. Одинарные кавычки — литерал; двойные
+ * — только без `$`, `` ` `` и `\` внутри. Вне кавычек любой управляющий знак
+ * оболочки, перевод строки или незакрытая кавычка — отказ. Единственный
+ * оператор — `&&` после `cd <слово>` в начале.
+ */
+type ShellToken = { readonly word: string } | { readonly and: true };
+
+const SHELL_SPECIAL = new Set([...';&|<>()$`\\*?[]{}!~#']);
+
+function shellTokens(command: string): ShellToken[] | undefined {
+  const tokens: ShellToken[] = [];
+  let word: string | undefined;
+  const flush = (): void => {
+    if (word !== undefined) tokens.push({ word });
+    word = undefined;
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i] as string;
+    if (char === '\n' || char === '\r') return undefined;
+    if (char === ' ' || char === '\t') {
+      flush();
+    } else if (char === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end === -1) return undefined;
+      const inner = command.slice(i + 1, end);
+      if (/[\n\r]/.test(inner)) return undefined;
+      word = (word ?? '') + inner;
+      i = end;
+    } else if (char === '"') {
+      const end = command.indexOf('"', i + 1);
+      if (end === -1) return undefined;
+      const inner = command.slice(i + 1, end);
+      if (/[$`\\\n\r]/.test(inner)) return undefined;
+      word = (word ?? '') + inner;
+      i = end;
+    } else if (char === '&' && command[i + 1] === '&') {
+      flush();
+      tokens.push({ and: true });
+      i += 1;
+    } else if (SHELL_SPECIAL.has(char)) {
+      return undefined;
+    } else {
+      word = (word ?? '') + char;
+    }
+  }
+  flush();
+  return tokens;
+}
+
+interface ReaderOptions {
+  /** Опции без значения, записанные целиком: `-n`, `--hidden`. */
+  readonly flags?: readonly string[];
+  /** Опции со значением следующим словом; значение — целое число. */
+  readonly counts?: readonly string[];
+  /** Опции со значением следующим словом; значение — любое статическое слово. */
+  readonly values?: readonly string[];
+  /** Буквы, из которых складывается кластер коротких опций (`-la`). */
+  readonly cluster?: string;
+  /** Опции, записанные одним словом особого вида: `-n50`, `-50`. */
+  readonly inline?: RegExp;
+}
+
+const HEAD_OPTIONS: ReaderOptions = { counts: ['-n', '-c'], inline: /^-n?\d+$/ };
+
+const READERS: Readonly<Record<string, ReaderOptions>> = {
+  cat: { flags: ['-n'] },
+  head: HEAD_OPTIONS,
+  tail: HEAD_OPTIONS,
+  nl: {},
+  wc: { flags: ['-l', '-c', '-w', '-m'] },
+  ls: { cluster: 'laA1hRtrSdF' },
+  grep: {
+    flags: ['-n', '-i', '-l', '-L', '-c', '-w', '-x', '-F', '-E', '-r', '-R', '-H', '-h', '-o', '-v', '-s', '-q'],
+    counts: ['-A', '-B', '-C'],
+    values: ['-e'],
+  },
+  rg: {
+    flags: ['-n', '-i', '-l', '-c', '-w', '-F', '-H', '-o', '-v', '-S', '--no-heading', '--hidden'],
+    counts: ['-A', '-B', '-C'],
+    values: ['-g', '-t', '-e'],
+  },
+};
+
+/** Скрипт `sed -n`: только печать диапазонов строк — `1,200p`, `5p;10,20p`. */
+const SED_PRINT = /^\d+(,\d+)?p(;\d+(,\d+)?p)*$/;
+
+function plainReaderArgs(program: string, args: readonly string[]): boolean {
+  if (program === 'sed') {
+    // Ровно `-n`, один скрипт печати, дальше файлы: у `sed` пишут и опции
+    // (`-i`), и команды скрипта (`w файл`), поэтому свободы здесь нет.
+    const [flag, script, ...files] = args;
+    return flag === '-n' && script !== undefined && SED_PRINT.test(script) && files.every((file) => !file.startsWith('-'));
+  }
+
+  const options = READERS[program];
+  if (options === undefined) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] as string;
+    // `--` завершает опции: дальше только операнды.
+    if (arg === '--') return true;
+    // Слово на `-` — опция; неизвестная — отказ.
+    if (!arg.startsWith('-')) continue;
+    if (options.flags?.includes(arg) === true) continue;
+    if (options.inline?.test(arg) === true) continue;
+    if (options.cluster !== undefined && arg.length > 1 && [...arg.slice(1)].every((letter) => options.cluster?.includes(letter))) continue;
+    const value = args[i + 1];
+    if (options.counts?.includes(arg) === true && value !== undefined && /^\d+$/.test(value)) {
+      i += 1;
+      continue;
+    }
+    if (options.values?.includes(arg) === true && value !== undefined) {
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Только ли читает команда оболочки — по ПОЛНОЙ команде, а не по первому
+ * слову: `sed -n 'w out' in` и `rg --pre=./x p f` начинаются как чтение.
+ * Префикс — только `cd <статическое слово> &&`, ноль и больше раз;
+ * присваивания окружения, конвейеры, перенаправления и подстановки — отказ.
+ */
+export function isPlainRead(command: string): boolean {
+  const tokens = shellTokens(command);
+  if (tokens === undefined) return false;
+
+  let start = 0;
+  for (;;) {
+    const [cd, dir, and] = tokens.slice(start, start + 3);
+    if (cd === undefined || !('word' in cd) || cd.word !== 'cd') break;
+    if (dir === undefined || !('word' in dir) || dir.word.startsWith('-')) return false;
+    if (and === undefined || !('and' in and)) return false;
+    start += 3;
+  }
+
+  const words: string[] = [];
+  for (const token of tokens.slice(start)) {
+    if (!('word' in token)) return false;
+    words.push(token.word);
+  }
+  const [program, ...args] = words;
+  return program !== undefined && plainReaderArgs(program, args);
+}
+
 function programOf(call: TraceCall): string | undefined {
   return SHELL_TOOLS.has(call.name) ? shellProgram(call.inputSummary) : undefined;
 }
@@ -150,15 +313,16 @@ function proposalFor(target: CandidateTarget): Proposal {
   return target === 'cli' ? 'script' : 'context';
 }
 
-function roundTrips(calls: readonly TraceCall[]): number {
-  // Несколько вызовов одного сообщения модели — одно обращение к ней.
+function roundTrips(calls: readonly TraceCall[]): number | null {
+  // Несколько вызовов одного сообщения модели — одно обращение к ней. Вызов
+  // без хода (Codex) делает величину неизвестной: считать его отдельным
+  // обращением значило бы выдать число вызовов за число обращений.
   const turns = new Set<number>();
-  let untimed = 0;
   for (const call of calls) {
-    if (call.turn === null) untimed += 1;
-    else turns.add(call.turn);
+    if (call.turn === null) return null;
+    turns.add(call.turn);
   }
-  return turns.size + untimed;
+  return turns.size;
 }
 
 function resultBytes(calls: readonly TraceCall[]): number {
@@ -178,14 +342,18 @@ function mainCalls(trace: Trace): TraceCall[] {
   return trace.calls.filter((call) => call.parent === null);
 }
 
-/** Разбить на максимальные серии подряд идущих вызовов с одним ключом. */
+/**
+ * Разбить на максимальные серии подряд идущих вызовов с одним ключом. Граница
+ * попытки серию рвёт: следующая попытка — новый запуск бэкенда, и её первый
+ * вызов не продолжает то, что делала предыдущая.
+ */
 function runsBy(calls: readonly TraceCall[], keyOf: (call: TraceCall) => string | undefined): TraceCall[][] {
   const runs: TraceCall[][] = [];
   let current: TraceCall[] = [];
   let currentKey: string | undefined;
   for (const call of calls) {
     const key = keyOf(call);
-    if (key !== undefined && key === currentKey) {
+    if (key !== undefined && key === currentKey && call.attempt === current[0]?.attempt) {
       current.push(call);
       continue;
     }
@@ -197,7 +365,7 @@ function runsBy(calls: readonly TraceCall[], keyOf: (call: TraceCall) => string 
   return runs;
 }
 
-type Draft = Omit<Candidate, 'id' | 'determinism' | 'measured_savings'>;
+type Draft = Omit<Candidate, 'id' | 'calls' | 'determinism' | 'measured_savings'>;
 
 interface Findings {
   readonly drafts: Draft[];
@@ -276,14 +444,25 @@ function findChains(input: RuleInput, out: Findings): void {
 
 /**
  * Ключ запроса к источнику: один и тот же в разных прогонах после
- * нормализации путей. У `Read` — путь файла без окна строк: читать тот же
- * файл другим окном — то же чтение.
+ * нормализации путей.
+ *
+ * - `Read`/`NotebookRead` — полный путь файла без окна строк: читать тот же
+ *   файл другим окном — то же чтение. Вход без корректного пути ключа не даёт.
+ * - Оболочка — только простое чтение (`isPlainRead` по полной команде): ключ —
+ *   дайджест полной нормализованной команды вместе с префиксами `cd … &&`.
+ *   Команда, которую распознаватель не признал чтением, источником не считается.
+ * - Вызов с ошибкой не источник вовсе: получать до старта то, что не удалось, незачем.
  */
 function sourceKey(call: TraceCall): string | undefined {
-  if (call.name === 'Read') return `Read\0${call.inputSummary}`;
-  if (READ_TOOLS.has(call.name) || call.name.startsWith('mcp__') || SHELL_TOOLS.has(call.name)) {
-    return `${call.name}\0${call.inputDigest}`;
+  if (call.isError === true) return undefined;
+  if (call.name === 'Read' || call.name === 'NotebookRead') {
+    return call.sourceDigest === null ? undefined : `${call.name}\0${call.sourceDigest}`;
   }
+  if (SHELL_TOOLS.has(call.name)) {
+    if (call.command === null || !isPlainRead(call.command)) return undefined;
+    return `shell\0${createHash('sha256').update(call.command).digest('hex').slice(0, 16)}`;
+  }
+  if (READ_TOOLS.has(call.name) || call.name.startsWith('mcp__')) return `${call.name}\0${call.inputDigest}`;
   return undefined;
 }
 
@@ -499,15 +678,18 @@ export function deriveCandidates(input: RuleInput): RuleResult {
   findToolScope(input, out);
   findCacheRewrites(input, out);
 
-  // Рейтинг — только по наблюдаемому: обращения к модели, затем байты результатов.
-  const ranked = [...out.drafts].sort(
-    (a, b) => b.round_trips - a.round_trips || b.observed_result_bytes - a.observed_result_bytes,
-  );
+  // Рейтинг — только по наблюдаемому: обращения к модели, затем байты
+  // результатов. Где поток ходов не размечает (Codex), обращения неизвестны,
+  // и кандидат ранжируется по числу вызовов — верхней границе обращений.
+  const counted = out.drafts.map((draft) => ({ ...draft, calls: draft.evidence.runs[0]?.calls.length ?? 0 }));
+  const weight = (draft: (typeof counted)[number]): number => draft.round_trips ?? draft.calls;
+  const ranked = counted.sort((a, b) => weight(b) - weight(a) || b.observed_result_bytes - a.observed_result_bytes);
   const counters = new Map<CandidateClass, number>();
   const candidates = ranked.map((draft): Candidate => {
     const n = (counters.get(draft.class) ?? 0) + 1;
     counters.set(draft.class, n);
-    return { id: `${draft.class}-${n}`, ...draft, determinism: 'hypothesis', measured_savings: null };
+    const { calls, ...rest } = draft;
+    return { id: `${draft.class}-${n}`, ...rest, calls, determinism: 'hypothesis', measured_savings: null };
   });
 
   return {

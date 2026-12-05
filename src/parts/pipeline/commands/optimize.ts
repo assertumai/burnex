@@ -5,14 +5,14 @@ import { DEFAULT_OPTIMIZE_HISTORY } from '../document/model.js';
 import { optimizeStep } from '../optimize/analyze.js';
 import { readStepRecordRaw } from '../optimize/history.js';
 import { findProjectRoot, runPaths, type RunPaths } from '../run/journal/paths.js';
-import { findStepDir, readStatus, resolveRun } from '../run/journal/reader.js';
+import { findStepDir, isRunAlive, readStatus, resolveRun } from '../run/journal/reader.js';
 import { ExitCode, BurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
 
 /**
- * Разбор сессии агентского шага завершённого прогона (design.md изменения
+ * Разбор сессии агентского шага прогона, который не исполняется (design.md изменения
  * `agent-session-optimize`, Решение 2): та же форма адреса, что у
  * `burnex logs`, и тот же код, что зовёт настройка шага `optimize:`.
  * Настройки в пайплайне прогона для команды не нужно.
@@ -63,6 +63,18 @@ function sourceOf(paths: RunPaths, target: Target): { readonly paths: RunPaths; 
   });
 }
 
+/**
+ * Живой прогон не разбирается: поток шага ещё пишется, и трейс вышел бы
+ * неполным. Оборванный прогон (не живой, без `finished_at`) разбирается.
+ */
+function refuseAlive(paths: RunPaths): void {
+  if (!isRunAlive(paths)) return;
+  throw new BurnexError(`Прогон ${paths.runId} ещё идёт: разбирается только прогон, который не исполняется`, {
+    file: paths.dir,
+    hint: 'Дождитесь конца прогона и повторите команду',
+  });
+}
+
 export function runOptimizeCommand(
   args: ParsedArgs,
   write: (line: string) => void,
@@ -71,6 +83,7 @@ export function runOptimizeCommand(
   const { config } = resolveConfig({ cwd });
   const projectRoot = findProjectRoot(cwd);
   const paths = resolveRun(config.runs.root, projectRoot, args.positional[0]);
+  refuseAlive(paths);
 
   const available = agentSteps(paths);
   const requested = args.positional[1];
@@ -93,14 +106,22 @@ export function runOptimizeCommand(
     return ExitCode.ok;
   }
 
+  // Источники — до первого разбора: отказ из-за живого прогона-источника не
+  // должен оставить часть шагов разобранной.
+  const sources = targets.map((target) => ({ target, source: sourceOf(paths, target) }));
+  for (const { source } of sources) {
+    if (source.paths.runId !== paths.runId) refuseAlive(source.paths);
+  }
+
   let failed = false;
-  for (const target of targets) {
-    const source = sourceOf(paths, target);
+  for (const { target, source } of sources) {
     const outcome = optimizeStep({
       paths: source.paths,
       jobId: target.job,
       stepId: target.step,
       stepDir: source.stepDir,
+      // Ручной разбор берёт фиксированное число свидетелей: настройка
+      // `history` шага из замка прогона команде не указ.
       history: DEFAULT_OPTIMIZE_HISTORY,
     });
     const name = `${target.job}/${target.step}`;

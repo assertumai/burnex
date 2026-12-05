@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 import { runPaths, type RunPaths } from '../run/journal/paths.js';
-import { findStepDir, listRunsByKey } from '../run/journal/reader.js';
+import { findStepDir, isRunAlive, listRunsByKey } from '../run/journal/reader.js';
 import { buildStepTrace, type Trace, type TraceOptions } from './trace.js';
 
 /**
@@ -130,6 +130,9 @@ export function collectWitnesses(query: WitnessQuery): WitnessResult {
 
     const past = runPaths(runsRoot, key, runId);
     if (identity === undefined || pipelineIdentity(readRunManifestRaw(past)) !== identity) continue;
+    // Живой прогон ещё пишет поток шага: трейс вышел бы неполным. В `limit` он
+    // не засчитывается; оборванный прогон (не живой, без `finished_at`) берётся.
+    if (isRunAlive(past)) continue;
 
     const stepDir = findStepDir(past, jobId, stepId);
     if (stepDir === undefined) continue;

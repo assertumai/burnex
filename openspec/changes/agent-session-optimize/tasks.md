@@ -30,7 +30,17 @@
 - [x] 5.2 `npm run check` и `openspec validate agent-session-optimize --strict`
 - [x] 5.3 Живая проверка: `burnex optimize` по реальным прогонам `~/.burnex/runs` (Claude и Codex) — кандидаты осмысленны, `coverage` нераспознанных низкая
 
-## 6. Замер (после слияния)
+## 6. Правки по ревью с Astra 2026-12-05
 
-- [ ] 6.1 Обучающие прогоны `android-reference.yml` с `optimize: true`, разброс базовой линии
-- [ ] 6.2 Отбор кандидатов, чек-листы эквивалентности, реализация, 5 пар A/B
+- [x] 6.1 Признак продолжения сессии от исполнения (`OptimizeInput.continued`): `cache_rewrite` у шага-продолжения не выдвигается
+- [x] 6.2 Живые прогоны: отказ `burnex optimize` «прогон ещё идёт» (выбранный и источник `reused_from`), пропуск живых в свидетелях
+- [x] 6.3 Трейс: `sourceDigest` у `Read`/`NotebookRead`, `command` у оболочки, `version` 2
+- [x] 6.4 Кандидаты: `calls`, `round_trips: null` без ходов, рейтинг `round_trips ?? calls`, `version` 2; текст отчёта
+- [x] 6.5 `prefetch`: без вызовов с ошибкой; оболочка — только `isPlainRead` по полной команде; предупреждение у `target: mcp`
+- [x] 6.6 Граница попытки рвёт серии `chain` и `polling`
+- [x] 6.7 Тексты design.md, спеки и документации; `npm run check`, `openspec validate agent-session-optimize --strict`
+
+## 7. Замер (после слияния)
+
+- [ ] 7.1 Обучающие прогоны `android-reference.yml` с `optimize: true`, разброс базовой линии
+- [ ] 7.2 Отбор кандидатов, чек-листы эквивалентности, реализация, 5 пар A/B

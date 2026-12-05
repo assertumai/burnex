@@ -40,7 +40,10 @@ interface Call {
   readonly input: unknown;
 }
 
-function claudeStream(cwd: string, calls: readonly Call[]): string {
+/** Расход сообщения, подходящего под порог `cache_rewrite`: кеш записан, а не прочитан. */
+const REWRITE_USAGE = { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 5000, output_tokens: 1 };
+
+function claudeStream(cwd: string, calls: readonly Call[], usage?: Record<string, number>): string {
   const lines: unknown[] = [{ type: 'system', subtype: 'init', cwd, tools: ['Bash', 'Read', 'Edit'], claude_code_version: '2.1.0' }];
   calls.forEach((call, index) => {
     lines.push({
@@ -48,7 +51,7 @@ function claudeStream(cwd: string, calls: readonly Call[]): string {
       message: {
         id: `msg-${index}`,
         content: [{ type: 'tool_use', id: `call-${index}`, name: call.name, input: call.input }],
-        usage: { input_tokens: 5, cache_read_input_tokens: 500, cache_creation_input_tokens: 5, output_tokens: 1 },
+        usage: usage ?? { input_tokens: 5, cache_read_input_tokens: 500, cache_creation_input_tokens: 5, output_tokens: 1 },
       },
       parent_tool_use_id: null,
     });
@@ -69,13 +72,23 @@ interface SeedOptions {
   readonly reusedFrom?: string;
   readonly pipeline?: string;
   readonly lock?: string;
+  /** Прогон ещё исполняется: статус `running` и живой процесс в манифесте. */
+  readonly alive?: boolean;
+  /** Прогон оборван: статус `running`, а процесса нет. */
+  readonly orphaned?: boolean;
+  /** Шаг продолжил сессию оборванного шага этого прогона. */
+  readonly continuedFrom?: string;
 }
 
 function seed(bed: JournalBed, options: SeedOptions): RunJournal {
   const journal = seedRun(bed.runsRoot, bed.projectRoot, {
     runId: options.runId,
     lock: options.lock ?? LOCK,
-    ...(options.pipeline === undefined ? {} : { manifest: { pipeline: options.pipeline } }),
+    ...(options.alive === true || options.orphaned === true ? { status: 'running' as const } : {}),
+    manifest: {
+      ...(options.pipeline === undefined ? {} : { pipeline: options.pipeline }),
+      ...(options.alive === true ? { pid: process.pid, started_at: new Date().toISOString() } : {}),
+    },
     jobs: [
       {
         id: 'generate',
@@ -108,6 +121,7 @@ function seed(bed: JournalBed, options: SeedOptions): RunJournal {
       status: 'success',
       attempts: [],
       ...(options.reusedFrom === undefined ? {} : { reused_from: options.reusedFrom }),
+      ...(options.continuedFrom === undefined ? {} : { continued_from: options.continuedFrom }),
     }),
   );
   // Рабочее дерево каждого прогона своё — как при `workspace: worktree`.
@@ -159,8 +173,8 @@ describe('burnex optimize', () => {
     assert.equal(exit, ExitCode.ok);
     const dir = join(stepDir(journal.paths, 'generate', 2, 'write'), 'optimize');
     assert.deepEqual(readdirSync(dir).sort(), ['candidates.json', 'report.md', 'trace.json']);
-    assert.equal(readJson(join(dir, 'trace.json')).version, 1);
-    assert.equal(readJson(join(dir, 'candidates.json')).version, 1);
+    assert.equal(readJson(join(dir, 'trace.json')).version, 2);
+    assert.equal(readJson(join(dir, 'candidates.json')).version, 2);
     assert.match(lines[0] ?? '', /^generate\/write: кандидатов \d+, отклонено \d+, свидетелей 0, нераспознанных строк 0\.0%$/);
     assert.equal(lines[1]?.trim(), join(dir, 'report.md'));
 
@@ -249,6 +263,90 @@ describe('burnex optimize', () => {
     // Объявленный и ни разу не вызванный инструмент — кандидат на сужение.
     const scope = candidates.find((candidate) => candidate.class === 'tool_scope');
     assert.deepEqual(scope?.items, ['Bash', 'Edit']);
+  });
+
+  it('шаг-продолжение: второе сообщение подходит под порог cache_rewrite, а кандидата нет', () => {
+    const stream = (cwd: string): string => claudeStream(cwd, reads(cwd).slice(0, 2), REWRITE_USAGE);
+    const classes = (journal: RunJournal): string[] =>
+      (readJson(join(stepDir(journal.paths, 'generate', 2, 'write'), 'optimize', 'candidates.json')).candidates as { class: string }[]).map(
+        (candidate) => candidate.class,
+      );
+
+    // Тот же поток у обычного шага кандидата даёт: отсутствие ниже — заслуга записи о продолжении.
+    const plainBed = makeJournalBed();
+    const plain = seed(plainBed, { runId: '2026-01-03T00-00-00Z-cccccc', stream });
+    optimize(plainBed, ['cccccc', 'generate/write']);
+    assert.ok(classes(plain).includes('cache_rewrite'));
+
+    const bed = makeJournalBed();
+    const continued = seed(bed, { runId: '2026-01-03T00-00-00Z-cccccc', stream, continuedFrom: '2026-01-01T00-00-00Z-aaaaaa' });
+    optimize(bed, ['cccccc', 'generate/write']);
+    assert.ok(!classes(continued).includes('cache_rewrite'));
+  });
+
+  it('живой прогон не разбирается: отказ «прогон ещё идёт», в каталог шага ничего не пишется', () => {
+    const bed = makeJournalBed();
+    const journal = seed(bed, { runId: '2026-01-03T00-00-00Z-cccccc', stream: (cwd) => claudeStream(cwd, reads(cwd)), alive: true });
+
+    assert.throws(
+      () => optimize(bed, ['cccccc', 'generate/write']),
+      (error: unknown) => error instanceof BurnexError && /прогон .* ещё идёт/i.test(error.message),
+    );
+    assert.ok(!existsSync(join(stepDir(journal.paths, 'generate', 2, 'write'), 'optimize')));
+  });
+
+  it('живой прогон-источник после перехода по reused_from — тоже отказ, и ни один шаг не разобран', () => {
+    const bed = makeJournalBed();
+    const source = seed(bed, { runId: '2026-01-01T00-00-00Z-aaaaaa', stream: (cwd) => claudeStream(cwd, reads(cwd)), alive: true });
+    const resumed = seed(bed, { runId: '2026-01-02T00-00-00Z-bbbbbb', reusedFrom: '2026-01-01T00-00-00Z-aaaaaa' });
+
+    assert.throws(
+      () => optimize(bed, ['bbbbbb']),
+      (error: unknown) => error instanceof BurnexError && /2026-01-01T00-00-00Z-aaaaaa ещё идёт/.test(error.message),
+    );
+    for (const journal of [source, resumed]) {
+      assert.ok(!existsSync(join(stepDir(journal.paths, 'generate', 2, 'write'), 'optimize')));
+    }
+  });
+
+  it('оборванный прогон — не живой и без конца — разбирается и идёт в свидетели', () => {
+    const bed = makeJournalBed();
+    const stream = (cwd: string): string => claudeStream(cwd, reads(cwd));
+    seed(bed, { runId: '2026-01-01T00-00-00Z-aaaaaa', stream, orphaned: true });
+    const current = seed(bed, { runId: '2026-01-03T00-00-00Z-cccccc', stream, orphaned: true });
+
+    const { exit } = optimize(bed, ['cccccc', 'generate/write']);
+
+    assert.equal(exit, ExitCode.ok);
+    const file = readJson(join(stepDir(current.paths, 'generate', 2, 'write'), 'optimize', 'candidates.json'));
+    assert.deepEqual((file.witnesses as { run: string }[]).map((item) => item.run), ['2026-01-01T00-00-00Z-aaaaaa']);
+  });
+
+  it('живой прошлый прогон в свидетели не берётся и в лимит не засчитывается', () => {
+    const bed = makeJournalBed();
+    const stream = (cwd: string): string => claudeStream(cwd, reads(cwd));
+    const finished = [1, 2, 3, 4, 5].map((day) => seed(bed, { runId: `2026-01-0${day}T00-00-00Z-aaaaa${day}`, stream }).paths.runId);
+    // Живой прогон новее всех пяти: займи он место в лимите, самый старый выпал бы.
+    seed(bed, { runId: '2026-01-06T00-00-00Z-bbbbbb', stream, alive: true });
+    const current = seed(bed, { runId: '2026-01-07T00-00-00Z-cccccc', stream });
+
+    optimize(bed, ['cccccc', 'generate/write']);
+
+    const file = readJson(join(stepDir(current.paths, 'generate', 2, 'write'), 'optimize', 'candidates.json'));
+    assert.deepEqual((file.witnesses as { run: string }[]).map((item) => item.run), [...finished].reverse());
+  });
+
+  it('настройку history из замка прогона команда не берёт: свидетелей фиксированно до пяти', () => {
+    const bed = makeJournalBed();
+    const stream = (cwd: string): string => claudeStream(cwd, reads(cwd));
+    const lock = `${LOCK}        optimize:\n          when: always\n          history: 1\n`;
+    for (const day of [1, 2, 3]) seed(bed, { runId: `2026-01-0${day}T00-00-00Z-aaaaa${day}`, stream, lock });
+    const current = seed(bed, { runId: '2026-01-07T00-00-00Z-cccccc', stream, lock });
+
+    optimize(bed, ['cccccc', 'generate/write']);
+
+    const file = readJson(join(stepDir(current.paths, 'generate', 2, 'write'), 'optimize', 'candidates.json'));
+    assert.equal((file.witnesses as unknown[]).length, 3);
   });
 
   it('поток без распознанного формата — отчёт «формат не поддержан» без кандидатов', () => {
