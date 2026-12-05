@@ -374,6 +374,8 @@ describe('session-optimize: идентичность источника в prefe
     `/bin/sh -c 'cat f'; touch 'marker'`,
     `/bin/sh -c "cat '$(touch marker)'"`,
     `/bin/sh -c 'cat f`,
+    `deploy;/bin/sh -c 'cat f'`,
+    `deploy&&/bin/sh -c 'cat f'`,
   ];
   for (const command of WRAPPER_BYPASSES) {
     it(`обёртка оболочки не делает чтением: ${command}`, () => {

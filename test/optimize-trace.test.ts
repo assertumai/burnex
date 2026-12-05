@@ -305,6 +305,7 @@ describe('session-optimize: трейс потока Codex', () => {
     assert.equal(decodeShellWrapper(`/bin/zsh -lc 'echo '\\''a b'\\'''`), "echo 'a b'");
     assert.equal(decodeShellWrapper(`/bin/sh -c 'ls'`), 'ls');
     assert.equal(decodeShellWrapper(`bash -c 'ls'`), 'ls');
+    assert.equal(decodeShellWrapper(`/opt/homebrew/bin/bash -c 'ls'`), 'ls');
     for (const refused of [
       `/bin/sh -c 'cat f'; touch 'marker'`,
       `/bin/sh -c "cat f"`,
@@ -314,6 +315,11 @@ describe('session-optimize: трейс потока Codex', () => {
       `/bin/fish -c 'ls'`,
       `/bin/sh -x -c 'ls'`,
       'ls -la',
+      `deploy;/bin/sh -c 'cat f'`,
+      `deploy && /bin/sh -c 'cat f'`,
+      `deploy&&/bin/sh -c 'cat f'`,
+      `$(deploy)/bin/sh -c 'cat f'`,
+      `x|/bin/sh -c 'cat f'`,
     ]) {
       assert.equal(decodeShellWrapper(refused), undefined, refused);
     }

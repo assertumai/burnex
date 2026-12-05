@@ -268,13 +268,15 @@ function sourceDigestOf(name: string, input: unknown): string | null {
  * Строгое снятие обёртки запуска Codex: всё выражение — ровно
  * `<путь к sh|bash|zsh> -c|-lc '<тело>'`, тело в одинарных кавычках только с
  * экранированием `'\''`, после закрывающей кавычки ничего. Двойные кавычки,
- * хвост и незакрытая кавычка не декодируются (`undefined`): в отличие от
+ * хвост, незакрытая кавычка и каталог оболочки не из статических сегментов
+ * `[A-Za-z0-9._-]` не декодируются (`undefined`): в отличие от
  * `unwrapShell`, который нужен лишь для показа, по этой команде решают,
  * чтение ли она, и приблизительное снятие превратило бы
  * `sh -c 'cat f'; touch 'm'` в «чтение».
  */
 export function decodeShellWrapper(command: string): string | undefined {
-  const match = /^(?:[^\s'"]*\/)?(?:sh|bash|zsh) -l?c '((?:[^']|'\\'')*)'$/.exec(command);
+  // Каталог — только статический путь: `deploy;/bin/sh -c '…'` не обёртка.
+  const match = /^(?:\/?(?:[A-Za-z0-9._-]+\/)*)?(?:sh|bash|zsh) -l?c '((?:[^']|'\\'')*)'$/.exec(command);
   return match === null ? undefined : (match[1] as string).split(`'\\''`).join("'");
 }
 
