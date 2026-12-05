@@ -1,5 +1,5 @@
 import { BurnexError } from '../../../plugin/index.js';
-import { effectivePermissions } from '../../pipeline/surface.js';
+import { classifyFailureOutput, effectivePermissions } from '../../pipeline/surface.js';
 import type {
   AgentInvocation,
   BackendAdapter,
@@ -35,6 +35,7 @@ const PROMPT_FLAG = '--prompt=';
 export function createCopilotAdapter(config: BackendConfig): BackendAdapter {
   return {
     name: 'copilot',
+    binary: config.command,
     capabilities: {
       // Ничего из этого CLI не умеет: объявление выключенным — не скромность, а
       // условие, при котором предстартовые проверки движка отклоняют шаги,
@@ -100,6 +101,11 @@ export function createCopilotAdapter(config: BackendConfig): BackendAdapter {
       // путём, а текст ошибки остаётся в `stderr.log`.
       return { kind: 'text', text: line.replace(/\r$/, '') };
     },
+
+    // Ответ агента сюда не попадает — только хвост stderr упавшего процесса:
+    // по нему временный сбой сети различим без риска принять слова ответа за
+    // отказ.
+    classifyFailure: classifyFailureOutput,
   };
 }
 

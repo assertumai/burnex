@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import type { BackendConfig } from '../../pipeline/config/resolve.js';
 import { BurnexError } from '../../../kernel/errors.js';
+import { classifyFailureOutput, classifyFailureStatus, classifyFailureText } from '../../pipeline/backend/failure.js';
 import { effectivePermissions } from '../../pipeline/backend/permissions.js';
 import type {
   AgentInvocation,
@@ -56,6 +57,7 @@ export const USER_CONNECTORS_ENV = 'ENABLE_CLAUDEAI_MCP_SERVERS';
 export function createClaudeAdapter(config: BackendConfig): BackendAdapter {
   return {
     name: 'claude',
+    binary: config.command,
     capabilities: {
       sessions: config.sessions,
       structuredOutput: config.structuredOutput,
@@ -156,12 +158,18 @@ export function createClaudeAdapter(config: BackendConfig): BackendAdapter {
       const trimmed = line.trim();
       if (trimmed === '') return { kind: 'ignored' };
 
-      let record: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        record = JSON.parse(trimmed) as Record<string, unknown>;
+        parsed = JSON.parse(trimmed);
       } catch {
         return { kind: 'unparsed', line: trimmed };
       }
+      // Строка `null`, число или массив — законный JSON, но не запись потока:
+      // обращение к полю уронило бы разбор посреди исполнения шага.
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return { kind: 'unparsed', line: trimmed };
+      }
+      const record = parsed as Record<string, unknown>;
 
       const type = record.type;
 
@@ -220,6 +228,12 @@ export function createClaudeAdapter(config: BackendConfig): BackendAdapter {
 
       return { kind: 'ignored' };
     },
+
+    // CLI, упавший до конверта результата (сеть, DNS), причину называет
+    // только в stderr. Текст записи результата сюда не идёт: без признака
+    // ошибки API это слова агента о его задаче, и «connection refused» в них —
+    // упавший тест, а не сбой бэкенда.
+    classifyFailure: (failure) => classifyFailureOutput({ exitCode: failure.exitCode, stderr: failure.stderr }),
   };
 }
 
@@ -443,7 +457,7 @@ function readRateLimits(record: Record<string, unknown>): {
 }
 
 /**
- * Классификация неустранимого отказа бэкенда.
+ * Классификация отказа бэкенда.
  *
  * Кандидат — только запись `is_error: true`, несущая признак ошибки бэкенда:
  * код состояния ответа либо `terminal_reason: "api_error"`. Оба настоящих
@@ -477,22 +491,20 @@ function readRefusal(record: Record<string, unknown>): BackendRefusal | undefine
 
 /**
  * Класс отказа сначала решает код состояния; тело ответа смотрится только
- * тогда, когда кода нет вовсе — код, не входящий в узнаваемые (429, 401,
- * 403), не классифицируется в обход текста: бэкенд его уже назвал, и
- * угадывать поверх названного нельзя.
+ * тогда, когда кода нет вовсе — код, не входящий в узнаваемые
+ * (`classifyFailureStatus`), не классифицируется в обход текста: бэкенд его
+ * уже назвал, и угадывать поверх названного нельзя.
  */
 function classifyRefusal(statusCode: number | undefined, message: string): BackendRefusalClass | undefined {
-  if (statusCode !== undefined) {
-    if (statusCode === 429) return 'rate_limit';
-    if (statusCode === 401 || statusCode === 403) return 'unauthenticated';
-    return undefined;
-  }
+  if (statusCode !== undefined) return classifyFailureStatus(statusCode, message);
 
   // Закрытый перечень формулировок. Расширять его — как менять коды возврата:
   // такое же по весу решение, а не удобство разбора одного лога.
   if (/session limit|usage limit/i.test(message)) return 'rate_limit';
   if (/failed to authenticate|authentication failed|oauth session/i.test(message)) return 'unauthenticated';
-  return undefined;
+  // Временный сбой и переполнение окна контекста — общим для адаптеров
+  // перечнем: эти слова принадлежат HTTP, сети и провайдеру модели, а не CLI.
+  return classifyFailureText(message);
 }
 
 const RESET_ISO = /resets?\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))/i;

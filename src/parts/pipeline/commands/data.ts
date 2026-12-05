@@ -173,6 +173,8 @@ export const row = commandRow(
           description: 'merge: объект вида {"ключ": "значение"}, дописываемый поверх опубликованного',
         },
       },
+      group: 'plumbing',
+      requiredPositional: 1,
     },
     run: (args, io) => runDataCommand(args, io.out),
   },

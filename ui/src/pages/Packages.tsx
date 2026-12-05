@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type JSX } from 'react';
+import type { JSX } from 'react';
 
 import {
   fetchPackages,
@@ -11,17 +11,20 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  DescriptionList,
   EmptyState,
+  ErrorState,
+  Icon,
+  LoadingState,
+  Page,
   PageHeader,
-  type BadgeVariant,
+  Section,
+  StatusBadge,
+  Truncate,
+  type StatusKind,
 } from '@burnex/ui';
+import { useResource } from '../useResource';
 import './packages.css';
 
 /**
@@ -52,16 +55,17 @@ const LAYERS: readonly { readonly layer: 'project' | 'home'; readonly title: str
   { layer: 'home', title: 'Home' },
 ];
 
-const STATUS_VARIANT: Readonly<Record<PackageView['status'], BadgeVariant>> = {
+/** Статус пакета — общей шкалой состояний: действует, сломан, перекрыт. */
+const STATUS_KIND: Readonly<Record<PackageView['status'], StatusKind>> = {
   ok: 'success',
-  broken: 'destructive',
-  shadowed: 'secondary',
+  broken: 'failed',
+  shadowed: 'skipped',
 };
 
 const STATUS_TITLE: Readonly<Record<PackageView['status'], string>> = {
-  ok: 'in effect',
-  broken: 'broken',
-  shadowed: 'shadowed',
+  ok: 'In effect',
+  broken: 'Broken',
+  shadowed: 'Shadowed',
 };
 
 /** Пайплайн пакета вызывается адресом `<пакет>:<имя>`; прочие виды — собственным именем. */
@@ -82,32 +86,27 @@ function describeProblem(problem: PackageProblemView, pack: PackageView): string
 function Contents({ pack }: { readonly pack: PackageView }): JSX.Element {
   const kinds = KIND_ORDER.filter((kind) => (pack.contents[kind]?.length ?? 0) > 0);
   const inEffect = pack.status === 'ok';
-  if (kinds.length === 0) return <p className="dim packages-contents-empty">No resources.</p>;
+  if (kinds.length === 0) return <p className="packages-contents-empty">No resources.</p>;
+  const items: { key: string; term: string; description: JSX.Element }[] = kinds.map((kind) => ({
+    key: kind,
+    term: kind,
+    description: <span className="mono">{(pack.contents[kind] ?? []).map((name) => resourceLabel(pack, kind, name)).join(', ')}</span>,
+  }));
+  const needs = Object.entries(pack.unmetNeeds ?? {});
+  if (needs.length > 0) {
+    items.push({
+      key: 'needs',
+      term: 'needs',
+      description: (
+        <span className="packages-needs">{needs.map(([kind, names]) => `${kind} ${names.join(', ')}`).join('; ')}</span>
+      ),
+    });
+  }
   return (
     <div className={inEffect ? 'packages-contents' : 'packages-contents packages-contents-muted'}>
-      {inEffect ? null : <p className="dim packages-contents-note">Not used in lookup</p>}
-      <dl>
-        {kinds.map((kind) => (
-          <div key={kind} className="packages-contents-row">
-            <dt>{kind}</dt>
-            <dd className="mono">
-              {(pack.contents[kind] ?? []).map((name) => resourceLabel(pack, kind, name)).join(', ')}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      {inEffect ? null : <p className="packages-contents-note">Not used in lookup</p>}
+      <DescriptionList items={items} className="packages-dl" />
     </div>
-  );
-}
-
-function UnmetNeeds({ pack }: { readonly pack: PackageView }): JSX.Element | null {
-  const entries = Object.entries(pack.unmetNeeds ?? {});
-  if (entries.length === 0) return null;
-  return (
-    <p className="packages-needs">
-      <span className="dim">needs:</span>{' '}
-      {entries.map(([kind, names]) => `${kind} ${names.join(', ')}`).join('; ')}
-    </p>
   );
 }
 
@@ -119,42 +118,43 @@ function PackageCard({
   readonly problems: readonly PackageProblemView[];
 }): JSX.Element {
   return (
-    <Card className="packages-card">
-      <CardHeader>
-        <CardTitle>
-          <span className="mono">{pack.name}</span>
-          {pack.version === undefined ? null : <span className="dim packages-version"> {pack.version}</span>}{' '}
-          <Badge variant={STATUS_VARIANT[pack.status]}>{STATUS_TITLE[pack.status]}</Badge>
-        </CardTitle>
+    <article className="packages-card" aria-label={`${pack.name} package`}>
+      <header className="packages-card-head">
+        <div className="packages-card-title">
+          <span className="packages-name mono">{pack.name}</span>
+          {pack.version === undefined ? null : <span className="packages-version">{pack.version}</span>}
+          <StatusBadge kind={STATUS_KIND[pack.status]} label={STATUS_TITLE[pack.status]} size="sm" />
+        </div>
         {pack.description === undefined || pack.description === '' ? null : (
-          <CardDescription>{pack.description}</CardDescription>
+          <p className="packages-description">{pack.description}</p>
         )}
-      </CardHeader>
-      <CardContent>
-        <p className="mono dim packages-dir">{pack.dir}</p>
-        {pack.status === 'broken' && pack.reason !== undefined ? (
-          <Alert variant="destructive" className="packages-reason">
-            <AlertDescription>{pack.reason}</AlertDescription>
-          </Alert>
-        ) : null}
-        {pack.status === 'shadowed' ? (
-          <p className="packages-reason dim">Shadowed by a {pack.shadowedBy ?? 'project'} package of the same name.</p>
-        ) : null}
-        <Contents pack={pack} />
-        <UnmetNeeds pack={pack} />
-        {problems.length === 0 ? null : (
-          <ul className="packages-problems">
-            {problems.map((problem) => (
-              <li key={`${problem.kind}:${problem.id ?? ''}:${problem.packages.join('+')}`}>
-                <Badge variant="destructive">{describeProblem(problem, pack)}</Badge>{' '}
-                <span className="packages-problem-message">{problem.message}</span>
-                {problem.file === undefined ? null : <span className="mono dim packages-hint"> {problem.file}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
+        <Truncate text={pack.dir} mono className="packages-dir" />
+      </header>
+      {pack.status === 'broken' && pack.reason !== undefined ? (
+        <Alert variant="destructive" className="packages-reason">
+          <AlertDescription>{pack.reason}</AlertDescription>
+        </Alert>
+      ) : null}
+      {pack.status === 'shadowed' ? (
+        <p className="packages-shadowed">Shadowed by a {pack.shadowedBy ?? 'project'} package of the same name.</p>
+      ) : null}
+      <Contents pack={pack} />
+      {problems.length === 0 ? null : (
+        <ul className="packages-problems">
+          {problems.map((problem) => (
+            <li key={`${problem.kind}:${problem.id ?? ''}:${problem.packages.join('+')}`}>
+              <Alert variant="destructive" className="packages-problem">
+                <AlertTitle>{describeProblem(problem, pack)}</AlertTitle>
+                <AlertDescription>
+                  <span className="packages-problem-message">{problem.message}</span>
+                  {problem.file === undefined ? null : <Truncate text={problem.file} mono className="packages-hint" />}
+                </AlertDescription>
+              </Alert>
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
   );
 }
 
@@ -165,28 +165,43 @@ export function PackagesList({ overview }: { readonly overview: PackagesOverview
       {overview.pluginsError === undefined ? null : (
         <Alert variant="destructive" className="packages-plugins-error">
           <AlertTitle>Plugin tree was not built</AlertTitle>
-          <AlertDescription>
-            Plugin failures of packages are not shown: {overview.pluginsError}
-          </AlertDescription>
+          <AlertDescription>Plugin failures of packages are not shown: {overview.pluginsError}</AlertDescription>
         </Alert>
       )}
       {LAYERS.map(({ layer, title }) => {
         const packs = overview.packages.filter((pack) => pack.layer === layer);
         const dir = overview.layers?.[layer];
         return (
-          <section key={layer} className="packages-layer" aria-label={title}>
-            <h2 className="packages-layer-title">{title}</h2>
+          <Section
+            key={layer}
+            title={title}
+            count={packs.length}
+            className="packages-layer"
+            {...(dir === undefined ? {} : { description: <Truncate text={dir} mono className="packages-layer-dir" /> })}
+          >
             {packs.length === 0 ? (
               <EmptyState
+                size="compact"
+                icon="package"
                 title="No packages"
-                description={dir === undefined ? 'The layer has no packages directory.' : `Put a package directory into ${dir}.`}
+                description={
+                  dir === undefined ? (
+                    'This layer has no packages directory.'
+                  ) : (
+                    <>
+                      Put a package directory into <code>{dir}</code>.
+                    </>
+                  )
+                }
               />
             ) : (
-              packs.map((pack) => (
-                <PackageCard key={`${pack.layer}:${pack.name}`} pack={pack} problems={problemsOf(overview.problems, pack)} />
-              ))
+              <div className="packages-grid">
+                {packs.map((pack) => (
+                  <PackageCard key={`${pack.layer}:${pack.name}`} pack={pack} problems={problemsOf(overview.problems, pack)} />
+                ))}
+              </div>
             )}
-          </section>
+          </Section>
         );
       })}
     </>
@@ -194,45 +209,36 @@ export function PackagesList({ overview }: { readonly overview: PackagesOverview
 }
 
 export function Packages(): JSX.Element {
-  const [overview, setOverview] = useState<PackagesOverview | undefined>(undefined);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-
-  const load = useCallback((): void => {
-    setLoading(true);
-    fetchPackages()
-      .then((data) => {
-        setOverview(data);
-        setError(undefined);
-      })
-      .catch((failure: Error) => setError(failure.message))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(load, [load]);
+  const resource = useResource(fetchPackages);
+  const busy = resource.loading || resource.reloading;
 
   const actions = (
-    <Button variant="outline" size="sm" disabled={loading} onClick={load}>
-      {loading ? 'Loading…' : 'Refresh'}
+    <Button variant="secondary" disabled={busy} onClick={resource.reload}>
+      <Icon name="refresh-cw" />
+      {busy ? 'Refreshing…' : 'Refresh'}
     </Button>
   );
 
   return (
-    <>
+    <Page>
       <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} actions={actions} />
-      {error !== undefined ? (
-        <Alert variant="destructive">
-          <AlertTitle>Could not load packages</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {overview === undefined ? (
-        error === undefined ? <EmptyState title="Loading…" /> : null
+      {resource.data !== undefined ? (
+        <>
+          {resource.error === undefined ? null : (
+            <Alert variant="destructive">
+              <AlertTitle>Couldn't refresh packages</AlertTitle>
+              <AlertDescription>{resource.error}</AlertDescription>
+            </Alert>
+          )}
+          <div className={resource.reloading ? 'packages-body packages-stale' : 'packages-body'} aria-busy={resource.reloading}>
+            <PackagesList overview={resource.data} />
+          </div>
+        </>
+      ) : resource.error !== undefined ? (
+        <ErrorState title="Couldn't load packages" description={resource.error} onRetry={resource.reload} retrying={resource.reloading} />
       ) : (
-        <div className={loading ? 'packages-stale' : undefined} aria-busy={loading}>
-          <PackagesList overview={overview} />
-        </div>
+        <LoadingState label="Loading packages…" variant="cards" rows={3} />
       )}
-    </>
+    </Page>
   );
 }

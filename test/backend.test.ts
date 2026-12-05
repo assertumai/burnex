@@ -2382,16 +2382,22 @@ describe('agent-backend: предел одновременных вызовов'
 
   it('ожидание места не даёт timeout: отсчёт начинается после получения места', async () => {
     const slots = createBackendSlots(() => 1);
-    // Место занято на 300мс вручную — дольше, чем таймаут шага ниже. Если бы
-    // отсчёт таймаута шёл с момента постановки в очередь, а не с момента
-    // запуска процесса, шаг отказал бы таймаутом, не успев начаться. Запас в
-    // 400мс на сам процесс покрывает старт нового процесса Node.
-    const holder = slots.run('fake', () => sleep(300));
-    const backend = createFakeBackend({ lines: [resultLine({ text: 'ок' })] });
+    // Место занято дольше таймаута шага: если бы отсчёт таймаута шёл с
+    // постановки в очередь, а не с запуска процесса, шаг отказал бы таймаутом,
+    // не успев начаться. Сам «бэкенд» — `cat`, отдающий строку результата из
+    // stdin: его запуск занимает миллисекунды и под нагрузкой, тогда как
+    // запуск процесса Node на занятой машине съедал весь прежний запас.
+    const timeoutMs = 1_500;
+    const holder = slots.run('fake', () => sleep(timeoutMs + 200));
+    const backend = createFakeBackend({ lines: [] });
+    const adapter: BackendAdapter = {
+      ...backend.adapter,
+      launch: () => ({ command: ['cat'], stdin: `${resultLine({ text: 'ок' })}\n` }),
+    };
 
     const result = await executeAgentStep({
-      step: makeAgentStep({ timeoutMs: 400 }),
-      adapter: backend.adapter,
+      step: makeAgentStep({ timeoutMs }),
+      adapter,
       cwd: tempDir('backend-'),
       stepDir: tempDir('backend-'),
       sessions: createSessionRegistry(),
@@ -2408,7 +2414,16 @@ describe('agent-backend: предел одновременных вызовов'
   // места принадлежит прогону, а не шагу.
   it('окно попытки не включает ожидание места бэкенда', async () => {
     const slots = createBackendSlots(() => 1);
-    const holder = slots.run('fake', () => sleep(300));
+    // Момент, когда место освободилось, известен точно: окно попытки обязано
+    // открыться не раньше него. Сравниваются моменты, а не длительности, —
+    // длительность окна под нагрузкой растёт вместе с запуском процесса и
+    // ничего не говорит о том, вошла ли в неё очередь.
+    let releasedAt = 0;
+    const holder = slots.run('fake', async () => {
+      await sleep(300);
+      releasedAt = Date.now();
+    });
+    const queuedAt = Date.now();
     const backend = createFakeBackend({ lines: [resultLine({ text: 'ок' })] });
 
     const result = await executeAgentStep({
@@ -2425,14 +2440,19 @@ describe('agent-backend: предел одновременных вызовов'
 
     const record = result.attempts[0];
     assert.ok(record !== undefined);
-    const window = Date.parse(record.finished_at as string) - Date.parse(record.started_at);
+    const startedAt = Date.parse(record.started_at);
+    assert.ok(releasedAt > queuedAt, 'вызов стоял в очереди за занятым местом');
     assert.ok(
-      window < 250,
-      `окно попытки обязано считаться от старта процесса, а не от очереди: ${window}мс`,
+      startedAt >= releasedAt,
+      `окно попытки обязано открываться запуском процесса, а не постановкой в очередь: ` +
+        `открыто на ${releasedAt - startedAt} мс раньше освобождения места`,
     );
+    // Окно охватывает процесс целиком: процесс измерен внутри окна. Запас в
+    // 2 мс — округление двух меток ISO до миллисекунды.
+    const window = Date.parse(record.finished_at as string) - startedAt;
     assert.ok(
-      Math.abs(window - (record.usage?.wallclock_ms ?? 0)) < 250,
-      'окно попытки и длительность процесса не должны расходиться на время ожидания',
+      window + 2 >= (record.usage?.wallclock_ms ?? 0),
+      `окно попытки (${window} мс) не может быть короче её процесса (${record.usage?.wallclock_ms} мс)`,
     );
   });
 

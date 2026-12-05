@@ -1,0 +1,118 @@
+/*
+ * Материалы ожидания решения: над исходами, спокойным блоком без своей
+ * рамки-акцента — фокус карточки остаётся на вопросе и выборе. Длинное
+ * свёрнуто, второстепенное (размеры, «не найдено») приглушено.
+ */
+.gate-evidence { display: flex; flex-direction: column; gap: .75rem; margin-top: .8rem; }
+
+.gate-gallery { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .6rem; }
+/* Миниатюра держит пропорции снимка: портретный экран телефона не тонет в полях. */
+.gate-gallery li { display: flex; flex-direction: column; gap: .25rem; min-width: 4rem; }
+.gate-thumb {
+  display: block;
+  padding: 0;
+  height: 10.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--muted);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.gate-thumb img { height: 100%; width: auto; max-width: 18rem; object-fit: contain; display: block; }
+.gate-thumb:hover { border-color: var(--muted-foreground); }
+.gate-thumb:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* Подпись не шире миниатюры. */
+.gate-thumb-caption { width: 0; min-width: 100%; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.gate-more {
+  align-self: flex-start;
+  margin-top: .35rem;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.gate-more:hover { color: var(--foreground); }
+.gate-gallery-block, .gate-doc { display: flex; flex-direction: column; }
+
+/* Увеличение картинки: окно почти во весь экран, листание стрелками. */
+.sc-dialog-content.gate-lightbox { width: min(72rem, calc(100vw - 2rem)); padding: .8rem 1rem 1rem; }
+.gate-lightbox-title { font-size: var(--text-md); margin: 0 2rem 0 0; overflow-wrap: anywhere; }
+.gate-lightbox-meta { color: var(--muted-foreground); margin: .15rem 0 .6rem; }
+.gate-lightbox-stage { position: relative; display: flex; align-items: center; justify-content: center; background: var(--muted); border-radius: var(--radius); min-height: 12rem; }
+.gate-lightbox-stage img { max-width: 100%; max-height: calc(100vh - 9rem); object-fit: contain; display: block; }
+.gate-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.25rem;
+  height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--popover);
+  color: var(--foreground);
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+}
+.gate-lightbox-nav.prev { left: .5rem; }
+.gate-lightbox-nav.prev svg { transform: rotate(180deg); }
+.gate-lightbox-nav.next { right: .5rem; }
+.gate-lightbox-nav:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Документ: разметкой на месте, свёрнут до высоты блока. */
+.gate-doc { border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); padding: .5rem .75rem .6rem; }
+.gate-doc-head { display: flex; align-items: center; gap: .4rem; color: var(--muted-foreground); }
+.gate-doc-name { font-weight: 600; color: var(--foreground); overflow-wrap: anywhere; }
+.gate-doc-open, .gate-preview-open { margin-left: auto; color: var(--muted-foreground); display: inline-flex; align-items: center; gap: .25rem; }
+.gate-doc-open:hover, .gate-preview-open:hover { color: var(--foreground); }
+.gate-doc-body { margin-top: .35rem; }
+.gate-doc-body.collapsed { max-height: 14rem; overflow: hidden; mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.gate-doc-text { margin: 0; font-family: var(--mono); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+
+/* Сводка изменений — свёрнута: число файлов и строк видно без раскрытия. */
+.gate-diff summary { cursor: pointer; color: var(--muted-foreground); }
+.gate-diff-title { color: var(--foreground); font-weight: 600; }
+.gate-diff[open] .gate-doc-text { margin-top: .4rem; padding: .5rem .6rem; background: var(--muted); border-radius: var(--radius); max-height: 18rem; overflow: auto; }
+
+.gate-links { display: flex; flex-wrap: wrap; gap: .5rem; }
+.gate-link.sc-button { text-decoration: none; }
+
+.gate-missing { list-style: none; margin: 0; padding: 0; color: var(--muted-foreground); }
+.gate-missing .mono { color: var(--foreground); }
+
+/* Предпросмотр HTML: панель размеров сверху, фрейм вписан масштабом. */
+.gate-preview { margin: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); overflow: hidden; }
+.gate-preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .4rem .6rem; border-bottom: 1px solid var(--border); }
+.gate-preview-name { font-weight: 600; overflow-wrap: anywhere; }
+.gate-preview-size { font-variant-numeric: tabular-nums; }
+.gate-segmented { display: inline-flex; border: 1px solid var(--input); border-radius: var(--radius); overflow: hidden; }
+.gate-segmented button {
+  font: inherit;
+  font-size: var(--text-xs);
+  padding: .2rem .55rem;
+  min-height: 1.6rem;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.gate-segmented button + button { border-left: 1px solid var(--input); }
+.gate-segmented button.checked { background: var(--secondary); color: var(--foreground); font-weight: 600; }
+.gate-segmented button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.gate-preview-stage { display: flex; justify-content: center; padding: .6rem; background: var(--muted); }
+.gate-preview-frame { position: relative; overflow: hidden; border-radius: 6px; box-shadow: var(--shadow-1); background: #fff; }
+.gate-preview-frame iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; background: #fff; }
+
+/* История прошлых кругов — тихой строкой под вопросом. */
+.gate-history { margin: .55rem 0 0; padding: 0; list-style: none; color: var(--muted-foreground); }
+.gate-history li { overflow-wrap: anywhere; }
+.gate-history q { color: var(--foreground); }

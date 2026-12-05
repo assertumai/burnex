@@ -764,6 +764,8 @@ export const row = commandRow(
         after: { kind: 'string', description: 'add: поставить пункт сразу за этим пунктом, по умолчанию в конец' },
         reason: { kind: 'string', description: 'finish --status failed: причина отказа' },
       },
+      group: 'plumbing',
+      requiredPositional: 1,
     },
     run: (args, io, env) => runBacklogCommand(args, io.out, env.cwd, io.err),
   },

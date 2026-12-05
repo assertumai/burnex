@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { stringify } from 'yaml';
 
 import { formatDuration, formatTokens } from '../../../kernel/units.js';
-import { DEFAULT_TREE, forStepHash, type Budget, type Job, type Loop, type Pipeline, type PipelinePublication, type ReviewParticipant, type Step, type Triggers, type Workspace } from './model.js';
+import { DEFAULT_TREE, forStepHash, type Budget, type Job, type Loop, type Pipeline, type PipelinePublication, type ReviewParticipant, type Service, type Step, type Triggers, type Workspace } from './model.js';
 import { normalizePackagePaths, portableForm, type PackagePathForm } from './packagePaths.js';
 
 /**
@@ -254,6 +254,9 @@ export function jobToPlain(job: Job): Record<string, unknown> {
     on: job.on,
     ...(job.if === undefined ? {} : { if: job.if }),
     ...(job.lane === undefined ? {} : { lane: job.lane }),
+    // Экземпляр матрицы: имя матрицы и значения осей — для группировки в
+    // витрине и status; исполнению хватает уже раскрытого определения.
+    ...(job.matrix === undefined ? {} : { matrix: { of: job.matrix.of, values: job.matrix.values } }),
     // Подпись кладётся нераскрытой — как и прочие отложенные подстановки:
     // раскрывает её витрина, в момент отрисовки, против данных работы.
     ...(job.display === undefined ? {} : { display: job.display }),
@@ -271,8 +274,34 @@ export function jobToPlain(job: Job): Record<string, unknown> {
     ...(job.attempts.max > 1 ? { attempts: { max: job.attempts.max } } : {}),
     ...(job.permissions === undefined ? {} : { permissions: job.permissions }),
     ...(job.mcp === undefined ? {} : { mcp: job.mcp }),
+    ...(job.services === undefined ? {} : { services: servicesToPlain(job.services) }),
     steps: job.steps.map(stepToPlain),
   };
+}
+
+/**
+ * Сервисы в замке — в форме документа: имя ключом, проба готовности своим
+ * ключом. Через замок они входят и в хеш работы: правка сервиса меняет ключи
+ * её шагов, и возобновление их не переиспользует.
+ */
+function servicesToPlain(services: readonly Service[]): Record<string, unknown> {
+  return Object.fromEntries(
+    services.map((service) => [
+      service.name,
+      {
+        run: service.command,
+        ...(service.shell === undefined ? {} : { shell: service.shell }),
+        ...(service.port === undefined ? {} : { port: service.port }),
+        ready: {
+          [service.ready.kind]: service.ready.kind === 'delay' ? service.ready.delayMs : service.ready.target,
+          timeout_ms: service.ready.timeoutMs,
+        },
+        ...(Object.keys(service.env).length === 0 ? {} : { env: service.env }),
+        ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
+        ...(service.optional === true ? { optional: true } : {}),
+      },
+    ]),
+  );
 }
 
 export function pipelineToPlain(pipeline: Pipeline): Record<string, unknown> {

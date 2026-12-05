@@ -11,7 +11,7 @@ import { findProjectRoot } from '../run/journal/paths.js';
 import { resolveRun } from '../run/journal/reader.js';
 import { formatTokens } from '../../../kernel/units.js';
 import { BurnexError, ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
-import { defaultPipelineName } from '../../../kernel/dirs.js';
+import { defaultPipelineTarget } from './target.js';
 import type { PipelineCommandEnv } from '../contract.js';
 import { formatColumns } from '../../../kernel/cli/output.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
@@ -50,7 +50,7 @@ export function runContextCommand(
     });
   }
 
-  const target = args.positional[0] ?? defaultPipelineName(cwd);
+  const target = args.positional[0] ?? defaultPipelineTarget(cwd, 'context');
   const pipelinePath = resolvePath(cwd, target);
   const { config } = resolveConfig({ cwd });
   const inputs = (args.flags.input as Record<string, string> | undefined) ?? {};
@@ -206,6 +206,10 @@ export const row = commandRow<PipelineCommandEnv>(
         step: { kind: 'string', description: 'шаг, для которого считается контекст' },
         input: { kind: 'keyValue', description: 'значение входа пайплайна: --input имя=значение' },
       },
+      group: 'project',
+      order: 3,
+      requiredPositional: 0,
+      examples: ['burnex context burnex.yml --job build --step plan'],
     },
     run: (args, io, env) => runContextCommand(args, io.out, env.cwd, env.registry),
   },

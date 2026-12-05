@@ -243,3 +243,7 @@ case ":$PATH:" in
      echo "  export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 echo "Готово: burnex $SRC_VERSION"
+echo "Дальше:"
+echo "  burnex doctor     проверить окружение: Node, git, агентские CLI"
+echo "  burnex init       в каталоге проекта — завести первый пайплайн"
+echo "  burnex help       обзор команд"

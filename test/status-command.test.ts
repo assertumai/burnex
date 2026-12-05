@@ -369,3 +369,67 @@ describe('CLI: burnex status — циклы по группам работ', () 
     assert.doesNotMatch(other.lines.join('\n'), /цикл /);
   });
 });
+
+describe('CLI: burnex status — прогон без живого процесса', () => {
+  // Сценарий: «Процесс убит»
+  it('прогон мёртвого процесса показан оборванным, и исход записан в журнал', () => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    const journal = seedRun(runsRoot, projectRoot, {
+      status: 'running',
+      manifest: { started_at: new Date().toISOString(), pid: 999_999_999 },
+      jobs: [{ id: 'build', status: 'running', steps: [] }],
+    });
+
+    const { lines, write } = capture();
+    withHome(home, () => runStatusCommand(args({ run: journal.paths.runId }), write, projectRoot));
+
+    const text = lines.join('\n');
+    assert.match(text, /оборван/);
+    assert.match(text, /процесс прогона завершился, не записав исхода/);
+    assert.match(text, /build.*runner завершился без терминальной записи журнала/s);
+    const status = JSON.parse(readFileSync(journal.paths.status, 'utf8')) as { status: string; interrupted_at?: string };
+    assert.equal(status.status, 'failed');
+    assert.ok(status.interrupted_at !== undefined);
+  });
+
+  // Сценарий: «Живой прогон не дописывается»
+  it('прогон живого процесса показан идущим и не тронут', () => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    const journal = seedRun(runsRoot, projectRoot, { status: 'running' });
+    const before = readFileSync(journal.paths.status, 'utf8');
+
+    const { lines, write } = capture();
+    withHome(home, () => runStatusCommand(args({ run: journal.paths.runId }), write, projectRoot));
+
+    assert.doesNotMatch(lines.join('\n'), /оборван|процесс прогона неизвестен/);
+    assert.equal(readFileSync(journal.paths.status, 'utf8'), before);
+  });
+
+  // Сценарий: «Владелец неизвестен»
+  it('прогон без записи о процессе остаётся идущим, а команда называет, что проверить владельца нечем', () => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    const journal = seedRun(runsRoot, projectRoot, {
+      status: 'running',
+      manifest: { started_at: new Date().toISOString() },
+    });
+    const before = readFileSync(journal.paths.status, 'utf8');
+
+    const { lines, write } = capture();
+    withHome(home, () => runStatusCommand(args({ run: journal.paths.runId }), write, projectRoot));
+
+    assert.match(lines.join('\n'), /процесс прогона неизвестен: манифест не называет pid/);
+    assert.equal(readFileSync(journal.paths.status, 'utf8'), before);
+  });
+
+  it('ошибка движка названа строкой состояния', () => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    const journal = seedRun(runsRoot, projectRoot, { status: 'failed' });
+    const status = JSON.parse(readFileSync(journal.paths.status, 'utf8')) as Record<string, unknown>;
+    writeFileSync(journal.paths.status, JSON.stringify({ ...status, error: 'планировщик споткнулся' }));
+
+    const { lines, write } = capture();
+    withHome(home, () => runStatusCommand(args({ run: journal.paths.runId }), write, projectRoot));
+
+    assert.match(lines.join('\n'), /ошибка движка: планировщик споткнулся/);
+  });
+});

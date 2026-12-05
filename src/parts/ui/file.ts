@@ -1,7 +1,8 @@
-import { openSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
+import { openSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve as resolvePath, sep } from 'node:path';
 
 import { BurnexError } from '../../kernel/errors.js';
+import { mediaTypeOf } from '../../kernel/fs/mediaType.js';
 
 /** Потолок отдачи: `stdout.log` агентского шага бывает крупным. */
 export const MAX_FILE_BYTES = 1024 * 1024;
@@ -81,6 +82,28 @@ export function resolveJournalPath(runDir: string, requested: string): string {
 }
 
 /**
+ * Путь внутри каталога прогона и после разрешения символических ссылок.
+ *
+ * Лексической проверки `resolveJournalPath` мало для файла, который читают:
+ * ссылка внутри каталога прогона может вести куда угодно на диске, а прогон
+ * пишет в свой каталог и то, что произвели агенты. Сравниваются реальные пути
+ * обоих концов — каталог прогона сам может лежать за ссылкой (`/tmp` на
+ * macOS), и это не выход за него. Несуществующий файл — исключение `ENOENT`,
+ * которое вызывающий отдаёт как «не найден».
+ */
+export function resolveRealJournalPath(runDir: string, requested: string): string {
+  const target = resolveJournalPath(runDir, requested);
+  const root = realpathSync(resolvePath(runDir));
+  const real = realpathSync(target);
+  if (real !== root && !real.startsWith(root + sep)) {
+    throw new BurnexError('Path leads outside the run directory', {
+      hint: 'A symbolic link inside the run points elsewhere — the dashboard does not follow it',
+    });
+  }
+  return real;
+}
+
+/**
  * Прочитать файл журнала, не отдавая наружу больше потолка.
  *
  * Какой конец крупного файла показать — решает вызывающий, и это не придирка:
@@ -94,7 +117,7 @@ export function readJournalFile(
   requested: string,
   side: FileSide = 'tail',
 ): JournalFileContent {
-  const target = resolveJournalPath(runDir, requested);
+  const target = resolveRealJournalPath(runDir, requested);
   const bytes = statSync(target).size;
 
   if (bytes <= MAX_FILE_BYTES) {
@@ -132,4 +155,59 @@ export function readJournalJson(path: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Потолок отдачи файла как есть (`GET /api/run/raw`). Не меньше предела одной
+ * копии материала ожидания решения (`steps/decision/evidence.ts`,
+ * `EVIDENCE_LIMITS.fileBytes`): иначе записанный в ожидание материал витрина
+ * не смогла бы показать.
+ */
+export const MAX_RAW_BYTES = 16 * 1024 * 1024;
+
+/** Почему файл не отдан как есть — с кодом ответа маршрута. */
+export class RawFileRefusal extends Error {
+  readonly status: 400 | 404 | 413 | 415;
+
+  constructor(status: 400 | 404 | 413 | 415, message: string) {
+    super(message);
+    this.name = 'RawFileRefusal';
+    this.status = status;
+  }
+}
+
+export interface RawRunFile {
+  /** Реальный путь файла — внутри каталога прогона. */
+  readonly path: string;
+  readonly bytes: number;
+  readonly mediaType: string;
+}
+
+/**
+ * Файл прогона для отдачи как есть — картинка, документ, HTML материала
+ * ожидания. Только обычный файл внутри каталога прогона (и после разрешения
+ * ссылок), только тип из общей таблицы (`kernel/fs/mediaType.ts`), не крупнее
+ * `MAX_RAW_BYTES`. Тип определяется расширением, а не содержимым и не
+ * записью журнала: что отдаётся и с каким заголовком, решает демон.
+ */
+export function resolveRawRunFile(runDir: string, requested: string): RawRunFile {
+  let path: string;
+  try {
+    path = resolveRealJournalPath(runDir, requested);
+  } catch (error) {
+    if (error instanceof BurnexError) throw new RawFileRefusal(400, error.message);
+    throw new RawFileRefusal(404, 'File not found');
+  }
+
+  const stat = statSync(path);
+  if (!stat.isFile()) throw new RawFileRefusal(404, 'Not a regular file');
+
+  const mediaType = mediaTypeOf(path);
+  if (mediaType === undefined) {
+    throw new RawFileRefusal(415, 'The dashboard serves only images, markdown, text, HTML and JSON');
+  }
+  if (stat.size > MAX_RAW_BYTES) {
+    throw new RawFileRefusal(413, `File is larger than ${MAX_RAW_BYTES / 1024 / 1024} MB`);
+  }
+  return { path, bytes: stat.size, mediaType };
 }

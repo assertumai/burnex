@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,33 @@ export interface LaunchRunOptions {
   readonly execPath?: string;
   /** Куда сказать об отказе самого порождения. По умолчанию — журнал демона (`stderr`). */
   readonly onError?: (error: Error) => void;
+  /**
+   * Порождённый процесс — тому, кто отвечает на запрос запуска: по pid маршрут
+   * находит журнал нового прогона и называет его в ответе (`launched.ts`).
+   */
+  readonly onSpawn?: (child: SpawnedRunner) => void;
+}
+
+/**
+ * Что о порождённом runner знает ответ на запрос запуска: pid, которым runner
+ * подпишет манифест своего прогона, и миг его выхода — выход раньше манифеста
+ * значит, что прогон не начался вовсе.
+ */
+export interface SpawnedRunner {
+  /** Нет, если процесс не породился: отказ придёт событием `error`. */
+  readonly pid: number | undefined;
+  /** Код выхода; `null` — убит сигналом или не запустился. */
+  readonly exited: Promise<number | null>;
+}
+
+function spawnedRunner(child: ChildProcess): SpawnedRunner {
+  return {
+    pid: child.pid,
+    exited: new Promise((resolve) => {
+      child.once('exit', (exitCode) => resolve(exitCode));
+      child.once('error', () => resolve(null));
+    }),
+  };
 }
 
 export type LaunchRunFn = (options: LaunchRunOptions) => void;
@@ -125,6 +152,7 @@ export const launchRun: LaunchRunFn = (options) => {
       });
     }, report);
   });
+  options.onSpawn?.(spawnedRunner(child));
   child.unref();
 };
 
@@ -136,6 +164,8 @@ export interface LaunchResumeOptions {
   readonly from: string;
   readonly execPath?: string;
   readonly onError?: (error: Error) => void;
+  /** Порождённый процесс — см. `LaunchRunOptions.onSpawn`. */
+  readonly onSpawn?: (child: SpawnedRunner) => void;
 }
 
 export type LaunchResumeFn = (options: LaunchResumeOptions) => void;
@@ -158,6 +188,7 @@ export const launchResume: LaunchResumeFn = (options) => {
       options.onError ?? ((cause: Error) => process.stderr.write(`burnex resume не запустился: ${cause.message}\n`));
     report(error);
   });
+  options.onSpawn?.(spawnedRunner(child));
   child.unref();
 };
 
@@ -169,6 +200,8 @@ export interface LaunchDecideOptions {
   readonly step?: string;
   readonly reason?: string;
   readonly from?: string;
+  /** `id` выбранного варианта (`decision.choices`). */
+  readonly choice?: string;
   readonly execPath?: string;
   readonly onError?: (error: Error) => void;
 }
@@ -187,6 +220,7 @@ export const launchDecide: LaunchDecideFn = (options) => {
   if (options.step !== undefined) argv.push('--step', options.step);
   if (options.reason !== undefined) argv.push('--reason', options.reason);
   if (options.from !== undefined) argv.push('--from', options.from);
+  if (options.choice !== undefined) argv.push('--choice', options.choice);
 
   const child = spawn(options.execPath ?? process.execPath, argv, {
     cwd: options.cwd,

@@ -56,6 +56,7 @@ export const RawDefaultsSchema = z
     fail_fast: z.boolean().optional(),
     step_timeout: amount.optional(),
     stall_timeout: amount.optional(),
+    stall_action: z.enum(['notify', 'kill']).optional(),
     max_wait: amount.optional(),
   })
   .strict();
@@ -137,9 +138,55 @@ export const RawBackendSchema = z
   })
   .strict();
 
+/**
+ * Сервис триггеров демона (`schedule-catchup-and-keep-awake`): свойства
+ * машины, а не репозитория, — секция допустима только в домашнем конфиге
+ * (`GLOBAL_ONLY_KEYS`). Включение сервиса и пауза записей — не здесь: это
+ * состояние пользователя, которое меняют экран и `burnex schedule`, а
+ * переписывать YAML человека из фонового процесса демон не вправе.
+ */
+export const RawTriggersSchema = z
+  .object({
+    /** Окно догона пропущенного момента в часах; `0` — только момент текущей минуты. */
+    max_catchup_hours: z.number().min(0).optional(),
+    /** Держать macOS бодрой (`caffeinate`) на время прогона, запущенного по расписанию. */
+    keep_awake: z.boolean().optional(),
+  })
+  .strict();
+
 export const RawUiSchema = z
   .object({
     port: z.number().int().positive().optional(),
+    triggers: RawTriggersSchema.optional(),
+  })
+  .strict();
+
+/** События, о которых сообщают хуки `notify` (`docs/config.md`, «Уведомления»). */
+export const NOTIFY_EVENTS = [
+  'decision_waiting',
+  'run_failed',
+  'run_finished',
+  'budget_exceeded',
+  'schedule_skipped',
+] as const;
+
+export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
+
+/**
+ * Хуки уведомлений: команда оболочки (полезная нагрузка — JSON на stdin) и/или
+ * POST вебхука (та же нагрузка телом). Допустимы в обоих слоях: проект
+ * вправе позвать свой канал, как вправе объявить `project.check`.
+ */
+export const RawNotifySchema = z
+  .object({
+    command: z.string().trim().min(1).optional(),
+    webhook: z
+      .string()
+      .url()
+      .refine((value) => /^https?:\/\//.test(value), 'адрес вебхука должен начинаться с http:// или https://')
+      .optional(),
+    events: z.array(z.enum(NOTIFY_EVENTS)).optional(),
+    timeout: amount.optional(),
   })
   .strict();
 
@@ -542,6 +589,7 @@ export const RawConfigSchema = z
     // от него — законное содержимое проектного конфига (design.md, решение 6).
     runners: z.record(RunnerNameSchema, RawRunnerSchema).optional(),
     ui: RawUiSchema.optional(),
+    notify: RawNotifySchema.optional(),
     project: RawProjectSchema.optional(),
     /**
      * Кто сильнее, документ пайплайна или выбор пользователя (`defaults.agent`,
@@ -571,7 +619,14 @@ export type RawBackend = z.infer<typeof RawBackendSchema>;
  * репозитории и попадает в ревью, поэтому машинно-зависимым путям там не место.
  * Шаблон `*` совпадает с одним сегментом пути.
  */
-export const GLOBAL_ONLY_KEYS = ['runs.root', 'backends.*.command', 'backends.*.credentials.**'] as const;
+export const GLOBAL_ONLY_KEYS = [
+  'runs.root',
+  'backends.*.command',
+  'backends.*.credentials.**',
+  // Сон, `caffeinate` и окно догона — свойства машины: клон репозитория не
+  // вправе решать, будить ли чужой ноутбук.
+  'ui.triggers.**',
+] as const;
 
 /**
  * Ключи, допустимые только в проектном конфиге. Глобальный конфиг общий всем
@@ -594,6 +649,15 @@ export const UNION_LIST_KEYS = ['env_deny', 'context.deny', 'plugins'] as const;
  * не объявлял никто (`agent-profiles`, design.md, решение 1).
  */
 export const REPLACE_WHOLE_KEYS = ['agents.*'] as const;
+
+/**
+ * Потолки, которые вправе поднять домашний конфиг пользователя
+ * (`~/.burnex/config.yml`) — и только он: это величины, в которые упирается
+ * длинный прогон (время, деньги, трафик токенов), а не устройство прогона.
+ * Проектный конфиг лежит в репозитории и приезжает вместе с чужим пайплайном,
+ * поэтому поднять себе потолок он не может, как и флаг, и документ пайплайна.
+ */
+export const HOME_RAISABLE_KEYS = ['limits.tokens', 'limits.cost', 'limits.wallclock'] as const;
 
 /** Потолки: между слоями берётся строжайшее значение, поднять их снизу нельзя. */
 export const TIGHTEN_ONLY_KEYS = [

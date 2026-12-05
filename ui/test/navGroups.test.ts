@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { buildRouteTable } from '../../src/parts/ui/routesFile.ts';
+import { isNavGroupCollapsed, parseNavGroupChoices } from '../src/navCollapse.ts';
 import { UNGROUPED, draftFromMenu, isEmptyPatch, navPatch, type NavDraft } from '../src/navDraft.ts';
 import { tempDir } from '../../test/tmp.ts';
 
@@ -76,5 +77,34 @@ describe('ui-navigation: черновик меню и его разница с �
       { id: 'screen-decisions', group: null },
       { id: 'screen-proposals', group: null },
     ]);
+  });
+});
+
+describe('ui-navigation: свёрнутость групп меню', () => {
+  const system = { id: 'system', collapsed: true };
+  const work = { id: 'work', collapsed: false };
+
+  it('без выбора человека группа свёрнута так, как объявил файл', () => {
+    const choices = parseNavGroupChoices(undefined, undefined);
+    assert.equal(isNavGroupCollapsed(system, choices, undefined), true);
+    assert.equal(isNavGroupCollapsed(work, choices, undefined), false);
+  });
+
+  it('выбор человека сильнее объявления в обе стороны', () => {
+    const choices = parseNavGroupChoices(JSON.stringify({ system: false, work: true }), undefined);
+    assert.equal(isNavGroupCollapsed(system, choices, undefined), false);
+    assert.equal(isNavGroupCollapsed(work, choices, undefined), true);
+  });
+
+  it('группа текущего экрана раскрыта, пока он открыт, не меняя выбора', () => {
+    const choices = parseNavGroupChoices(undefined, undefined);
+    assert.equal(isNavGroupCollapsed(system, choices, 'system'), false);
+    assert.equal(isNavGroupCollapsed(system, choices, 'work'), true);
+  });
+
+  it('прежний перечень свёрнутых читается как явный выбор; испорченная запись — как её отсутствие', () => {
+    assert.deepEqual(parseNavGroupChoices(undefined, '["work", 3]'), { work: true });
+    assert.deepEqual(parseNavGroupChoices('{not json', undefined), {});
+    assert.deepEqual(parseNavGroupChoices('{"system": false, "x": "yes"}', '["work"]'), { system: false });
   });
 });

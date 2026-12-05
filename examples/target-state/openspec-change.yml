@@ -12,8 +12,8 @@ kind: pipeline
 name: openspec-change
 
 inputs:
-  change: { type: string, required: true }
-  skip_review: { type: bool, default: false }
+  change: { type: string, required: true, description: Имя изменения в openspec/changes }
+  skip_review: { type: bool, default: false, description: Пропустить ревью перед проверкой }
 
 # cwd — результат остаётся в текущем дереве, возвращать нечего.
 # Для параллельного прогона нескольких работ ставь worktree, concurrency > 1
@@ -94,10 +94,13 @@ jobs:
     needs: [typecheck]
     if: "not inputs.skip_review"
 
-  # on: success не блокируется пропущенным review — пропуск не отказ.
+  # Пропущенный review не блокирует archive, только пока рядом есть
+  # непропущенная зависимость: работа, у которой пропущены все зависимости,
+  # пропускается сама. Поэтому typecheck перечислен явно, а не подразумевается
+  # через review.
   archive:
     description: Синхронизировать спеки и заархивировать change
-    needs: [review]
+    needs: [typecheck, review]
     steps:
       - id: sync
         run: [npx, openspec, sync, "${inputs.change}"]

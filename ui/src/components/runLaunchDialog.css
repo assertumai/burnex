@@ -1,0 +1,122 @@
+/* Форма запуска шире общего диалога: многострочному заданию нужна строка. */
+.sc-dialog-content.run-launch-dialog { width: min(34rem, calc(100vw - 2rem)); padding-bottom: 0; }
+
+/*
+ * Что запускать — проект и пайплайн одной строкой полей, под ней тихая
+ * справка о выбранном: файл и число работ. На узком окне поля встают друг
+ * под другом.
+ */
+.run-launch-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-3);
+  min-width: 0;
+}
+.run-launch-target > .scrum-field { margin-bottom: 0; }
+.run-launch-project { flex: none; }
+.run-launch-pipeline { flex: 1 1 13rem; min-width: 0; }
+.run-launch-pipeline > label { display: block; margin-bottom: .25rem; }
+.run-launch-pipeline .sc-select-trigger { width: 100%; min-width: 0; }
+.run-launch-pipeline .sc-select-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-launch-pipeline-meta { margin: var(--space-2) 0 0; overflow-wrap: anywhere; }
+.run-launch-broken { margin-top: var(--space-2); min-width: 0; }
+.run-launch-broken ul { list-style: none; margin: var(--space-1) 0 0; padding: 0; display: grid; gap: var(--space-1); }
+.run-launch-broken li { overflow-wrap: anywhere; }
+
+/* Пайплайн, названный контекстом вызова, — одной строкой с «Change». */
+.run-launch-pinned {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.run-launch-pinned .scrum-pipeline-body { overflow-wrap: anywhere; }
+
+/* Входы — одной колонкой полей: подпись над полем, пояснение под ним. */
+.run-launch-inputs {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: var(--space-4) 0;
+}
+.run-launch-recalled { margin: 0; }
+
+/* Умолчание пайплайна в поле — приглушённо: видно, что его никто не набирал. */
+.sc-input.run-launch-default,
+.sc-select-trigger.run-launch-default { color: var(--muted-foreground); }
+
+/* Многострочное задание растёт с текстом, но не выталкивает кнопку с экрана. */
+.run-launch-textarea { min-height: 4.5rem; max-height: 16rem; field-sizing: content; resize: vertical; }
+
+.run-launch-check { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.run-launch-check .sc-field-error { flex-basis: 100%; }
+
+.run-launch-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.run-launch-link:hover { color: var(--foreground); }
+
+/* Свёрнутое — «More options» и «Advanced»: тихие строки, а не заголовки. */
+.run-launch-more,
+.run-launch-advanced { min-width: 0; }
+.run-launch-more > summary,
+.run-launch-advanced > summary,
+.run-launch-broken > summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  padding: var(--space-1) 0;
+  width: fit-content;
+}
+.run-launch-more > summary:hover,
+.run-launch-advanced > summary:hover,
+.run-launch-broken > summary:hover { color: var(--foreground); }
+.run-launch-more-body { display: grid; gap: var(--space-4); padding-top: var(--space-3); }
+.run-launch-advanced { margin-top: var(--space-2); }
+.run-launch-advanced-body { padding-top: var(--space-3); }
+
+/*
+ * Подвал прилипает к низу прокручиваемого диалога: «Run» досягаем и тогда,
+ * когда форма длиннее экрана телефона.
+ */
+.run-launch-footer {
+  position: sticky;
+  bottom: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: var(--space-3);
+  padding: var(--space-3) 0 1.25rem;
+  background: var(--popover);
+  border-top: 1px solid var(--border);
+}
+/* Цена запуска — приглушённо над кнопками, справа, ближе к «Run». */
+.run-launch-cost { flex-basis: 100%; margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+/* Копия командой — слева, подальше от главного действия. */
+.run-launch-copy { margin-right: auto; }
+
+@media (max-width: 520px) {
+  .run-launch-cost { text-align: left; }
+  /* Копия уходит своей строкой: «Run» не должен падать отдельно под «Cancel». */
+  .run-launch-footer { justify-content: flex-end; }
+  .run-launch-copy { flex-basis: 100%; justify-content: flex-start; }
+}
+
+/* Копия командой — вторичное действие: приглушённо, не спорит с «Run». */
+.run-launch-copy { color: var(--muted-foreground); }
+.run-launch-copy:hover:not(:disabled) { color: var(--foreground); }
+
+/* Env-строки — редкость: поле невысокое, растёт по требованию. */
+.run-launch-advanced textarea.sc-input { min-height: 3.5rem; }

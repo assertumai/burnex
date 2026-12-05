@@ -1,0 +1,35 @@
+# Ревью веб-продукта свежими агентами — каждый в своей сессии, не видевшей
+# реализацию. Шаг — работа qa-review в web-product.yml.
+#
+# Агент ревьюеров не назван — профиль default конфигурации. Ревью другим
+# бэкендом: agent: codex у ревьюера (и плагин burnex/backends/codex в
+# .burnex/config.yml) — чужая модель замечает то, к чему своя привыкла.
+version: 1
+kind: review-strategy
+name: web-product-qa
+description: Продукт, мобильный UX и код — три независимых ревьюера и агрегатор
+reviewers:
+  - id: product
+    model_tier: balance
+    focus: >-
+      Does the product deliver the brief (design/brief.md) and the design
+      (design/design.md)? Is the core loop playable or usable end to end, is
+      anything promised missing, is there dead UI or placeholder content?
+  - id: mobile-ux
+    model_tier: balance
+    focus: >-
+      Look at every screenshot in .burnex-qa/shots/. Clipped or overlapping
+      text, untranslated strings, controls too small for a thumb, content
+      hidden by the landscape phone, unreadable contrast.
+  - id: code
+    model_tier: balance
+    focus: >-
+      Read the code in the product directory. Runtime errors waiting to
+      happen, state that breaks on resize or orientation change, hard-coded
+      strings that bypass the locale files, network use at runtime.
+aggregator:
+  model_tier: balance
+  prompt: >-
+    Verdict changes_requested if any finding is critical or major; merge
+    duplicates; keep only findings with concrete evidence.
+mode: independent

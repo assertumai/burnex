@@ -19,3 +19,18 @@
 .sc-tabs-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius); }
 
 .sc-tabs-content { margin-top: .8rem; }
+
+/* Узкое окно: вкладки — одна прокручиваемая строка, а не перенос, при котором
+   последняя вкладка висела отдельно под рядом. Линия под рядом — тенью: у
+   прокручиваемого ряда отрицательный отступ вкладки обрезался бы. */
+@media (max-width: 48rem) {
+  .sc-tabs-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px var(--border);
+  }
+  .sc-tabs-list::-webkit-scrollbar { display: none; }
+  .sc-tabs-trigger { flex: none; padding: .45rem .6rem; margin-bottom: 0; }
+}

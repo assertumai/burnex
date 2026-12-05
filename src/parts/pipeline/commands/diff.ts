@@ -54,6 +54,9 @@ export const row = commandRow<PipelineCommandEnv>(
     spec: {
       description: 'сравнить два прогона по ключам шагов, промптам, контексту и деревьям',
       positional: ['run-a', 'run-b'],
+      group: 'observe',
+      order: 5,
+      examples: ['burnex diff 3f9a1c 8b2e07'],
     },
     run: (args, io, env) => runDiffCommand(args, io.out, env.cwd),
   },

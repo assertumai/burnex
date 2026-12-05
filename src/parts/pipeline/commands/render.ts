@@ -56,6 +56,8 @@ export const row = commandRow(
         format: { kind: 'string', description: 'формат: html | openspec, обязателен' },
         out: { kind: 'string', description: 'путь файла результата; без него — в stdout' },
       },
+      group: 'plumbing',
+      examples: ['burnex render design docs/design.yml --format html --out design.html'],
     },
     run: (args, io) => runRenderCommand(args, io.out, io.cwd),
   },

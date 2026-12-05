@@ -1,0 +1,44 @@
+# Сервис работы (services:) — превью, живое, пока работа идёт и пока человек
+# решает на шаге decision. Ни одного агентского вызова: сервер — встроенный
+# HTTP Node, проверка — fetch.
+#
+#   burnex lint examples/preview/burnex.yml
+#   burnex run  examples/preview/burnex.yml
+#
+# Прогон поднимает превью на свободном порту, проверяет его и останавливается
+# на решении. Пока он ждёт, превью отвечает по адресу из вопроса:
+#
+#   burnex status latest                       # вопрос с адресом превью
+#   curl http://127.0.0.1:<порт>/              # превью живо
+#   burnex decide latest ship                  # решение — работа кончается, превью снято
+#   burnex logs latest preview/services/web    # вывод сервера
+
+version: 1
+kind: pipeline
+name: preview
+
+# Время ожидания решения в wallclock не входит, считается только работа шагов.
+budget: { wallclock: 10m }
+
+jobs:
+  preview:
+    description: Поднять превью, проверить и показать человеку
+    services:
+      web:
+        run:
+          - node
+          - -e
+          - "require('node:http').createServer((q, r) => r.end('preview\\n')).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('listening'))"
+        port: auto
+        env: { PORT: "${service.port}" }
+        ready: { http: "${service.url}/", timeout: 30s }
+    steps:
+      - id: smoke
+        run: [node, -e, "fetch(process.env.BURNEX_SERVICE_WEB_URL).then((r) => process.exit(r.ok ? 0 : 1))"]
+        expect: [{ exit_code: 0 }]
+      - id: look
+        decision:
+          prompt: "Превью: ${services.web.url} — принять сборку?"
+          outcomes:
+            ship: continue
+            stop: { effect: reject, label: Отклонить }

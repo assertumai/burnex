@@ -14,6 +14,7 @@ import { applyDeclarativePlugin } from '../src/kernel/load.js';
 import { nativeStepKindNames, registryFromKernel, type Registry } from '../src/kernel/registry.js';
 import { buildPublishedSchemas, pluginPredicateEntries, pluginStepKindEntries } from '../src/parts/pipeline/document/published-schema.js';
 import { hasErrors, lintPipeline, type Diagnostic } from '../src/parts/pipeline/domain/lint.js';
+import { shellScriptIndex } from '../src/parts/pipeline/domain/shellLint.js';
 import type { StepKindContribution } from '../src/parts/pipeline/contract.js';
 import { DECLARATIVE_CONTRIBUTION_FIELDS } from '../src/parts/pipeline/contract.js';
 import { ExitCode, BurnexError, type ExitCodeValue } from '../src/kernel/errors.js';
@@ -193,6 +194,7 @@ kind: pipeline
 budget: { tokens: 100k }
 jobs:
   slots:
+    output: { from: c }
     steps: [{ id: c, run: [echo, ok], expect: [{ exit_code: 0 }] }]
   work-a:
     lane: a
@@ -615,7 +617,7 @@ jobs:
   implement:
     steps:
       - id: использует
-        run: [sh, -c, 'echo "\${jobs.propose.output.slug}" > slug.txt']
+        run: [sh, -c, 'echo "$1" > slug.txt', _, "\${jobs.propose.output.slug}"]
         expect: [{ exit_code: 0 }]
 `;
   }
@@ -674,7 +676,7 @@ jobs:
     needs: [build]
     steps:
       - id: использует
-        run: [sh, -c, 'echo "\${jobs.propose.output.slug}" > slug.txt']
+        run: [sh, -c, 'echo "$1" > slug.txt', _, "\${jobs.propose.output.slug}"]
         expect: [{ exit_code: 0 }]
 `,
       }),
@@ -708,7 +710,7 @@ jobs:
     needs: all
     steps:
       - id: использует
-        run: [sh, -c, 'echo "\${jobs.propose.output.slug}" > slug.txt']
+        run: [sh, -c, 'echo "$1" > slug.txt', _, "\${jobs.propose.output.slug}"]
         expect: [{ exit_code: 0 }]
 `,
       }),
@@ -742,7 +744,7 @@ jobs:
     needs: [propose]
     steps:
       - id: использует
-        run: [sh, -c, 'echo "\${jobs.propose.output.slug}" > slug.txt']
+        run: [sh, -c, 'echo "$1" > slug.txt', _, "\${jobs.propose.output.slug}"]
         expect: [{ exit_code: 0 }]
 `,
       }),
@@ -1029,10 +1031,81 @@ kind: pipeline
 budget: { tokens: 100k }
 jobs:
   plan:
+    output: { from: c }
     steps: [{ id: c, run: [echo, ok] }]
   ship:
     needs: [plan]
     steps: [{ id: c, run: [deploy, "\${jobs.plan.output.target}"] }]
+`,
+      }),
+    );
+    assert.deepEqual(errors(diagnostics), []);
+  });
+
+  // Сценарий: «Вывод модели в скрипте оболочки, вызванной формой списком»
+  it('отклоняет вывод работы в скрипте оболочки, вызванной списком argv, в сервисе и в предикате cmd', () => {
+    const diagnostics = lint(
+      makeProject({
+        'burnex.yml': `
+kind: pipeline
+budget: { tokens: 100k }
+jobs:
+  plan:
+    output: { from: c }
+    steps: [{ id: c, run: [echo, ok] }]
+  ship:
+    needs: [plan]
+    shell: [/opt/myshell, -x]
+    services:
+      web:
+        run: [bash, -ec, 'serve "\${jobs.plan.output.target}"']
+        ready: { tcp: "127.0.0.1:1" }
+    steps:
+      - { id: a, run: [sh, -c, 'deploy "\${jobs.plan.output.target}"'] }
+      - { id: b, run: [/usr/bin/env, -i, A=1, bash, -o, pipefail, -lc, 'deploy \${jobs.plan.output.target}'] }
+      - { id: d, run: [/opt/myshell, -x, 'deploy \${jobs.plan.output.target}'] }
+      - id: e
+        run: [echo, ok]
+        expect: [{ cmd: 'test "\${jobs.plan.output.target}" = prod' }]
+`,
+      }),
+    );
+
+    const found = errors(diagnostics);
+    assert.equal(found.filter((message) => /в скрипт оболочки/.test(message)).length, 4, found.join('\n'));
+    assert.ok(found.some((message) => /Сервис web работы ship подставляет вывод работы в скрипт оболочки bash -ec/.test(message)), found.join('\n'));
+    assert.ok(found.some((message) => /Шаг ship\/e подставляет вывод работы в предикат cmd/.test(message)), found.join('\n'));
+    const hint = diagnostics.find((item) => /Шаг ship\/a/.test(item.message))?.hint ?? '';
+    assert.match(hint, /позиционным аргументом после скрипта/);
+  });
+
+  it('находит скрипт оболочки в argv: флаги, env, объявленная оболочка', () => {
+    assert.equal(shellScriptIndex(['sh', '-c', 'x']), 2);
+    assert.equal(shellScriptIndex(['/bin/bash', '--norc', '-lc', 'x', 'y']), 3);
+    assert.equal(shellScriptIndex(['/usr/bin/env', 'zsh', '-ec', 'x']), 3);
+    assert.equal(shellScriptIndex(['sh', '-o', 'pipefail', '-c', '--', 'x']), 5);
+    assert.equal(shellScriptIndex(['fish', '--command', 'x']), 2);
+    assert.equal(shellScriptIndex(['sh', 'script.sh', 'x']), undefined);
+    assert.equal(shellScriptIndex(['node', '-c', 'x']), undefined);
+    assert.equal(shellScriptIndex(['pwsh', '-Command', 'x'], ['pwsh', '-Command']), 2);
+  });
+
+  it('разрешает вывод работы позиционным аргументом после скрипта оболочки', () => {
+    const diagnostics = lint(
+      makeProject({
+        'burnex.yml': `
+kind: pipeline
+budget: { tokens: 100k }
+jobs:
+  plan:
+    output: { from: c }
+    steps: [{ id: c, run: [echo, ok] }]
+  ship:
+    needs: [plan]
+    steps:
+      - { id: a, run: [sh, -c, 'deploy "$1"', _, "\${jobs.plan.output.target}"] }
+      - { id: b, run: [sh, ./deploy.sh, "\${jobs.plan.output.target}"] }
+      - { id: d, run: [sh, -c, 'deploy "$TARGET"'], env: { TARGET: "\${jobs.plan.output.target}" } }
 `,
       }),
     );
@@ -3990,6 +4063,59 @@ jobs:
 
     const quiet = diagnostics(pipelineOf(`${GOOD}\n    while: "jobs.fix.status == 'failed'"`));
     assert.equal(quiet.filter((item) => item.at === 'loops.fix-loop.while').length, 0);
+  });
+
+  it('${loop.*} и loop в if: у участника допустимы, вне цикла и с неизвестным полем — ошибка', () => {
+    const member = `
+kind: pipeline
+budget: { cost: 100 }
+loops:
+  fix-loop:
+${GOOD}
+jobs:
+  check:
+    if: "loop.iteration <= loop.max_iterations"
+    env: { ROUND: "\${loop.iteration}" }
+    steps:
+      - { id: c, run: [echo, "\${loop.id}", "\${loop.iteration}"] }
+      - { id: a, agent: claude, prompt: "Проход \${loop.iteration} из \${loop.max_iterations}" }
+  fix:
+    needs: [check]
+    on: failure
+    steps: [${STEP}]
+`;
+    assert.deepEqual(errors(diagnostics(member)), []);
+
+    const list = errors(
+      diagnostics(
+        pipelineOf(
+          GOOD,
+          `  merge:
+    needs: [fix]
+    if: "loop.iteration > 1"
+    steps:
+      - { id: c, run: [echo, "\${loop.iteration}"] }
+`,
+          '    env: { X: "${loop.pass}" }\n',
+        ),
+      ),
+    );
+    const outside = list.find((item) => item.at === 'jobs.merge.steps.0.run.1');
+    assert.ok(outside, JSON.stringify(list));
+    assert.match(outside.message, /Работа merge подставляет \$\{loop\.iteration\}, а работа merge не входит ни в один цикл/);
+    assert.match(outside.hint ?? '', /участников loops/);
+    const condition = list.find((item) => item.at === 'jobs.merge.if');
+    assert.ok(condition);
+    assert.match(condition.message, /Условие работы merge читает loop\.iteration/);
+    const field = list.find((item) => item.at === 'jobs.check.env.X');
+    assert.ok(field, JSON.stringify(list));
+    assert.match(field.message, /у цикла нет поля pass/);
+    assert.match(field.hint ?? '', /loop\.id, loop\.iteration, loop\.max_iterations/);
+  });
+
+  it('${loop.*} в поле пайплайна — ошибка: оно не принадлежит работе-участнику', () => {
+    const list = errors(diagnostics(`env: { ROUND: "\${loop.iteration}" }\n${pipelineOf(GOOD)}`));
+    assert.ok(list.some((item) => /Пайплайн подставляет \$\{loop\.iteration\} вне работы/.test(item.message)), JSON.stringify(list));
   });
 
   it('cost и wallclock цикла выше потолков: ошибка с путём поля', () => {

@@ -1,15 +1,22 @@
-import type { JSX } from 'react';
+import { useState, type JSX } from 'react';
 
 import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
+  ConfirmDialog,
+  Field,
+  Icon,
   Input,
-  Label,
+  Section,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+  Tooltip,
+  Truncate,
 } from '@burnex/ui';
 import type {
   AgentProfileValue,
@@ -175,11 +182,14 @@ function contextSummary(entry: ProfileContextEntry): string {
 
 function UsageNote({ usedBy }: { readonly usedBy: readonly string[] | undefined }): JSX.Element {
   return (
-    <div className="small dim">
+    <div className="profile-usage">
       {usedBy === undefined || usedBy.length === 0 ? 'not used by any known pipeline' : `used by: ${usedBy.join(', ')}`}
     </div>
   );
 }
+
+/** Пункт «не задано» списка tier: пустой строки значением Radix Select не принимает. */
+const NO_TIER = '__no_tier__';
 
 /**
  * Форма одного профиля. Ею же экран стратегий ревью правит локальные профили
@@ -213,6 +223,7 @@ export function ProfileForm({
   readonly showUsage?: boolean;
 }): JSX.Element {
   const id = `${idPrefix}-${index}`;
+  const title = draft.name.trim() === '' ? 'New profile' : draft.name;
   const setContext = (position: number, next: ContextDraft | undefined): void => {
     const context = [...draft.context];
     if (next === undefined) context.splice(position, 1);
@@ -220,96 +231,138 @@ export function ProfileForm({
     onChange({ ...draft, context });
   };
   return (
-    <Card className="agent-card">
-      <CardHeader>
-        <div className="agent-card-head">
-          <CardTitle>{draft.name.trim() === '' ? 'New profile' : draft.name}</CardTitle>
+    <Card className="profile-card">
+      <div className="profile-card-head">
+        <div className="profile-card-title-row">
+          <h3 className="profile-card-title">{title}</h3>
           <Badge variant="secondary">{badge}</Badge>
-          <Button variant="ghost" size="sm" onClick={onRemove} aria-label={`Delete profile ${draft.name}`}>Delete</Button>
         </div>
-        {showUsage ? <UsageNote usedBy={usedBy} /> : null}
-      </CardHeader>
-      <CardContent>
-        <div className="agent-field">
-          <Label htmlFor={`${id}-name`} className="agent-field-label mono">name</Label>
-          <div className="agent-field-body">
-            <Input id={`${id}-name`} className="mono" value={draft.name} placeholder="reviewer-strict"
-              onChange={(event) => onChange({ ...draft, name: event.target.value })} />
-          </div>
-        </div>
-        <div className="agent-field">
-          <Label htmlFor={`${id}-backend`} className="agent-field-label mono">backend</Label>
-          <div className="agent-field-body">
-            <select id={`${id}-backend`} value={draft.backend} onChange={(event) => onChange({ ...draft, backend: event.target.value })}>
+        <Tooltip content="Delete profile" decorative>
+          <Button variant="ghost" size="icon" onClick={onRemove} aria-label={`Delete profile ${draft.name}`}>
+            <Icon name="trash-2" />
+          </Button>
+        </Tooltip>
+      </div>
+      {showUsage ? <UsageNote usedBy={usedBy} /> : null}
+      <div className="profile-grid">
+        <Field label="Name">
+          <Input
+            id={`${id}-name`}
+            className="mono"
+            value={draft.name}
+            placeholder="reviewer-strict"
+            onChange={(event) => onChange({ ...draft, name: event.target.value })}
+          />
+        </Field>
+        <Field label="Backend">
+          <Select value={draft.backend} onValueChange={(value) => onChange({ ...draft, backend: value })}>
+            <SelectTrigger id={`${id}-backend`}>
+              <SelectValue placeholder="Choose a backend" />
+            </SelectTrigger>
+            <SelectContent>
               {[...new Set([draft.backend, ...backends])].filter((name) => name !== '').map((name) => (
-                <option key={name} value={name}>{name}</option>
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
               ))}
-            </select>
-          </div>
-        </div>
-        <div className="agent-field">
-          <span className="agent-field-label mono">model</span>
-          <div className="agent-field-body">
-            <div className="agent-field-row">
-              <label className="check">
-                <input type="radio" name={`${id}-model-kind`} checked={draft.modelKind === 'tier'}
-                  onChange={() => onChange({ ...draft, modelKind: 'tier' })} /> tier
-              </label>
-              <label className="check">
-                <input type="radio" name={`${id}-model-kind`} checked={draft.modelKind === 'model'}
-                  onChange={() => onChange({ ...draft, modelKind: 'model' })} /> model
-              </label>
-              {draft.modelKind === 'tier' ? (
-                <select aria-label={`tier ${draft.name}`} value={draft.tier} onChange={(event) => onChange({ ...draft, tier: event.target.value })}>
-                  <option value="">— not set —</option>
-                  {[...new Set([draft.tier, ...tiers])].filter((name) => name !== '').map((name) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </select>
-              ) : (
-                <Input aria-label={`model ${draft.name}`} className="mono" value={draft.model} placeholder="model name"
-                  onChange={(event) => onChange({ ...draft, model: event.target.value })} />
-              )}
+            </SelectContent>
+          </Select>
+        </Field>
+        <div className="sc-field">
+          <div className="profile-model-head">
+            <span className="sc-field-label" id={`${id}-model-label`}>
+              Model
+            </span>
+            <div className="profile-segmented" role="radiogroup" aria-labelledby={`${id}-model-label`}>
+              {(['tier', 'model'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.modelKind === kind}
+                  className={draft.modelKind === kind ? 'profile-segment selected' : 'profile-segment'}
+                  onClick={() => onChange({ ...draft, modelKind: kind })}
+                >
+                  {kind === 'tier' ? 'By tier' : 'By name'}
+                </button>
+              ))}
             </div>
           </div>
+          {draft.modelKind === 'tier' ? (
+            <Select value={draft.tier === '' ? NO_TIER : draft.tier} onValueChange={(value) => onChange({ ...draft, tier: value === NO_TIER ? '' : value })}>
+              <SelectTrigger aria-label={`tier ${draft.name}`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NO_TIER}>Not set</SelectItem>
+                {[...new Set([draft.tier, ...tiers])].filter((name) => name !== '').map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Input
+              aria-label={`model ${draft.name}`}
+              className="mono"
+              value={draft.model}
+              placeholder="model name"
+              onChange={(event) => onChange({ ...draft, model: event.target.value })}
+            />
+          )}
         </div>
-        <div className="agent-field">
-          <Label htmlFor={`${id}-effort`} className="agent-field-label mono">effort</Label>
-          <div className="agent-field-body">
-            <Input id={`${id}-effort`} className="mono" value={draft.effort} placeholder="model default"
-              onChange={(event) => onChange({ ...draft, effort: event.target.value })} />
-          </div>
-        </div>
-        <div className="agent-field">
-          <span className="agent-field-label mono">context</span>
-          <div className="agent-field-body">
-            <span className="small dim">Added to every agent step this profile runs, before the pipeline context.</span>
-            {draft.context.map((entry, position) => (
-              <div className="agent-field-row" key={position}>
-                {entry.kind === 'raw' ? (
-                  <span className="mono small">{contextSummary(entry.raw)} (kept as declared)</span>
-                ) : entry.kind === 'text' ? (
-                  <textarea aria-label={`context text ${position + 1}`} value={entry.value} rows={2}
-                    onChange={(event) => setContext(position, { kind: 'text', value: event.target.value })} />
-                ) : (
-                  <Input aria-label={`context path ${position + 1}`} className="mono" value={entry.value}
-                    placeholder={`guides/security.md — relative to ${contextBase}`}
-                    onChange={(event) => setContext(position, { kind: 'path', value: event.target.value })} />
-                )}
-                <Button variant="ghost" size="sm" onClick={() => setContext(position, undefined)}>Remove</Button>
-              </div>
-            ))}
-            <div className="agent-field-row">
-              <Button variant="outline" size="sm" onClick={() => onChange({ ...draft, context: [...draft.context, { kind: 'text', value: '' }] })}>
-                Add text
+        <Field label="Effort" help="Empty — the model chooses its default.">
+          <Input
+            id={`${id}-effort`}
+            className="mono"
+            value={draft.effort}
+            placeholder="model default"
+            onChange={(event) => onChange({ ...draft, effort: event.target.value })}
+          />
+        </Field>
+      </div>
+      <fieldset className="profile-context">
+        <legend className="sc-field-label">Context</legend>
+        <div className="sc-field-help">Added to every agent step this profile runs, before the pipeline context.</div>
+        {draft.context.map((entry, position) => (
+          <div className="profile-context-row" key={position}>
+            {entry.kind === 'raw' ? (
+              <span className="mono small">{contextSummary(entry.raw)} (kept as declared)</span>
+            ) : entry.kind === 'text' ? (
+              <Textarea
+                aria-label={`context text ${position + 1}`}
+                value={entry.value}
+                rows={2}
+                onChange={(event) => setContext(position, { kind: 'text', value: event.target.value })}
+              />
+            ) : (
+              <Input
+                aria-label={`context path ${position + 1}`}
+                className="mono"
+                value={entry.value}
+                placeholder={`guides/security.md — relative to ${contextBase}`}
+                onChange={(event) => setContext(position, { kind: 'path', value: event.target.value })}
+              />
+            )}
+            <Tooltip content="Remove" decorative>
+              <Button variant="ghost" size="icon" aria-label={`Remove context ${position + 1}`} onClick={() => setContext(position, undefined)}>
+                <Icon name="x" />
               </Button>
-              <Button variant="outline" size="sm" onClick={() => onChange({ ...draft, context: [...draft.context, { kind: 'path', value: '' }] })}>
-                Add path
-              </Button>
-            </div>
+            </Tooltip>
           </div>
+        ))}
+        <div className="profile-context-actions">
+          <Button variant="ghost" size="sm" onClick={() => onChange({ ...draft, context: [...draft.context, { kind: 'text', value: '' }] })}>
+            <Icon name="plus" size={14} />
+            Add text
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => onChange({ ...draft, context: [...draft.context, { kind: 'path', value: '' }] })}>
+            <Icon name="plus" size={14} />
+            Add path
+          </Button>
         </div>
-      </CardContent>
+      </fieldset>
     </Card>
   );
 }
@@ -321,28 +374,31 @@ function ProjectProfileCard({
   readonly profile: ProjectProfileView;
   readonly usedBy: readonly string[] | undefined;
 }): JSX.Element {
+  const summary = [
+    profile.backend,
+    profile.model === undefined ? undefined : `model ${profile.model}`,
+    profile.modelTier === undefined ? undefined : `tier ${profile.modelTier}`,
+    profile.effort === undefined ? undefined : `effort ${profile.effort}`,
+  ].filter((part): part is string => part !== undefined);
   return (
-    <Card className="agent-card">
-      <CardHeader>
-        <div className="agent-card-head">
-          <CardTitle>{profile.name}</CardTitle>
+    <Card className="profile-card profile-card--readonly">
+      <div className="profile-card-head">
+        <div className="profile-card-title-row">
+          <h3 className="profile-card-title">{profile.name}</h3>
           <Badge>project</Badge>
         </div>
-        <CardDescription className="mono">{profile.file}</CardDescription>
-        <UsageNote usedBy={usedBy} />
-      </CardHeader>
-      <CardContent>
-        <div className="ctx">
-          backend {profile.backend}
-          {profile.model === undefined ? '' : ` · model ${profile.model}`}
-          {profile.modelTier === undefined ? '' : ` · tier ${profile.modelTier}`}
-          {profile.effort === undefined ? '' : ` · effort ${profile.effort}`}
+      </div>
+      <div className="profile-summary">{summary.join(' · ')}</div>
+      {profile.context.map((entry, position) => (
+        <div className="profile-usage mono" key={position}>
+          {contextSummary(entry)}
         </div>
-        {profile.context.map((entry, position) => (
-          <div className="ctx dim" key={position}>{contextSummary(entry)}</div>
-        ))}
-        <div className="small dim">Read-only here: the project file lives in the repository — edit it there.</div>
-      </CardContent>
+      ))}
+      <UsageNote usedBy={usedBy} />
+      <div className="profile-usage">
+        Read-only here: the project file lives in the repository — edit it there.{' '}
+        <Truncate text={profile.file} mono className="profile-file" />
+      </div>
     </Card>
   );
 }
@@ -355,7 +411,6 @@ export function AgentsProfiles({
   tiers,
   onDrafts,
   onOpenDefault,
-  confirm,
 }: {
   readonly settings: Settings;
   readonly drafts: readonly ProfileDraft[];
@@ -364,42 +419,63 @@ export function AgentsProfiles({
   readonly tiers: readonly string[];
   readonly onDrafts: (next: readonly ProfileDraft[]) => void;
   readonly onOpenDefault: () => void;
-  /** Подтверждение удаления используемого профиля; в браузере — `window.confirm`. */
-  readonly confirm: (message: string) => boolean;
 }): JSX.Element {
   const usage = profileUsage(pipelines);
   const backends = settings.backends.map((backend) => backend.name);
+  // Удаление профиля, которым пользуются шаги, спрашивает подтверждения окном.
+  const [pending, setPending] = useState<{ readonly index: number; readonly message: string } | undefined>(undefined);
+  const drop = (index: number): void => onDrafts(drafts.filter((_, position) => position !== index));
   const remove = (index: number): void => {
     const draft = drafts[index]!;
     const message = removalConfirmation(draft.original ?? draft.name, usage.get(draft.original ?? draft.name));
-    if (message !== undefined && !confirm(message)) return;
-    onDrafts(drafts.filter((_, position) => position !== index));
+    if (message === undefined) drop(index);
+    else setPending({ index, message });
   };
+  const add = (): void => onDrafts([...drafts, emptyProfileDraft(settings.agent.value ?? backends[0] ?? '')]);
 
   return (
-    <>
-      <p className="small dim agent-note">
-        A profile names a backend together with a model or tier, an effort and context added to every agent step it runs.
-        Name a profile in <code>agent:</code> of a step, job or pipeline, in <code>pipeline_agents</code>, <code>step_agents</code>{' '}
-        or with <code>--agent</code>. Every backend name is itself a profile with no model, effort or context.
-      </p>
-      <div className="agent-cards">
-        <Card className="agent-card">
-          <CardHeader>
-            <div className="agent-card-head">
-              <CardTitle>default</CardTitle>
-              <Badge variant="success">built-in</Badge>
+    <Section
+      title="Profiles"
+      count={drafts.length + projectProfiles.length + 1}
+      description={
+        <>
+          A backend with a model or tier, an effort and context. Name it in <code>agent:</code> of a step, job or pipeline.
+        </>
+      }
+      actions={
+        <Button variant="secondary" onClick={add}>
+          <Icon name="plus" />
+          Add profile
+        </Button>
+      }
+    >
+      <details className="learn-more">
+        <summary>Learn more</summary>
+        <p>
+          A profile names a backend together with a model or tier, an effort and context added to every agent step it
+          runs. Name a profile in <code>agent:</code> of a step, job or pipeline, in <code>pipeline_agents</code>,{' '}
+          <code>step_agents</code> or with <code>--agent</code>. Every backend name is itself a profile with no model,
+          effort or context.
+        </p>
+      </details>
+      <div className="profile-list">
+        <Card className="profile-card profile-card--builtin">
+          <div className="profile-card-head">
+            <div className="profile-card-title-row">
+              <h3 className="profile-card-title">default</h3>
+              <Badge variant="secondary">built-in</Badge>
             </div>
-            <CardDescription>
-              The agent, model and effort of the Default tab: {settings.agent.value ?? '—'}
-              {settings.model.value === undefined ? '' : ` · ${settings.model.value}`}
-              {settings.effort.value === undefined ? '' : ` · effort ${settings.effort.value}`}
-            </CardDescription>
-            <UsageNote usedBy={usage.get('default')} />
-          </CardHeader>
-          <CardContent>
-            <Button variant="outline" size="sm" onClick={onOpenDefault}>Open the Default tab</Button>
-          </CardContent>
+            <Button variant="ghost" size="sm" onClick={onOpenDefault}>
+              Open the Default tab
+              <Icon name="arrow-right" size={14} />
+            </Button>
+          </div>
+          <div className="profile-summary">
+            The agent, model and effort of the Default tab: {settings.agent.value ?? '—'}
+            {settings.model.value === undefined ? '' : ` · ${settings.model.value}`}
+            {settings.effort.value === undefined ? '' : ` · effort ${settings.effort.value}`}
+          </div>
+          <UsageNote usedBy={usage.get('default')} />
         </Card>
         {drafts.map((draft, index) => (
           <ProfileForm
@@ -419,11 +495,18 @@ export function AgentsProfiles({
             <ProjectProfileCard key={`${profile.projectKey}-${profile.name}`} profile={profile} usedBy={usage.get(profile.name)} />
           ))}
       </div>
-      <div className="agent-field-row">
-        <Button variant="outline" onClick={() => onDrafts([...drafts, emptyProfileDraft(settings.agent.value ?? backends[0] ?? '')])}>
-          Add profile
-        </Button>
-      </div>
-    </>
+      <ConfirmDialog
+        open={pending !== undefined}
+        onOpenChange={(open) => (open ? undefined : setPending(undefined))}
+        title="Delete a profile that steps use?"
+        description={pending?.message}
+        confirmLabel="Delete profile"
+        variant="danger"
+        onConfirm={() => {
+          if (pending !== undefined) drop(pending.index);
+          setPending(undefined);
+        }}
+      />
+    </Section>
   );
 }

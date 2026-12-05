@@ -16,7 +16,6 @@ import {
   type SystemRefusal,
   type SystemUpdate,
 } from '../api';
-import { fmtTime } from '../format';
 import {
   Alert,
   AlertDescription,
@@ -24,25 +23,43 @@ import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  EmptyState,
+  DescriptionList,
+  ErrorState,
+  Icon,
+  LoadingState,
+  Page,
   PageHeader,
+  Section,
+  StatusBadge,
+  StatusIcon,
   Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tooltip,
+  Truncate,
+  toast,
+  type StatusKind,
 } from '@burnex/ui';
+import { RelativeTime } from '../components/RelativeTime';
 import './system.css';
 
 /**
  * Экран «System» (`ui-system-health`): версия и способ установки, демон,
  * автозапуск, бэкенды и модели без цены. Открытие экрана — чтение без сети и
  * без новых проб; сеть только по кнопке «Check for updates», пробы моделей
- * только по кнопке «Check».
+ * только по кнопке «Check models».
+ *
+ * Сверху — полоса сводки: четыре состояния одной строкой каждое; ниже —
+ * разделы со сведениями парами «название — значение». Предупреждением
+ * показывается только то, что требует действия.
  */
 
 const PAGE_TITLE = 'System';
-const PAGE_DESCRIPTION = 'Version and install method, the daemon, autostart, backends and models without a price.';
+const PAGE_DESCRIPTION = 'Engine version, the daemon, autostart, backends and models without a price.';
 
 /** Сколько ждать возвращения демона после действия, прежде чем показать журнал. */
 export const RESTART_WAIT_MS = 60_000;
@@ -57,112 +74,158 @@ export const TERMINAL_COMMAND: Readonly<Record<SystemActionKind, string>> = {
   autostart: 'burnex up --install',
 };
 
-function Row({ label, children }: { readonly label: string; readonly children: ReactNode }): JSX.Element {
+function autostartOn(autostart: SystemAutostart): boolean {
+  return autostart.supported && autostart.plist && autostart.loaded;
+}
+
+interface Vital {
+  readonly key: string;
+  readonly label: string;
+  readonly kind: StatusKind;
+  readonly value: ReactNode;
+  readonly note: ReactNode;
+}
+
+/** Четыре состояния сводки: каждое — значок своей формы, значение и одна строка пояснения. */
+export function systemVitals(overview: SystemOverview, update: SystemUpdate | undefined): readonly Vital[] {
+  const { engine, daemon, autostart } = overview;
+  const check = update?.check;
+  const updateVital: Vital =
+    engine.error !== undefined
+      ? { key: 'update', label: 'Updates', kind: 'failed', value: 'Unavailable', note: 'Install method is not known' }
+      : update === undefined
+        ? { key: 'update', label: 'Updates', kind: 'unknown', value: 'Not checked', note: 'Check on demand' }
+        : update.error !== undefined || check === undefined
+          ? { key: 'update', label: 'Updates', kind: 'failed', value: 'Check failed', note: update.error ?? 'No answer' }
+          : check.status === 'available'
+            ? { key: 'update', label: 'Updates', kind: 'waiting', value: 'Available', note: check.latest ?? 'Ready to install' }
+            : check.status === 'up-to-date'
+              ? { key: 'update', label: 'Updates', kind: 'success', value: 'Up to date', note: check.version }
+              : { key: 'update', label: 'Updates', kind: 'failed', value: 'Blocked', note: check.reason };
+  const on = autostartOn(autostart);
+  return [
+    {
+      key: 'engine',
+      label: 'Engine',
+      kind: engine.error === undefined ? 'success' : 'failed',
+      value: engine.version ?? 'unknown',
+      note: engine.method ?? 'install method unknown',
+    },
+    { key: 'daemon', label: 'Daemon', kind: 'success', value: 'Running', note: `port ${daemon.port} · PID ${daemon.pid}` },
+    {
+      key: 'autostart',
+      label: 'Autostart',
+      kind: !autostart.supported ? 'skipped' : on ? 'success' : 'unknown',
+      value: !autostart.supported ? 'Unsupported' : on ? 'On' : 'Off',
+      note: !autostart.supported ? 'macOS only' : on ? 'Starts at login' : 'Not launched at login',
+    },
+    updateVital,
+  ];
+}
+
+function VitalsStrip({ vitals }: { readonly vitals: readonly Vital[] }): JSX.Element {
   return (
-    <>
-      <dt className="dim">{label}</dt>
-      <dd>{children}</dd>
-    </>
+    <div className="system-vitals" role="list" aria-label="System summary">
+      {vitals.map((vital) => (
+        <div key={vital.key} className="system-vital" role="listitem" data-vital={vital.key}>
+          <span className="system-vital-label">{vital.label}</span>
+          <span className="system-vital-value">
+            <StatusIcon kind={vital.kind} />
+            {vital.value}
+          </span>
+          <span className="system-vital-note">{vital.note}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
+function Path({ value }: { readonly value: string }): JSX.Element {
+  return <Truncate text={value} mono />;
+}
+
 export function EngineCard({ engine }: { readonly engine: SystemEngine }): JSX.Element {
+  const items: { term: string; description: ReactNode; key: string }[] = [
+    { key: 'version', term: 'Version', description: <span className="mono">{engine.version ?? 'unknown'}</span> },
+    {
+      key: 'method',
+      term: 'Install method',
+      description:
+        engine.method === undefined ? (
+          <span className="dim">unknown</span>
+        ) : (
+          <>
+            <span className="mono">{engine.method}</span>{' '}
+            <span className="dim small">
+              {engine.source === 'manifest' ? '(install passport)' : '(inferred from the engine path)'}
+            </span>
+          </>
+        ),
+    },
+  ];
+  if (engine.managed !== undefined) {
+    items.push({
+      key: 'ref',
+      term: 'Ref',
+      description: (
+        <>
+          <span className="mono">{engine.managed.ref}</span> <span className="dim small">version {engine.managed.version}</span>
+        </>
+      ),
+    });
+    items.push({
+      key: 'release',
+      term: 'Current release',
+      description:
+        engine.managed.release === undefined ? (
+          <span className="dim">current does not point to a release</span>
+        ) : (
+          <span className="mono">{engine.managed.release}</span>
+        ),
+    });
+    if (engine.managed.installedAt !== undefined) {
+      items.push({ key: 'installed', term: 'Installed', description: <RelativeTime value={engine.managed.installedAt} /> });
+    }
+  }
+  if (engine.checkoutDir !== undefined) items.push({ key: 'checkout', term: 'Checkout', description: <Path value={engine.checkoutDir} /> });
+  if (engine.npmPackage !== undefined) {
+    items.push({ key: 'package', term: 'Package', description: <span className="mono">{engine.npmPackage}</span> });
+  }
+  items.push({ key: 'root', term: 'Root', description: <Path value={engine.root} /> });
   return (
-    <Card className="system-card">
-      <CardHeader>
-        <CardTitle>Engine</CardTitle>
-        <CardDescription>What is running and how it was installed</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <dl className="system-facts">
-          <Row label="Version">
-            <span className="mono">{engine.version ?? 'unknown'}</span>
-          </Row>
-          <Row label="Install method">
-            {engine.method === undefined ? (
-              <span className="dim">unknown</span>
-            ) : (
-              <>
-                <span className="mono">{engine.method}</span>{' '}
-                <span className="dim">
-                  {engine.source === 'manifest' ? '(install passport)' : '(inferred from the engine path)'}
-                </span>
-              </>
-            )}
-          </Row>
-          {engine.managed === undefined ? null : (
-            <>
-              <Row label="Ref">
-                <span className="mono">{engine.managed.ref}</span>{' '}
-                <span className="dim">version {engine.managed.version}</span>
-              </Row>
-              <Row label="Current release">
-                {engine.managed.release === undefined ? (
-                  <span className="dim">current does not point to a release</span>
-                ) : (
-                  <span className="mono">{engine.managed.release}</span>
-                )}
-              </Row>
-              {engine.managed.installedAt === undefined ? null : (
-                <Row label="Installed">{fmtTime(engine.managed.installedAt)}</Row>
-              )}
-            </>
-          )}
-          {engine.checkoutDir === undefined ? null : (
-            <Row label="Checkout">
-              <span className="mono">{engine.checkoutDir}</span>
-            </Row>
-          )}
-          {engine.npmPackage === undefined ? null : (
-            <Row label="Package">
-              <span className="mono">{engine.npmPackage}</span>
-            </Row>
-          )}
-          <Row label="Root">
-            <span className="mono small">{engine.root}</span>
-          </Row>
-        </dl>
+    <Section title="Install & version">
+      <Card className="system-card">
+        <DescriptionList items={items} />
         {engine.error === undefined ? null : (
           <Alert variant="destructive" className="system-note">
             <AlertTitle>Install method is not known</AlertTitle>
             <AlertDescription>{engine.error}</AlertDescription>
           </Alert>
         )}
-      </CardContent>
-    </Card>
+      </Card>
+    </Section>
   );
 }
 
 export function DaemonCard({ daemon }: { readonly daemon: SystemOverview['daemon'] }): JSX.Element {
   return (
-    <Card className="system-card">
-      <CardHeader>
-        <CardTitle>Daemon</CardTitle>
-        <CardDescription>This process, as it knows itself</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <dl className="system-facts">
-          <Row label="PID">
-            <span className="mono">{daemon.pid}</span>{' '}
-            {daemon.underLaunchd ? <Badge variant="outline">started by the launchd agent</Badge> : null}
-          </Row>
-          <Row label="Up since">{fmtTime(daemon.startedAt)}</Row>
-          <Row label="Port">
-            <span className="mono">{daemon.port}</span>
-          </Row>
-          <Row label="Project">
-            {daemon.projectRoot === undefined ? (
-              <span className="dim">not set</span>
-            ) : (
-              <span className="mono small">{daemon.projectRoot}</span>
-            )}
-          </Row>
-          <Row label="Entry">
-            <span className="mono small">{daemon.entry}</span>
-          </Row>
-        </dl>
-      </CardContent>
-    </Card>
+    <Section title="Daemon" actions={daemon.underLaunchd ? <Badge variant="outline">started by the launchd agent</Badge> : undefined}>
+      <Card className="system-card">
+        <DescriptionList
+          items={[
+            { key: 'pid', term: 'PID', description: <span className="mono">{daemon.pid}</span> },
+            { key: 'since', term: 'Up since', description: <RelativeTime value={daemon.startedAt} /> },
+            { key: 'port', term: 'Port', description: <span className="mono">{daemon.port}</span> },
+            {
+              key: 'project',
+              term: 'Project',
+              description: daemon.projectRoot === undefined ? <span className="dim">not set</span> : <Path value={daemon.projectRoot} />,
+            },
+            { key: 'entry', term: 'Entry', description: <Path value={daemon.entry} /> },
+          ]}
+        />
+      </Card>
+    </Section>
   );
 }
 
@@ -174,49 +237,53 @@ export interface AutostartCardProps {
 }
 
 export function AutostartCard({ autostart, engineMethod, busy, onToggle }: AutostartCardProps): JSX.Element {
-  const on = autostart.supported && autostart.plist && autostart.loaded;
+  const on = autostartOn(autostart);
   return (
-    <Card className="system-card">
-      <CardHeader>
-        <CardTitle>Autostart</CardTitle>
-        <CardDescription>Launch the dashboard at login (launchd, macOS only)</CardDescription>
-      </CardHeader>
-      <CardContent>
+    <Section title="Autostart">
+      <Card className="system-card">
         <div className="system-switch">
           <Switch
-            aria-label="Launch at login"
+            id="system-autostart"
+            aria-describedby="system-autostart-help"
             checked={on}
             disabled={!autostart.supported || busy}
             onCheckedChange={onToggle}
           />
-          <span>{on ? 'On' : 'Off'}</span>
+          <label htmlFor="system-autostart" className="system-switch-label">
+            Launch at login
+            <span className="system-switch-state">{on ? 'On' : 'Off'}</span>
+          </label>
         </div>
+        <p id="system-autostart-help" className="system-help">
+          Starts the dashboard when you log in (launchd, macOS only).
+        </p>
         {!autostart.supported ? (
-          <p className="dim small system-hint" data-hint="unsupported">
+          <p className="system-help" data-hint="unsupported">
             {autostart.reason}
           </p>
         ) : null}
         {autostart.supported && autostart.plist && !autostart.loaded ? (
-          <p className="dim small system-hint" data-hint="not-loaded">
-            The agent is installed but not loaded (for example after <span className="mono">burnex down</span>). Run{' '}
-            <span className="mono">burnex up --install</span> or switch autostart on to load it.
+          <p className="system-help" data-hint="not-loaded">
+            The agent is installed but not loaded (for example after <code>burnex down</code>). Run{' '}
+            <code>burnex up --install</code> or switch autostart on to load it.
           </p>
         ) : null}
         {autostart.supported && autostart.loaded && autostart.entryStable === false && engineMethod === 'managed' ? (
-          <p className="dim small system-hint" data-hint="pinned-release">
-            The agent points at a specific release (<span className="mono">{autostart.entry}</span>), not at{' '}
-            <span className="mono">current</span>: an update would leave it on the old code. Switch autostart off and on
-            again, or run <span className="mono">burnex up --install</span>, to pin it to <span className="mono">current</span>.
-          </p>
+          <Alert variant="warning" className="system-note" data-hint="pinned-release">
+            <AlertDescription>
+              The agent points at a specific release (<code>{autostart.entry}</code>), not at <code>current</code>: an
+              update would leave it on the old code. Switch autostart off and on again, or run{' '}
+              <code>burnex up --install</code>, to pin it to <code>current</code>.
+            </AlertDescription>
+          </Alert>
         ) : null}
         {autostart.supported && autostart.loaded && !autostart.thisDaemon ? (
-          <p className="dim small system-hint" data-hint="other-daemon">
-            This dashboard was not started by the agent: the agent runs as PID{' '}
-            <span className="mono">{autostart.pid ?? '?'}</span>.
+          <p className="system-help" data-hint="other-daemon">
+            This dashboard was not started by the agent: the agent runs as PID <code>{autostart.pid ?? '?'}</code>.
           </p>
         ) : null}
-      </CardContent>
-    </Card>
+      </Card>
+    </Section>
   );
 }
 
@@ -282,52 +349,59 @@ export function UpdateCard({ engine, update, checking, action, onCheck, onUpdate
   const summary = describeCheck(update);
   const disabledReason = updateDisabledReason(engine, update);
   const running = action !== undefined && (action.phase === 'starting' || action.phase === 'waiting');
+  const updateButton = (
+    <Button
+      variant={disabledReason === undefined ? 'primary' : 'secondary'}
+      size="sm"
+      disabled={disabledReason !== undefined || running}
+      onClick={onUpdate}
+    >
+      {running && action.kind === 'update' ? 'Updating…' : 'Update'}
+    </Button>
+  );
   return (
-    <Card className="system-card">
-      <CardHeader>
-        <CardTitle>Update</CardTitle>
-        <CardDescription>The same check and the same command as burnex update</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="system-buttons">
-          <Button variant="outline" size="sm" disabled={checking || running || engine.error !== undefined} onClick={onCheck}>
-            {checking ? 'Checking…' : 'Check for updates'}
-          </Button>
-          <Button size="sm" disabled={disabledReason !== undefined || running} title={disabledReason} onClick={onUpdate}>
-            {running && action.kind === 'update' ? 'Updating…' : 'Update'}
-          </Button>
-        </div>
+    <Section title="Updates">
+      <Card className="system-card">
         {summary === undefined ? null : (
-          <p className={`small system-hint system-check--${summary.tone}`} data-check={update?.check?.status ?? 'error'}>
+          <p className={`system-check system-check--${summary.tone}`} data-check={update?.check?.status ?? 'error'}>
             {summary.text}
             {update === undefined ? null : (
               <span className="dim">
                 {' '}
-                · checked {fmtTime(update.checkedAt)}
+                · checked <RelativeTime value={update.checkedAt} />
                 {update.held ? ' (remembered by the daemon; Check for updates asks again)' : ''}
               </span>
             )}
           </p>
         )}
+        <div className="system-buttons">
+          <Button variant="secondary" size="sm" disabled={checking || running || engine.error !== undefined} onClick={onCheck}>
+            {checking ? 'Checking…' : 'Check for updates'}
+          </Button>
+          {disabledReason === undefined ? updateButton : <Tooltip content={disabledReason}>{updateButton}</Tooltip>}
+        </div>
         {/* Исход проверки сам называет причину в строке выше; здесь — то, что иначе осталось бы без слов. */}
         {disabledReason !== undefined && (summary === undefined || engine.error !== undefined) ? (
-          <p className="dim small system-hint" data-reason="update-disabled">
+          <p className="system-help" data-reason="update-disabled">
             Update is unavailable: {disabledReason}
           </p>
         ) : null}
-        <p className="dim small system-hint">
-          Updating restarts the dashboard: this page goes away for a few seconds and reconnects on its own.
-        </p>
-      </CardContent>
-    </Card>
+        <p className="system-help">Updating restarts the dashboard: this page goes away for a few seconds and reconnects on its own.</p>
+      </Card>
+    </Section>
   );
+}
+
+function ActionLog({ log }: { readonly log: readonly string[] | undefined }): JSX.Element | null {
+  if (log === undefined || log.length === 0) return null;
+  return <pre className="system-log">{log.join('\n')}</pre>;
 }
 
 /** Ход действия с экрана: ожидание нового pid, отказ и таймаут с журналом. */
 export function ActionStatus({ action }: { readonly action: ActionState }): JSX.Element {
   if (action.phase === 'starting' || action.phase === 'waiting') {
     return (
-      <Alert className="system-note" data-action={action.phase}>
+      <Alert role="status" className="system-note" data-action={action.phase}>
         <AlertTitle>{action.kind === 'update' ? 'Updating' : 'Switching autostart'}…</AlertTitle>
         <AlertDescription>Waiting for the daemon to come back with a new PID (up to {RESTART_WAIT_MS / 1000} s).</AlertDescription>
       </Alert>
@@ -343,15 +417,15 @@ export function ActionStatus({ action }: { readonly action: ActionState }): JSX.
             : `The command failed (${action.exitCode === null || action.exitCode === undefined ? 'killed or not started' : `exit code ${action.exitCode}`})`}
         </AlertTitle>
         <AlertDescription>
-          {ok
-            ? 'Nothing was changed that needs a restart — see the log below.'
-            : <>
-                The daemon was not restarted. Run it in a terminal: <span className="mono">{TERMINAL_COMMAND[action.kind]}</span>
-              </>}
+          {ok ? (
+            'Nothing was changed that needs a restart — see the log below.'
+          ) : (
+            <>
+              The daemon was not restarted. Run it in a terminal: <code>{TERMINAL_COMMAND[action.kind]}</code>
+            </>
+          )}
         </AlertDescription>
-        {action.log === undefined || action.log.length === 0 ? null : (
-          <pre className="system-log mono small">{action.log.join('\n')}</pre>
-        )}
+        <ActionLog log={action.log} />
       </Alert>
     );
   }
@@ -367,29 +441,27 @@ export function ActionStatus({ action }: { readonly action: ActionState }): JSX.
     <Alert variant="destructive" className="system-note" data-action="timeout">
       <AlertTitle>The daemon did not come back in {RESTART_WAIT_MS / 1000} s</AlertTitle>
       <AlertDescription>
-        Run it in a terminal: <span className="mono">{TERMINAL_COMMAND[action.kind]}</span>
+        Run it in a terminal: <code>{TERMINAL_COMMAND[action.kind]}</code>
         {action.kind === 'autostart' ? (
           <>
             {' '}
-            (to switch off: <span className="mono">burnex down --uninstall && burnex up</span>)
+            (to switch off: <code>burnex down --uninstall && burnex up</code>)
           </>
         ) : null}
       </AlertDescription>
-      {action.log === undefined || action.log.length === 0 ? null : (
-        <pre className="system-log mono small">{action.log.join('\n')}</pre>
-      )}
+      <ActionLog log={action.log} />
     </Alert>
   );
 }
 
 function ProbeCell({ probe }: { readonly probe: SystemProbe }): JSX.Element {
   if (probe.status === 'not-probed') return <span className="dim">not probed</span>;
-  if (probe.status === 'ok') return <Badge variant="success">{probe.modelCount ?? 0} models</Badge>;
+  if (probe.status === 'ok') return <StatusBadge kind="success" size="sm" label={`${probe.modelCount ?? 0} models`} />;
   if (probe.status === 'unsupported') return <span className="dim">cannot list models</span>;
   return (
     <>
-      <Badge variant="destructive">{probe.status.replace('_', ' ')}</Badge>
-      {probe.message === undefined ? null : <span className="dim small system-message"> {probe.message}</span>}
+      <StatusBadge kind="failed" size="sm" label={probe.status.replace('_', ' ')} />
+      {probe.message === undefined ? null : <div className="system-message">{probe.message}</div>}
     </>
   );
 }
@@ -397,57 +469,56 @@ function ProbeCell({ probe }: { readonly probe: SystemProbe }): JSX.Element {
 function RefusalLine({ refusal }: { readonly refusal: SystemRefusal }): JSX.Element {
   return (
     <div className="system-refusal" data-refusal={refusal.class}>
-      <Badge variant="destructive">{refusal.class === 'unauthenticated' ? 'unauthenticated' : 'rate limit'}</Badge>{' '}
-      <span className="small">{fmtTime(refusal.at)}</span>{' '}
-      <span className="dim small">
+      <div className="system-refusal-head">
+        <StatusBadge kind="failed" size="sm" label={refusal.class === 'unauthenticated' ? 'Unauthenticated' : 'Rate limit'} />
+        <RelativeTime value={refusal.at} />
+      </div>
+      <div className="system-message">{refusal.message}</div>
+      <div className="system-refusal-where">
         {refusal.project} · run <span className="mono">{refusal.run}</span> · {refusal.job}/{refusal.step}
         {refusal.statusCode === undefined ? '' : ` · HTTP ${refusal.statusCode}`}
-      </span>
-      <div className="small system-message">{refusal.message}</div>
+      </div>
     </div>
   );
 }
 
 function BackendRow({ backend }: { readonly backend: SystemBackend }): JSX.Element {
   return (
-    <tr>
-      <td className="mono">
-        {backend.id}
-        {backend.enabled ? null : (
-          <>
-            {' '}
-            <Badge variant="outline">disabled</Badge>
-          </>
-        )}
-        {backend.adapter ? null : (
-          <>
-            {' '}
-            <Badge variant="secondary">no adapter</Badge>
-          </>
-        )}
-      </td>
-      <td>
-        <span className="mono">{backend.command}</span>{' '}
+    <TableRow>
+      <TableCell>
+        <div className="system-backend">
+          <span className="mono">{backend.id}</span>
+          {backend.enabled ? null : <Badge variant="outline">disabled</Badge>}
+          {backend.adapter ? null : <Badge variant="outline">no adapter</Badge>}
+        </div>
+      </TableCell>
+      <TableCell data-label="Command">
+        <div className="system-command">
+          <span className="mono">{backend.command}</span>
+          {backend.commandState.status === 'found' ? (
+            <StatusBadge kind="success" size="sm" plain label="found" />
+          ) : (
+            // Нет CLI у неподключённого бэкенда — сведение, а не беда: красным только тот, кого движок позовёт.
+            <StatusBadge kind={backend.enabled && backend.adapter ? 'failed' : 'unknown'} size="sm" plain label="missing" />
+          )}
+        </div>
         {backend.commandState.status === 'found' ? (
-          <>
-            <Badge variant="success">found</Badge>
-            <div className="dim small mono">{backend.commandState.path}</div>
-          </>
-        ) : (
-          <Badge variant="destructive">missing</Badge>
-        )}
-      </td>
-      <td>
+          <div className="system-command-path">
+            <Truncate text={backend.commandState.path} mono />
+          </div>
+        ) : null}
+      </TableCell>
+      <TableCell data-label="Models">
         <ProbeCell probe={backend.probe} />
-      </td>
-      <td>
+      </TableCell>
+      <TableCell data-label="Last refusal">
         {backend.refusals.length === 0 ? (
           <span className="dim">—</span>
         ) : (
           backend.refusals.map((refusal) => <RefusalLine key={refusal.class} refusal={refusal} />)
         )}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -459,16 +530,21 @@ export interface BackendsSectionProps {
 
 export function BackendsSection({ overview, probing, onProbe }: BackendsSectionProps): JSX.Element {
   return (
-    <section className="system-section">
-      <div className="system-section-head">
-        <h2>Backends</h2>
-        <Button variant="outline" size="sm" disabled={probing} onClick={onProbe}>
-          {probing ? 'Checking…' : 'Check'}
+    <Section
+      title="Backends"
+      count={overview.backends.length}
+      description="Agent CLIs the engine can call. Checking lists each backend's models with one short process."
+      actions={
+        <Button variant="secondary" size="sm" disabled={probing} onClick={onProbe}>
+          <Icon name="refresh-cw" size={14} />
+          {probing ? 'Checking…' : 'Check models'}
         </Button>
-      </div>
-      <p className="dim small">
-        Check lists the models of every backend (one short process each). {AUTH_NOTE}
-      </p>
+      }
+    >
+      <details className="system-learn-more">
+        <summary>Why authentication is not checked</summary>
+        <p>{AUTH_NOTE}</p>
+      </details>
       {overview.backendsError === undefined ? null : (
         <Alert variant="destructive">
           <AlertTitle>Backends cannot be read</AlertTitle>
@@ -476,26 +552,26 @@ export function BackendsSection({ overview, probing, onProbe }: BackendsSectionP
         </Alert>
       )}
       {overview.backends.length === 0 ? null : (
-        <table className="system-table">
-          <thead>
-            <tr>
-              <th>Backend</th>
-              <th>Command</th>
-              <th>Models</th>
-              <th>Last refusal</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table sticky stack className="system-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Backend</TableHead>
+              <TableHead>Command</TableHead>
+              <TableHead>Models</TableHead>
+              <TableHead>Last refusal</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {overview.backends.map((backend) => (
               <BackendRow key={backend.id} backend={backend} />
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
       {overview.unattributedRefusals.length === 0 ? null : (
         <div className="system-unattributed" data-section="unattributed">
           <h3>Refusals without a backend</h3>
-          <p className="dim small">
+          <p className="system-help">
             The run usage summary names no attempt for these steps, so the refusal is not blamed on any backend.
           </p>
           {overview.unattributedRefusals.map((refusal) => (
@@ -503,41 +579,52 @@ export function BackendsSection({ overview, probing, onProbe }: BackendsSectionP
           ))}
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
 export function UnpricedSection({ unpriced }: { readonly unpriced: SystemOverview['unpriced'] }): JSX.Element {
   return (
-    <section className="system-section">
-      <h2>Models without price</h2>
-      <p className="dim small">
-        Calls the budget cannot see in money: the backend does not report a cost and the price catalog does not know the
-        model.{unpriced.asOf === undefined ? ' The price catalog could not be read.' : ` Price catalog as of ${unpriced.asOf}.`}
-      </p>
+    <Section
+      title="Models without a price"
+      count={unpriced.models.length}
+      description={
+        <>
+          The budget cannot see these calls in money: the backend reports no cost and the price catalog does not know the
+          model.{unpriced.asOf === undefined ? ' The price catalog could not be read.' : ` Price catalog as of ${unpriced.asOf}.`}
+        </>
+      }
+    >
       {unpriced.models.length === 0 ? (
-        <p className="dim small">Every model named in the configuration has a price.</p>
+        <p className="system-ok">
+          <Icon name="circle-check" size={14} />
+          Every model named in the configuration has a price.
+        </p>
       ) : (
-        <table className="system-table">
-          <thead>
-            <tr>
-              <th>Backend</th>
-              <th>Model</th>
-              <th>Configured at</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table sticky stack className="system-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Model</TableHead>
+              <TableHead>Backend</TableHead>
+              <TableHead>Configured at</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {unpriced.models.map((row) => (
-              <tr key={`${row.backend}:${row.path ?? ''}`}>
-                <td className="mono">{row.backend}</td>
-                <td>{row.model === null ? <span className="dim">CLI default model</span> : <span className="mono">{row.model}</span>}</td>
-                <td className="mono small">{row.path ?? <span className="dim">—</span>}</td>
-              </tr>
+              <TableRow key={`${row.backend}:${row.path ?? ''}`}>
+                <TableCell>{row.model === null ? <span className="dim">CLI default model</span> : <span className="mono">{row.model}</span>}</TableCell>
+                <TableCell data-label="Backend" className="mono">
+                  {row.backend}
+                </TableCell>
+                <TableCell data-label="Configured at" className="mono small">
+                  {row.path ?? <span className="dim">—</span>}
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -560,7 +647,8 @@ export function SystemPanels(props: SystemPanelsProps): JSX.Element {
   return (
     <>
       {action === undefined ? null : <ActionStatus action={action} />}
-      <div className="system-cards">
+      <VitalsStrip vitals={systemVitals(overview, props.update)} />
+      <div className="system-grid">
         <EngineCard engine={overview.engine} />
         <DaemonCard daemon={overview.daemon} />
         <AutostartCard
@@ -617,7 +705,10 @@ export function System(): JSX.Element {
     setChecking(true);
     // Кнопка спрашивает заново: удержанное демоном — для автоматического чтения, не для явного клика.
     fetchSystemUpdate(true)
-      .then(setUpdate)
+      .then((next) => {
+        setUpdate(next);
+        if (next.check?.status === 'up-to-date') toast({ title: 'Already up to date', variant: 'success' });
+      })
       .catch((failure: Error) => setUpdate({ checkedAt: new Date().toISOString(), held: false, error: failure.message }))
       .finally(() => setChecking(false));
   }, []);
@@ -625,7 +716,7 @@ export function System(): JSX.Element {
   const probe = useCallback((): void => {
     setProbing(true);
     fetchModels(true)
-      .catch(() => undefined)
+      .catch((failure: Error) => toast({ title: 'Could not check the models', description: failure.message, variant: 'error' }))
       .finally(() => {
         setProbing(false);
         load();
@@ -661,6 +752,11 @@ export function System(): JSX.Element {
             setOverview(next);
             setUpdate(undefined);
             setAction(undefined);
+            toast({
+              title: kind === 'update' ? 'Dashboard updated' : autostartOn(next.autostart) ? 'Autostart is on' : 'Autostart is off',
+              description: kind === 'update' && next.engine.version !== undefined ? `Now running ${next.engine.version}.` : undefined,
+              variant: 'success',
+            });
             return;
           }
           const journal = await fetchSystemLog(kind);
@@ -688,17 +784,9 @@ export function System(): JSX.Element {
   );
 
   return (
-    <>
+    <Page>
       <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} />
-      {error !== undefined ? (
-        <Alert variant="destructive">
-          <AlertTitle>Could not load the system state</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {overview === undefined ? (
-        error === undefined ? <EmptyState title="Loading…" /> : null
-      ) : (
+      {overview !== undefined ? (
         <SystemPanels
           overview={overview}
           update={update}
@@ -710,7 +798,11 @@ export function System(): JSX.Element {
           onToggleAutostart={(enabled) => void perform('autostart', () => setSystemAutostart(enabled))}
           onProbe={probe}
         />
+      ) : error !== undefined ? (
+        <ErrorState title="Couldn't load the system state" description={error} onRetry={load} />
+      ) : (
+        <LoadingState variant="cards" rows={4} label="Loading system state…" />
       )}
-    </>
+    </Page>
   );
 }

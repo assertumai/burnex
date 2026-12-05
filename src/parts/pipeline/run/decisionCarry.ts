@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 
-import { decisionRecordPath, type RunPaths } from './journal/paths.js';
-import { readEvents } from './journal/reader.js';
-import { DecisionRequestFileSchema, type DecisionRequestFile } from './journal/schema.js';
+import { decisionRecordPath, runPaths, type RunPaths } from './journal/paths.js';
+import { readEvents, readManifestSoft } from './journal/reader.js';
+import { DecisionRequestFileSchema, type DecisionRequestFile, type DecisionRound } from './journal/schema.js';
 
 /**
  * Решения, записанные прогону, чей процесс их уже не применил (дельта
@@ -64,6 +65,7 @@ export function collectPendingDecisions(source: RunPaths, sourceRunId: string): 
           outcome: event.outcome,
           ...(event.reason === undefined ? {} : { reason: event.reason }),
           ...(event.restart_from === undefined ? {} : { restart_from: event.restart_from }),
+          ...(event.choice === undefined ? {} : { choice: event.choice }),
         },
       });
       continue;
@@ -103,4 +105,69 @@ function readDecisionRecord(paths: RunPaths, waitId: string): DecisionRequestFil
     // прогон просто заведёт ожидание и спросит человека.
     return undefined;
   }
+}
+
+/** Решение прошлого круга шага, применённое в одном из прогонов цепочки возобновлений. */
+export interface PastDecision {
+  readonly job: string;
+  readonly step: string;
+  readonly round: DecisionRound;
+}
+
+/** Предел звеньев цепочки, которые просматривает история: цепочка длиннее — редкость, а не норма. */
+const HISTORY_CHAIN_LIMIT = 50;
+
+/**
+ * Решения, применённые в исходном прогоне и в прогонах, из которых он сам
+ * возобновлён (`resumed_from`), — старшие первыми. Возобновлённый прогон
+ * открывает ожидание заново, и карточка обязана показать человеку, что он
+ * отвечал раньше: без этого история кругов (`awaiting.history`) обрывалась
+ * бы на каждом возобновлении.
+ */
+export function collectDecisionHistory(source: RunPaths): PastDecision[] {
+  const chain: RunPaths[] = [];
+  const seen = new Set<string>();
+  let current: RunPaths | undefined = source;
+  while (current !== undefined && chain.length < HISTORY_CHAIN_LIMIT && !seen.has(current.runId)) {
+    seen.add(current.runId);
+    chain.unshift(current);
+    const previous: string | undefined = readManifestSoft(current).manifest?.resumed_from;
+    current =
+      previous === undefined ? undefined : runPaths(dirname(current.projectDir), basename(current.projectDir), previous);
+  }
+
+  const out: PastDecision[] = [];
+  for (const paths of chain) {
+    for (const event of readEvents(paths)) {
+      if (event.kind !== 'decision.applied') continue;
+      out.push({
+        job: event.job,
+        step: event.step,
+        round: {
+          outcome: event.outcome,
+          effect: event.effect,
+          by: event.by,
+          ...(event.reason === undefined ? {} : { reason: event.reason }),
+          ...(event.choice === undefined ? {} : { choice: event.choice }),
+          at: event.ts,
+        },
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Ожидания, объявленные прогоном и оставшиеся без решения: событие
+ * `decision.awaiting` есть, `decision.applied` по нему нет. У прогона,
+ * оборванного посреди ожидания, перечень `awaiting` состояния уже снят
+ * сверкой, а журнал помнит, о чём спрашивали.
+ */
+export function unansweredWaits(paths: RunPaths): { readonly job: string; readonly step: string }[] {
+  const open = new Map<string, { readonly job: string; readonly step: string }>();
+  for (const event of readEvents(paths)) {
+    if (event.kind === 'decision.awaiting') open.set(event.wait_id, { job: event.job, step: event.step });
+    if (event.kind === 'decision.applied') open.delete(event.wait_id);
+  }
+  return [...open.values()];
 }

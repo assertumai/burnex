@@ -40,6 +40,35 @@ export interface RunLike {
     readonly costUsd: number | null;
     readonly billableTokens: number;
   };
+  /** Короткий идентификатор, описание и ожидания решения — то, по чему прогон ищут и что требует человека. */
+  readonly shortId?: string;
+  readonly description?: string;
+  readonly abandoned?: boolean;
+  /** Оборванный прогон, чьё терминальное состояние записала сверка. */
+  readonly interrupted?: true;
+  /** Успех, не исполнивший ни одной работы: все пропущены условиями. */
+  readonly allSkipped?: true;
+  readonly awaiting?: readonly unknown[];
+  /** Прогон уже продолжен возобновлением: его отказ закрыт новым прогоном. */
+  readonly continuedIn?: string;
+}
+
+/**
+ * Кем продолжен каждый прогон проекта: прогон → самый новый прогон,
+ * возобновлённый прямо из него (`resumed_from` манифеста). Идентификаторы
+ * прогонов начинаются моментом запуска, поэтому «новее» — больше строкой.
+ * Прогон без продолжения в карту не попадает.
+ */
+export function continuations(
+  runs: readonly { readonly runId: string; readonly resumedFrom?: string }[],
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const run of runs) {
+    if (run.resumedFrom === undefined || run.resumedFrom === run.runId) continue;
+    const known = out.get(run.resumedFrom);
+    if (known === undefined || run.runId > known) out.set(run.resumedFrom, run.runId);
+  }
+  return out;
 }
 
 /** Проект обзора со своими прогонами — в объёме, нужном отбору. */
@@ -125,19 +154,103 @@ export function collectFilterValues<R extends RunLike>(
   };
 }
 
+/**
+ * Прогон ждёт человека: в нём идёт ожидание решения. Статус журнала у такого
+ * прогона — `running`, и отличить «работает» от «стоит и ждёт тебя» можно
+ * только по этому признаку.
+ */
+export function needsYou(run: RunLike): boolean {
+  return (run.awaiting?.length ?? 0) > 0;
+}
+
+/**
+ * Состояние прогона, каким его показывает витрина, — слово для `StatusBadge`
+ * (`ui/src/ui/status.tsx`). Журнал знает только свой статус; два состояния
+ * поверх него выводятся здесь: `waiting` — идёт ожидание решения,
+ * `interrupted` — статус остался `running`, а процесса нет, `all_skipped` —
+ * успех, при котором не исполнилось ни одной работы.
+ */
+export function runState(run: RunLike): string | undefined {
+  if (run.abandoned === true || run.interrupted === true) return 'interrupted';
+  if (needsYou(run)) return 'waiting';
+  if (run.allSkipped === true) return 'all_skipped';
+  return run.status;
+}
+
+/** Быстрый вид списка: готовый отбор по тому, о чём спрашивают чаще всего. */
+export type RunQuickView = 'needs-you' | 'running' | 'failed';
+
+export const RUN_QUICK_VIEWS: readonly RunQuickView[] = ['needs-you', 'running', 'failed'];
+
+function matchesQuickView(run: RunLike, view: RunQuickView): boolean {
+  switch (view) {
+    case 'needs-you':
+      return needsYou(run);
+    case 'running':
+      // Оборванный прогон не идёт, ждущий — не работает: у обоих свои виды.
+      return run.running && run.abandoned !== true && !needsYou(run);
+    case 'failed':
+      return run.status === 'failed' || run.status === 'budget_exceeded';
+  }
+}
+
+/** Сколько прогонов попадает в каждый быстрый вид — числа на кнопках видов. */
+export function countQuickViews<R extends RunLike>(
+  projects: readonly ProjectLike<R>[],
+): Readonly<Record<RunQuickView, number>> {
+  const counts: Record<RunQuickView, number> = { 'needs-you': 0, running: 0, failed: 0 };
+  for (const project of projects) {
+    for (const run of project.runs) {
+      for (const view of RUN_QUICK_VIEWS) if (matchesQuickView(run, view)) counts[view] += 1;
+    }
+  }
+  return counts;
+}
+
 /** Фильтры объединяются по «и»; отсутствующее поле означает «все». */
 export interface RunFilters {
   readonly project?: string;
   readonly pipeline?: string;
   readonly status?: string;
+  /** Быстрый вид — поверх прочих фильтров, тем же «и». */
+  readonly view?: RunQuickView;
+  /** Текст поиска: каждое слово обязано найтись в пайплайне, идентификаторе, проекте или описании прогона. */
+  readonly query?: string;
 }
 
 export const EMPTY_FILTERS: RunFilters = {};
 
-function matchesFilters<R extends RunLike>(row: AddressedRun<R>, filters: RunFilters): boolean {
+/** Слова запроса — по пробелам, без регистра; пустой запрос слов не даёт. */
+function queryWords(query: string | undefined): readonly string[] {
+  return (query ?? '').toLowerCase().split(/\s+/).filter((word) => word !== '');
+}
+
+function searchText<R extends RunLike>(row: AddressedRun<R>): string {
+  const run = row.run;
+  return [
+    run.pipeline,
+    run.pipelineFile,
+    run.runId,
+    run.shortId,
+    run.description,
+    run.status,
+    row.projectPath === undefined ? row.projectKey : lastPathSegment(row.projectPath),
+    row.projectPath,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join('\n')
+    .toLowerCase();
+}
+
+function matchesFilters<R extends RunLike>(row: AddressedRun<R>, filters: RunFilters, words: readonly string[]): boolean {
   if (filters.project !== undefined && row.projectKey !== filters.project) return false;
   if (filters.pipeline !== undefined && pipelineFilterKey(row.run) !== filters.pipeline) return false;
   if (filters.status !== undefined && row.run.status !== filters.status) return false;
+  if (filters.view !== undefined && !matchesQuickView(row.run, filters.view)) return false;
+  if (words.length > 0) {
+    const text = searchText(row);
+    if (!words.every((word) => text.includes(word))) return false;
+  }
   return true;
 }
 
@@ -232,13 +345,83 @@ export function flattenRuns<R extends RunLike>(projects: readonly ProjectLike<R>
   return rows;
 }
 
-/** Прогоны обзора, отфильтрованные по «и» и упорядоченные по выбранной величине. */
+function isDefaultSort(order: SortOrder): boolean {
+  return order.metric === DEFAULT_SORT.metric && order.direction === DEFAULT_SORT.direction;
+}
+
+/**
+ * Прогоны обзора, отфильтрованные по «и» и упорядоченные по выбранной
+ * величине. В порядке по умолчанию прогоны, ждущие человека, стоят первыми:
+ * то, что без тебя не сдвинется, не должно тонуть под свежими заходами.
+ * Выбранный человеком порядок этим не перебивается.
+ */
 export function viewRuns<R extends RunLike>(
   projects: readonly ProjectLike<R>[],
   filters: RunFilters,
   order: SortOrder,
   now: number = Date.now(),
 ): AddressedRun<R>[] {
-  const rows = flattenRuns(projects).filter((row) => matchesFilters(row, filters));
-  return sortRuns(rows, order, now);
+  const words = queryWords(filters.query);
+  const rows = flattenRuns(projects).filter((row) => matchesFilters(row, filters, words));
+  const sorted = sortRuns(rows, order, now);
+  if (!isDefaultSort(order)) return sorted;
+  // Устойчивое разбиение: внутри обеих частей порядок прежний.
+  return [...sorted.filter((row) => needsYou(row.run)), ...sorted.filter((row) => !needsYou(row.run))];
+}
+
+const SORT_METRICS: readonly SortMetric[] = ['startedAt', 'duration', 'cost', 'tokens'];
+
+/** Вид списка, каким он записан в адресе: фильтры и порядок. */
+export interface RunsViewState {
+  readonly filters: RunFilters;
+  readonly order: SortOrder;
+}
+
+/**
+ * Вид списка из строки запроса адреса (`?q=…&view=failed&sort=cost`).
+ * Незнакомое значение отбрасывается, а не ломает экран: адрес мог быть
+ * набран рукой или остаться от прежней версии.
+ */
+export function parseRunsQuery(search: string): RunsViewState {
+  const params = new URLSearchParams(search);
+  const text = (name: string): string | undefined => {
+    const value = params.get(name);
+    return value === null || value === '' ? undefined : value;
+  };
+  const project = text('project');
+  const pipeline = text('pipeline');
+  const status = text('status');
+  const query = text('q');
+  const view = RUN_QUICK_VIEWS.find((candidate) => candidate === params.get('view'));
+  const metric = SORT_METRICS.find((candidate) => candidate === params.get('sort'));
+  const direction = params.get('dir') === 'asc' ? 'asc' : 'desc';
+  return {
+    filters: {
+      ...(project === undefined ? {} : { project }),
+      ...(pipeline === undefined ? {} : { pipeline }),
+      ...(status === undefined ? {} : { status }),
+      ...(view === undefined ? {} : { view }),
+      ...(query === undefined ? {} : { query }),
+    },
+    order: metric === undefined ? DEFAULT_SORT : { metric, direction },
+  };
+}
+
+/**
+ * Строка запроса для вида списка — без ведущего `?`; пустая для вида по
+ * умолчанию, чтобы адрес экрана без фильтров оставался чистым `/runs`.
+ */
+export function formatRunsQuery(state: RunsViewState): string {
+  const params = new URLSearchParams();
+  const { filters, order } = state;
+  if (filters.query !== undefined && filters.query.trim() !== '') params.set('q', filters.query);
+  if (filters.view !== undefined) params.set('view', filters.view);
+  if (filters.project !== undefined) params.set('project', filters.project);
+  if (filters.pipeline !== undefined) params.set('pipeline', filters.pipeline);
+  if (filters.status !== undefined) params.set('status', filters.status);
+  if (!isDefaultSort(order)) {
+    params.set('sort', order.metric);
+    if (order.direction === 'asc') params.set('dir', 'asc');
+  }
+  return params.toString();
 }

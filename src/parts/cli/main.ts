@@ -1,17 +1,22 @@
 import { dirname } from 'node:path';
 
-import { globalConfigPath, resolveConfig, type ResolveOptions } from '../pipeline/config/resolve.js';
+import { globalConfigPath, isPluginsPatchError, resolveConfig, type ResolveOptions } from '../pipeline/config/resolve.js';
 import { ExitCode, isBurnexError, BurnexError, type ExitCodeValue } from '../../kernel/errors.js';
-import { parseArgs, type CliIo, type CommandSpec } from '../../kernel/cli/args.js';
+import { isHelpToken, parseArgs, unknownCommandError, usage, type CliIo, type CommandSpec } from '../../kernel/cli/args.js';
+import { palette } from '../../kernel/cli/color.js';
+import { renderCommandHelp, renderOverview } from '../../kernel/cli/help.js';
 import type { RowOutcome } from '../../kernel/load.js';
 import type { PipelineCommandEnv } from '../pipeline/contract.js';
 import { BUILTIN_USE_PREFIX } from '../../kernel/tree/tree.js';
 import { resolveWithPlugins } from '../resolve.js';
-import { reportError } from '../../kernel/cli/output.js';
+import { jsonError, reportError } from '../../kernel/cli/output.js';
 import { row as pluginsRow, runPluginsCommandAfterLoadFailure } from './commands/plugins.js';
 import { row as packageRow, runPackageCommand } from '../packages/commands/package.js';
 import type { CommandRow } from '../../kernel/cli/commandRow.js';
 import { COMMAND_ROW_IDS, COMMAND_ROWS } from './rows.js';
+import { row as doctorRow, runDoctorCommand } from './commands/doctor.js';
+import { formatVersion, readVersionInfo } from './version.js';
+import { row as upRow, runUpCommand } from '../ui/commands/up.js';
 
 export type { CliIo } from '../../kernel/cli/args.js';
 
@@ -94,14 +99,63 @@ function namedAbsenceError(row: CommandRow, outcomes: readonly RowOutcome[]): Bu
   );
 }
 
+/** Формы запроса версии: отвечают раньше конфигурации, как и положено вопросу «что у меня стоит». */
+const VERSION_TOKENS: ReadonlySet<string> = new Set(['--version', '-V', '-version', 'version']);
+
+/**
+ * Запрос справки в аргументах: `burnex`, `burnex help [команда] [--all]`,
+ * `burnex --help`, `burnex -h` и `burnex <команда> --help|-h`. `explicit` —
+ * справку просили словом `help` или первым аргументом: тогда она печатается,
+ * даже если команда сама объявила флаг `--help`.
+ */
+interface HelpRequest {
+  readonly target?: string;
+  readonly all: boolean;
+  readonly explicit: boolean;
+}
+
+function helpRequest(argv: readonly string[]): HelpRequest | undefined {
+  const [first, ...rest] = argv;
+  if (first === undefined) return { all: false, explicit: true };
+  if (first === 'help' || isHelpToken(first)) {
+    const target = rest.find((token) => !token.startsWith('-'));
+    return { ...(target === undefined ? {} : { target }), all: rest.includes('--all'), explicit: true };
+  }
+  return rest.some(isHelpToken) ? { target: first, all: false, explicit: false } : undefined;
+}
+
+/** Команда, объявившая собственный флаг `--help` или `-h`, разбирает его сама. */
+function declaresHelpFlag(spec: CommandSpec): boolean {
+  return spec.flags?.help !== undefined || spec.flags?.h !== undefined;
+}
+
+function print(lines: readonly string[], write: (line: string) => void): ExitCodeValue {
+  for (const line of lines) write(line);
+  return ExitCode.ok;
+}
+
 export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeValue> {
   try {
     const commandName = argv[0];
+    if (commandName !== undefined && VERSION_TOKENS.has(commandName)) {
+      return print([formatVersion(readVersionInfo())], io.out);
+    }
+
+    // Справка — ответ, а не отказ: в stdout и с кодом 0. Справка независимой
+    // команды не ждёт конфигурации, как не ждёт её сама команда; обзор и
+    // справка остальных строятся после загрузки плагинов — перечень, собранный
+    // без них, умолчал бы о командах, объявленных конфигурацией.
+    const help = helpRequest(argv);
+    const subject = help === undefined ? commandName : help.target;
     const independentRow =
-      commandName === undefined ? undefined : INDEPENDENT_COMMAND_ROWS.find((row) => row.command.name === commandName);
+      subject === undefined ? undefined : INDEPENDENT_COMMAND_ROWS.find((row) => row.command.name === subject);
     if (independentRow !== undefined) {
-      const args = parseArgs(argv, { [commandName as string]: independentRow.command.spec });
-      return await independentRow.command.run(args, io, buildIndependentCommandEnv(commandName as string, io.cwd));
+      const { name, spec } = independentRow.command;
+      if (help !== undefined && (help.explicit || !declaresHelpFlag(spec))) {
+        return print(renderCommandHelp(name, spec), io.out);
+      }
+      const args = parseArgs(argv, { [name]: spec });
+      return await independentRow.command.run(args, io, buildIndependentCommandEnv(name, io.cwd));
     }
 
     // Плагины загружаются до разбора аргументов: команда плагина обязана
@@ -126,6 +180,22 @@ export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeV
       // увидеть, а реестр бэкендов `needs` сверяется лишь когда состав собран.
       // Для прочих команд поведение прежнее — отказ прекращает команду до
       // диспетчеризации.
+      // Справка при сломанной конфигурации остаётся отказом разбора.
+      if (help !== undefined) throw error;
+      // Диагностика окружения нужнее всего именно тогда, когда состав не
+      // собрался: отказ становится одной из её строк, а не концом команды.
+      if (commandName === 'doctor' && isBurnexError(error)) {
+        return await runDoctorCommand(parseArgs(argv, { doctor: doctorRow.command.spec }), io, {
+          cwd: io.cwd,
+          configError: error,
+        });
+      }
+      // Витрина нужнее всего тогда, когда сломан патч плагинов: она называет
+      // причину на экране. `up` поднимается без этого патча (ядро демона
+      // собирается само и отказ видит тоже), предупредив в терминале.
+      if (commandName === 'up' && isPluginsPatchError(error)) {
+        return await runUpCommand(parseArgs(argv, { up: upRow.command.spec }), io.out, io.cwd);
+      }
       if (commandName === 'package' && isBurnexError(error)) {
         // Пакеты home — рядом с тем же глобальным конфигом, что читало
         // неудавшееся разрешение, а не рядом с собственным умолчанием команды.
@@ -156,9 +226,9 @@ export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeV
     // состояние — до разбора аргументов и без печати общей справки. Имя, не
     // объявленное ни одной строкой и не внесённое плагином, идёт дальше,
     // прежним путём «Неизвестная команда: …».
-    if (commandName !== undefined) {
-      const declaredRow = findCommandRow(commandName);
-      if (declaredRow !== undefined && registry.commands.get(commandName) === undefined) {
+    if (subject !== undefined) {
+      const declaredRow = findCommandRow(subject);
+      if (declaredRow !== undefined && registry.commands.get(subject) === undefined) {
         // `outcomes` пуст только на пути с готовым реестром (`resolveWithPlugins`,
         // вариант `registry`), которым CLI не пользуется: здесь он всегда
         // собран этим же вызовом.
@@ -168,6 +238,15 @@ export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeV
 
     const specs: Record<string, CommandSpec> = {};
     for (const [name, contribution] of registry.commands) specs[name] = contribution.spec;
+
+    if (help !== undefined) {
+      if (help.target === undefined) {
+        return print(help.all ? usage(specs).split('\n') : renderOverview(specs), io.out);
+      }
+      const spec = specs[help.target];
+      if (spec === undefined) throw unknownCommandError(help.target, specs);
+      if (help.explicit || !declaresHelpFlag(spec)) return print(renderCommandHelp(help.target, spec), io.out);
+    }
 
     const args = parseArgs(argv, specs);
     const contribution = registry.commands.get(args.command);
@@ -213,6 +292,15 @@ export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeV
     };
     return await contribution.run(args, io, env);
   } catch (error) {
-    return reportError(error, io.err);
+    // Вызывающий с `--json` разбирает stdout: отказ обязан остаться JSON и
+    // там, а человеческий текст уходит в stderr, как и без флага.
+    if (wantsJson(argv)) io.out(jsonError(error));
+    return reportError(error, io.err, palette(io.color?.err));
   }
+}
+
+/** Просил ли вызов машинный вывод: флаг `--json` до разделителя `--`. */
+function wantsJson(argv: readonly string[]): boolean {
+  const end = argv.indexOf('--');
+  return (end === -1 ? argv : argv.slice(0, end)).some((token) => token === '--json' || token.startsWith('--json='));
 }

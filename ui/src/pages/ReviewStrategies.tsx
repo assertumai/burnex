@@ -1,19 +1,11 @@
 import type { JSX } from 'react';
 
 import type { Settings, StrategyProblem, StrategyView } from '../api';
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-} from '@burnex/ui';
+import { Button, Icon, Input } from '@burnex/ui';
 import { type ProfileDraft } from './AgentsProfiles';
 import {
   CourseList,
+  EditorSection,
   Field,
   FieldError,
   LocalProfiles,
@@ -29,7 +21,9 @@ import {
   profileDraftsOf,
   promptedDraftOf,
   promptedValue,
+  RoleBlock,
   sameValue,
+  Segmented,
   setRole,
   text,
   UsedBy,
@@ -47,6 +41,7 @@ export {
   selectStrategy,
   strategyDraftProblem,
   strategyRemovalConfirmation,
+  strategyRemovalDescription,
   StrategyList,
   usageLabel,
   type AgentGroups,
@@ -200,115 +195,83 @@ export function StrategyEditor({ draft, settings, strategy, problem, readOnly, n
 
   return (
     <fieldset className="strategy-editor" disabled={readOnly}>
-      <Card className="strategy-mode">
-        <CardHeader>
-          <CardTitle>Mode</CardTitle>
-          <CardDescription>How the reviewers work together.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="strategy-segmented" role="radiogroup" aria-label="Review mode">
-            {(['independent', 'defend'] as const).map((mode) => (
-              <button key={mode} type="button" role="radio" aria-checked={draft.mode === mode}
-                className={draft.mode === mode ? 'active' : undefined}
-                onClick={() => onChange({ ...draft, mode })}>
-                {mode === 'independent' ? 'Independent' : 'Defend'}
-              </button>
-            ))}
-          </div>
-          <FieldError message={errorAt(problem, 'mode', 'defend')} />
-          {draft.mode === 'defend' ? (
-            <Field label="rounds" htmlFor="strategy-rounds">
-              <div className="agent-field-row">
-                <input type="range" aria-label="rounds slider" min={ROUNDS_RANGE.min} max={ROUNDS_RANGE.max}
-                  value={draft.rounds} onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
-                <Input id="strategy-rounds" type="number" className="mono strategy-number"
-                  min={ROUNDS_RANGE.min} max={ROUNDS_RANGE.max} value={draft.rounds}
-                  onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
-              </div>
-              <span className="small dim">Rounds of one defender answer to all reviewers, then their replies; findings still open after them are contested.</span>
-            </Field>
-          ) : null}
-          <CourseScheme mode={draft.mode} rounds={draft.rounds} />
-        </CardContent>
-      </Card>
-
-      {draft.mode === 'defend' ? (
-        <Card className="strategy-defender">
-          <CardHeader>
-            <div className="agent-card-head">
-              <CardTitle>defender</CardTitle>
-              <Badge variant="secondary">defends</Badge>
+      <EditorSection title="Mode" description="How the reviewers work together.">
+        <Segmented label="Review mode" value={draft.mode}
+          options={[{ value: 'independent', label: 'Independent' }, { value: 'defend', label: 'Defend' }]}
+          onChange={(mode) => onChange({ ...draft, mode })} />
+        <FieldError message={errorAt(problem, 'mode', 'defend')} />
+        {draft.mode === 'defend' ? (
+          <Field label="Rounds" htmlFor="strategy-rounds"
+            help="Rounds of one defender answer to all reviewers, then their replies; findings still open after them are contested.">
+            <div className="strategy-rounds">
+              <input type="range" aria-label="rounds slider" min={ROUNDS_RANGE.min} max={ROUNDS_RANGE.max}
+                value={draft.rounds} onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
+              <Input id="strategy-rounds" type="number" className="mono strategy-number"
+                min={ROUNDS_RANGE.min} max={ROUNDS_RANGE.max} value={draft.rounds}
+                onChange={(event) => onChange({ ...draft, rounds: Number(event.target.value) })} />
             </div>
-            <CardDescription>
-              Answers the reviewers&apos; findings on behalf of the implementation. When the <code>review:</code> step names
-              an <code>implementer</code> with a session, that session defends itself (or its fork, when another step may
-              continue it) and these settings are not used; when it has none, a fresh agent with them defends.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <FieldError message={problem?.at === 'defender' ? problem.message : undefined} />
-            <ParticipantFields id="defender" draft={draft.defender} groups={groups} tiers={tiers} problem={problem} at="defender"
-              onChange={(next) => onChange({ ...draft, defender: { ...draft.defender, ...next } })} />
-            <TextOrFile id="defender-prompt" label="prompt" value={draft.defender.prompt} problem={problem} at="defender.prompt"
-              placeholder="How to defend the implementation — optional"
-              onChange={(prompt) => onChange({ ...draft, defender: { ...draft.defender, prompt } })} />
-          </CardContent>
-        </Card>
-      ) : null}
+          </Field>
+        ) : null}
+        <CourseScheme mode={draft.mode} rounds={draft.rounds} />
+      </EditorSection>
 
-      <Card className="strategy-aggregator">
-        <CardHeader>
-          <div className="agent-card-head">
-            <CardTitle>aggregator</CardTitle>
-            <Badge variant="secondary">verdict</Badge>
-          </div>
-          <CardDescription>Consolidates the findings and gives the verdict; in Defend mode decides the contested ones.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FieldError message={problem?.at === 'aggregator' ? problem.message : undefined} />
-          <ParticipantFields id="aggregator" draft={draft.aggregator} groups={groups} tiers={tiers} problem={problem} at="aggregator"
-            onChange={(next) => onChange({ ...draft, aggregator: { ...draft.aggregator, ...next } })} />
-          <TextOrFile id="aggregator-prompt" label="prompt" value={draft.aggregator.prompt} problem={problem} at="aggregator.prompt"
-            placeholder="How to weigh the findings — optional"
-            onChange={(prompt) => onChange({ ...draft, aggregator: { ...draft.aggregator, prompt } })} />
-        </CardContent>
-      </Card>
-
-      <h2 className="strategy-section">Reviewers</h2>
-      <FieldError message={problem?.at === 'reviewers' ? problem.message : undefined} />
-      <div className="agent-cards">
-        {draft.reviewers.map((reviewer, index) => (
-          <Card className="agent-card" key={index}>
-            <CardHeader>
-              <div className="agent-card-head">
-                <CardTitle>{reviewer.id.trim() === '' ? 'New reviewer' : reviewer.id}</CardTitle>
+      <EditorSection title="Reviewers" count={draft.reviewers.length}>
+        <FieldError message={problem?.at === 'reviewers' ? problem.message : undefined} />
+        <div className="strategy-cards">
+          {draft.reviewers.map((reviewer, index) => (
+            <RoleBlock key={index} title={reviewer.id.trim() === '' ? 'New reviewer' : reviewer.id}
+              actions={
                 <Button variant="ghost" size="sm" onClick={() => setReviewer(index, undefined)} aria-label={`Remove reviewer ${reviewer.id}`}>
+                  <Icon name="x" size={14} />
                   Remove
                 </Button>
-              </div>
+              }>
               <FieldError message={problem?.at === `reviewers.${index}` ? problem.message : undefined} />
-            </CardHeader>
-            <CardContent>
-              <Field label="id" htmlFor={`reviewer-${index}-id`} error={errorAt(problem, `reviewers.${index}.id`)}>
+              <Field label="Id" htmlFor={`reviewer-${index}-id`} error={errorAt(problem, `reviewers.${index}.id`)}>
                 <Input id={`reviewer-${index}-id`} className="mono" value={reviewer.id} placeholder="security"
                   onChange={(event) => setReviewer(index, { ...reviewer, id: event.target.value })} />
               </Field>
               <ParticipantFields id={`reviewer-${index}`} draft={reviewer} groups={groups} tiers={tiers} problem={problem} at={`reviewers.${index}`}
                 onChange={(next) => setReviewer(index, { ...reviewer, ...next })} />
-              <TextOrFile id={`reviewer-${index}-focus`} label="focus" value={reviewer.focus} problem={problem} at={`reviewers.${index}.focus`}
+              <TextOrFile id={`reviewer-${index}-focus`} label="Focus" value={reviewer.focus} problem={problem} at={`reviewers.${index}.focus`}
                 placeholder="What this reviewer looks for"
                 onChange={(focus) => setReviewer(index, { ...reviewer, focus })} />
-            </CardContent>
-          </Card>
-        ))}
-        <Card className="agent-card strategy-add">
-          <CardContent>
-            <Button variant="outline" onClick={() => onChange({ ...draft, reviewers: [...draft.reviewers, emptyReviewer()] })}>
-              Add reviewer
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
+            </RoleBlock>
+          ))}
+        </div>
+        <Button variant="secondary" size="sm" className="strategy-add" onClick={() => onChange({ ...draft, reviewers: [...draft.reviewers, emptyReviewer()] })}>
+          <Icon name="plus" size={14} />
+          Add reviewer
+        </Button>
+      </EditorSection>
+
+      {draft.mode === 'defend' ? (
+        <RoleBlock className="strategy-defender" title="Defender"
+          description={
+            <>
+              Answers the reviewers&apos; findings on behalf of the implementation. When the <code>review:</code> step names
+              an <code>implementer</code> with a session, that session defends itself (or its fork, when another step may
+              continue it) and these settings are not used; when it has none, a fresh agent with them defends.
+            </>
+          }>
+          <FieldError message={problem?.at === 'defender' ? problem.message : undefined} />
+          <ParticipantFields id="defender" draft={draft.defender} groups={groups} tiers={tiers} problem={problem} at="defender"
+            onChange={(next) => onChange({ ...draft, defender: { ...draft.defender, ...next } })} />
+          <TextOrFile id="defender-prompt" label="Prompt" value={draft.defender.prompt} problem={problem} at="defender.prompt"
+            placeholder="How to defend the implementation — optional"
+            onChange={(prompt) => onChange({ ...draft, defender: { ...draft.defender, prompt } })} />
+        </RoleBlock>
+      ) : null}
+
+      <RoleBlock className="strategy-aggregator" title="Aggregator"
+        description="Consolidates the findings and gives the verdict; in Defend mode decides the contested ones.">
+        <FieldError message={problem?.at === 'aggregator' ? problem.message : undefined} />
+        <ParticipantFields id="aggregator" draft={draft.aggregator} groups={groups} tiers={tiers} problem={problem} at="aggregator"
+          onChange={(next) => onChange({ ...draft, aggregator: { ...draft.aggregator, ...next } })} />
+        <TextOrFile id="aggregator-prompt" label="Prompt" value={draft.aggregator.prompt} problem={problem} at="aggregator.prompt"
+          placeholder="How to weigh the findings — optional"
+          onChange={(prompt) => onChange({ ...draft, aggregator: { ...draft.aggregator, prompt } })} />
+      </RoleBlock>
 
       <LocalProfiles draft={draft} settings={settings} strategy={strategy} problem={problem} onChange={onChange} />
 
@@ -319,8 +282,10 @@ export function StrategyEditor({ draft, settings, strategy, problem, readOnly, n
 
 export const REVIEW_STRATEGY_KIND: StrategyKindUi<StrategyDraft> = {
   title: 'Review strategies',
-  description: <>Who reviews a <code>review:</code> step, with which agent, and how the verdict is reached. A project strategy wins over yours of the same name.</>,
+  description: <>Who reviews a <code>review:</code> step and how the verdict is reached. A project strategy wins over yours of the same name.</>,
+  icon: 'scan-search',
   emptyTitle: 'No review strategies yet',
+  emptyDescription: <>A review strategy names the reviewers of a <code>review:</code> step, their agents and how the verdict is reached.</>,
   layerDir: 'review-strategies',
   namePlaceholder: 'panel',
   api: '/api/review-strategies',
@@ -346,7 +311,6 @@ export function ReviewStrategies(props: {
   /** Сменить стратегию в адресе; `false` — маршрута нет, выбор держится только на экране. */
   readonly onSelectName: (name: string | undefined) => boolean;
   readonly navigate: (href: string) => void;
-  readonly confirm?: (message: string) => boolean;
 }): JSX.Element {
   return <StrategiesPage kind={REVIEW_STRATEGY_KIND} {...props} />;
 }

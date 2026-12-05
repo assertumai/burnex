@@ -71,7 +71,19 @@ export const sections = [
 	{
 		label: 'Guides',
 		translations: { ru: 'Руководства' },
-		items: ['guides/fix-until-green', 'guides/second-opinion', 'guides/discussion', 'guides/backends', 'guides/from-stepcast'],
+		items: [
+			'guides/web-ui',
+			'guides/troubleshooting',
+			'guides/fix-until-green',
+			'guides/second-opinion',
+			'guides/review-gates',
+			'guides/web-product',
+			'guides/matrix',
+			'guides/schedules',
+			'guides/discussion',
+			'guides/backends',
+			'guides/from-stepcast',
+		],
 	},
 ];
 

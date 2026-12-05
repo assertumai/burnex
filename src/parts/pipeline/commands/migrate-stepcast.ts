@@ -253,6 +253,8 @@ export const row = commandRow(
         files: { kind: 'boolean', description: 'сводка по файлам: сколько отсылок в каждом, без строк' },
         json: { kind: 'boolean', description: 'печатать находки машинным JSON' },
       },
+      group: 'plumbing',
+      requiredPositional: 0,
     },
     run: (args, io, env) => runMigrateStepcastCommand(args, io.out, env.cwd),
   },

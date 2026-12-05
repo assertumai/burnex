@@ -83,6 +83,28 @@ describe('ui-pipelines: имя и входы в виде пайплайна', ()
     assert.deepEqual([...(view?.inputs ?? [])], ['item', 'count', 'flag']);
   });
 
+  it('несёт объявления входов для формы запуска и объявленный бюджет; обязательный с перечнем раскрывается', async () => {
+    const { runsRoot, projectRoot, home } = bed();
+    write(
+      projectRoot,
+      'rich.yml',
+      document(
+        'rich',
+        'inputs:\n  lang: { type: string, required: true, enum: [en, ru], description: Язык }\n  n: { type: int, min: 2, required: true }\nbudget: { cost: 3, tokens: 1M, wallclock: 30m }\n',
+      ),
+    );
+    const { config } = resolveConfig({ cwd: home, home, projectPath: null });
+
+    const view = (await buildPipelines(runsRoot, config, { home })).pipelines.find((entry) => entry.file.endsWith('rich.yml'));
+
+    assert.equal(view?.error, undefined);
+    assert.deepEqual(view?.inputFields, [
+      { name: 'lang', type: 'string', required: true, description: 'Язык', enum: ['en', 'ru'] },
+      { name: 'n', type: 'int', required: true, min: 2 },
+    ]);
+    assert.deepEqual(view?.budget, { costUsd: 3, tokens: 1_000_000, wallclockMs: 1_800_000 });
+  });
+
   it('находит все файлы каталога пайплайнов проекта: перечня доска не ведёт', async () => {
     const { runsRoot, projectRoot, home } = bed();
     write(projectRoot, 'one.yml', document('one'));

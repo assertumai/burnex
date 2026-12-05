@@ -125,6 +125,10 @@ export const row = commandRow(
       flags: {
         json: { kind: 'boolean', description: 'печатать тот же состав машинным JSON' },
       },
+      group: 'project',
+      order: 7,
+      summary: 'показать виджеты проекта и их импорты',
+      examples: ['burnex widgets'],
     },
     run: (args, io, env) => runWidgetsCommand(args, io.out, env.cwd),
   },

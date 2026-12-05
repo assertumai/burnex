@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react';
 
+import { Icon } from './icon';
 import { cn } from './utils';
 import './combobox.css';
 
@@ -171,7 +172,7 @@ export function Combobox({
           disabled={disabled}
           onClick={() => (open ? close() : setOpen(true))}
         >
-          ▾
+          <Icon name="chevron-down" size={14} />
         </button>
       </div>
       {open ? (
@@ -201,7 +202,9 @@ export function Combobox({
               onMouseEnter={() => setHighlight(index)}
               onClick={() => select(option)}
             >
-              <span className="sc-combobox-option-check">{option.value === value ? '✓' : ''}</span>
+              <span className="sc-combobox-option-check">
+                {option.value === value ? <Icon name="check" size={13} /> : null}
+              </span>
               <span className="sc-combobox-option-text">
                 <span className="sc-combobox-option-label">{option.label ?? option.value}</span>
                 {option.description === undefined ? null : (

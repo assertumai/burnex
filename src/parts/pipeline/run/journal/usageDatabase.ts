@@ -1,11 +1,45 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import type { DatabaseSync } from 'node:sqlite';
 
 import { USAGE_STORE_FORMAT } from './format.js';
 import { usageDatabasePath, usageStorePath } from './paths.js';
 import { UsageRecordSchema, type UsageRecord } from './schema.js';
 
 const SCHEMA_VERSION = 1;
+
+interface Sqlite {
+  readonly DatabaseSync: typeof DatabaseSync;
+}
+
+let sqlite: Sqlite | undefined;
+
+/**
+ * `node:sqlite` грузится при первом открытии хранилища, а не статическим
+ * импортом: модуль экспериментальный, и Node при его загрузке печатает
+ * `ExperimentalWarning: SQLite…` — статический импорт выводил эти две строки
+ * на каждом вызове CLI, включая `init` и `--help`, которым хранилище не нужно
+ * вовсе. На время загрузки гасится ровно это предупреждение: прочие
+ * предупреждения процесса (в том числе другие экспериментальные) идут прежним
+ * путём.
+ */
+function loadSqlite(): Sqlite {
+  if (sqlite !== undefined) return sqlite;
+  const emitWarning = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...rest: unknown[]): void => {
+    const text = typeof warning === 'string' ? warning : warning.message;
+    const type = typeof warning === 'string' ? rest[0] : warning.name;
+    const typeName = typeof type === 'object' && type !== null ? (type as { type?: unknown }).type : type;
+    if (typeName === 'ExperimentalWarning' && text.includes('SQLite')) return;
+    (emitWarning as (...args: unknown[]) => void).call(process, warning, ...rest);
+  }) as typeof process.emitWarning;
+  try {
+    sqlite = createRequire(import.meta.url)('node:sqlite') as Sqlite;
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+  return sqlite;
+}
 
 export interface UsageStoreReadResult {
   readonly records: ReadonlyMap<string, UsageRecord>;
@@ -161,7 +195,7 @@ function withDatabase<T>(runsRoot: string, action: (db: DatabaseSync) => T): T {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
-  const db = new DatabaseSync(path);
+  const db = new (loadSqlite().DatabaseSync)(path);
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     initialize(db);
@@ -207,7 +241,7 @@ function readOnlyStore(runsRoot: string): UsageStoreReadResult {
     }
   }
   if (existsSync(usageDatabasePath(runsRoot))) {
-    const db = new DatabaseSync(usageDatabasePath(runsRoot), { readOnly: true });
+    const db = new (loadSqlite().DatabaseSync)(usageDatabasePath(runsRoot), { readOnly: true });
     try {
       const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
       if (version > SCHEMA_VERSION) throw new Error(`Unsupported usage database schema version: ${version}`);

@@ -6,6 +6,7 @@ import type { Config } from '../../pipeline/config/resolve.js';
 import { BurnexError } from '../../../kernel/errors.js';
 import { isBuiltinRowFiber, rowScope, type BuiltinRow } from '../../../kernel/load.js';
 import type { Kernel } from '../../../kernel/kernel.js';
+import type { ConfigProblem } from '../configProblem.js';
 import type { KernelCache } from '../pipelines.js';
 import type { PluginsOverview } from '../plugins.js';
 import type { Watcher } from '../daemon/watcher.js';
@@ -40,6 +41,12 @@ export type { ScreenDeclaration, ScreenListing } from './declaration.js';
 /** Окружение демона на вызов обработчика — не из сервиса (design.md, Решение 5). */
 export interface RequestEnv {
   readonly runsRoot: string;
+  /**
+   * Сервис триггеров этого демона (`../triggers/service.ts`) — нет у сервера,
+   * поднятого без него (проверки, встраивание): экран расписаний тогда честно
+   * говорит, что расписания здесь не срабатывают.
+   */
+  readonly triggers?: { readonly startedAt: string };
   readonly watcher: Watcher;
   readonly config: Config | undefined;
   readonly home: string | undefined;
@@ -54,6 +61,8 @@ export interface RequestEnv {
    */
   readonly screens: ReadonlyMap<string, ActiveScreen>;
   readonly buildError: string | undefined;
+  /** Тот же отказ разобранным: файл, место и вид (`../configProblem.ts`). */
+  readonly buildProblem?: ConfigProblem;
   /**
    * Отпечаток страницы, которую отдаёт демон (`../daemon/assets.ts`), —
    * `undefined`, если витрина не собрана. Поток событий шлёт его событием
@@ -69,7 +78,11 @@ export interface RequestEnv {
    * соединение (`ui-daemon`, «Поток событий несёт действующие маршруты и
    * состав экранов»).
    */
-  readonly activeScreens: () => Promise<{ readonly screens: ReadonlyMap<string, ActiveScreen>; readonly buildError: string | undefined }>;
+  readonly activeScreens: () => Promise<{
+    readonly screens: ReadonlyMap<string, ActiveScreen>;
+    readonly buildError: string | undefined;
+    readonly buildProblem?: ConfigProblem;
+  }>;
   /**
    * Действующий состав браузерных строк — тот же, которым гейтится адрес
    * `/plugins/<id>.js` (`src/parts/ui/daemon/server.ts`): строка, отключённая патчем или

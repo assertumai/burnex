@@ -47,6 +47,7 @@
     "test:only": "node --test \"dist/test/**/*.test.js\"",
     "build:ui-test": "node scripts/build-ui-tests.mjs",
     "test:ui": "node --test \"dist/ui-test/**/*.test.js\"",
+    "test:stress": "node scripts/stress-tests.mjs",
     "build:plugin-example": "tsc -p examples/plugins/typed/tsconfig.json",
     "check": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
     "schema": "npm run build:node && node dist/scripts/generate-schema.js"

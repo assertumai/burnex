@@ -283,7 +283,7 @@ export function resolveAgentChoice(input: ResolveAgentChoiceInput): AgentChoice 
       {
         file: agentProfile.profile.file,
         at: `agents.${agentProfile.profile.name}.backend`,
-        hint: describeKnownAgents(config.agents, Object.keys(config.backends)),
+        hint: describeKnownAgents(config.agents, Object.keys(config.backends), agentProfile.profile.backend),
       },
     );
   }

@@ -90,13 +90,20 @@ ctx.slots.contribute(ROOT, {
 Слот приходится описывать не строкой наугад, а значением: имя `@burnex/slots`
 (таблица общих модулей, `docs/plugins.md`) отдаёт `slot()`, виды, типы вклада
 (`Contribution`, `ChainLinkProps`) и дескрипторы встроенных слотов витрины —
-`ROOT`, `NAV`, `NAV_ACTIONS`, `SCREEN`, `SCREEN_FRAME`, `ROUTE_TARGET` (`ui/src/sharedSlots.ts`;
+`ROOT`, `NAV`, `NAV_ACTIONS`, `NAV_BADGE`, `SCREEN`, `SCREEN_FRAME`, `ROUTE_TARGET` (`ui/src/sharedSlots.ts`;
 `ROUTE_TARGET` и навигация из действующей таблицы маршрутов — `docs/routes.md`).
 Вклад в `NAV` (свой вид пункта меню) получает, кроме прежних props, `icon` —
 строку `nav.icon` маршрута — и `compact`: меню свёрнуто в узкую колонку,
 место есть только под значок, а подпись каркас показывает подсказкой по
 атрибуту `data-nav-tip` элемента пункта. `NAV_ACTIONS` — список
 значков-кнопок в подвале меню (так экран «Navigation» даёт вход в себя).
+`NAV_BADGE` — счётчик на пункте меню, слот по ключу: ключ — идентификатор цели
+маршрута (`target.id`), props — те же данные потока, что получают экраны
+(`overview`, `proposals`, `backlog`). Вклад рисует `CountBadge` из
+`@burnex/ui` либо ничего; каркас ставит его в пункт, ведущий к этой цели, и
+отдаёт своему виду пункта (`NAV`) готовым узлом в prop `badge`. Так экран
+«Decisions» сообщает, сколько прогонов ждут ответа, а каркас по-прежнему не
+знает ни одного экрана по имени.
 Дескриптор,
 полученный плагином этим именем, — то же значение, которым пользуется сама
 витрина, а не его копия: `ctx.slots.contribute(SCREEN, { component, key:
@@ -112,7 +119,10 @@ ctx.slots.contribute(ROOT, {
 
 `@burnex/ui` отдаёт компоненты витрины исходниками — Button, Card, Table,
 Dialog, Tabs, Select, Input, Badge, Label, Separator, Alert, Switch, Combobox,
-PageHeader, EmptyState, а также значки `Icon` (имя набора) и `IconValue`
+PageHeader, EmptyState, StatusBadge, StatusIcon, Toaster, ConfirmDialog,
+Tooltip, Kbd, CountBadge, Page, Section, DescriptionList, Skeleton,
+LoadingState, ErrorState, Field, Textarea, Checkbox, SaveBar, Truncate,
+SelectGroup, SelectLabel, а также значки `Icon` (имя набора) и `IconValue`
 (строка формата `nav.icon`) (`ui/src/ui/`) — тем же именем, каким пользуются
 встроенные экраны, и одним экземпляром со страницей: свой React, свой Radix,
 своя тема. API и имена компонентов — шадсновские (shadcn/ui), а вёрстка —
@@ -120,15 +130,98 @@ PageHeader, EmptyState, а также значки `Icon` (имя набора) 
 одним esbuild без прохода компилятора Tailwind, и `class="rounded-md
 bg-primary"` в чужом бандле не значил бы ничего.
 
+**Язык состояния — один.** Статус прогона, работы, шага или пункта очереди
+показывает `StatusBadge`: значок своей формы, слово и цвет, так что цвет не
+единственный носитель смысла. `<StatusBadge status="failed" />` принимает
+статус как он записан в журнале; `statusKind(status)` сводит его к одному из
+состояний `STATUS_KINDS` (`running`, `waiting`, `success`, `failed`,
+`canceled`, `skipped`, `queued`, `blocked`, `unknown`), `statusLabel(status)`
+даёт слово из одного словаря (`STATUS_LABEL`; уточнённый статус называется
+точнее — `Budget exceeded`, `Interrupted`). Незнакомый статус — `unknown` со
+своим словом из журнала, а не чужой цвет. `kind` задаёт состояние явно (прогон
+идёт, но ждёт человека — `kind="waiting"`), `label` заменяет слово, `size="sm"`
+— плотная таблица, `plain` — без подложки. `StatusIcon` — тот же значок без
+слова, для мест, где слово стоит рядом своим элементом; без слова рядом ему
+дают `label`.
+
+**Кнопки трёх ролей.** `variant="primary"` — одно главное действие экрана,
+`secondary` — обычное, `danger` — необратимое. Прежние варианты (`default`,
+`outline`, `ghost`, `destructive`, `link`) остаются.
+
+**Сообщение о сделанном — `toast()`.** `toast({ title, description?, variant?,
+action?, duration?, id? })` показывает плашку в живой области страницы
+(`role="status"`), которую каркас ставит один раз компонентом `Toaster`;
+плагин `Toaster` не рисует. `variant` — `default`, `success`, `error`; отказ
+держится дольше; `duration: 0` — пока не закроют; повтор с тем же `id`
+заменяет прежнюю плашку; `dismissToast(id?)` закрывает одну либо все. Плашка —
+след действия, а не место для ошибки формы: ошибку поля пишут у поля.
+
+**Подтверждение необратимого — `ConfirmDialog`.** `<ConfirmDialog open
+onOpenChange title description confirmLabel onConfirm />`; `variant="danger"`
+(по умолчанию) красит кнопку подтверждения, `busy` запирает окно на время
+запроса. Фокус при открытии стоит на отмене: Enter по привычке не удаляет.
+
+**Подсказка и клавиша.** `Tooltip` показывает пояснение по наведению и по
+фокусу и связывает его с элементом через `aria-describedby` — атрибут `title`
+клавиатуре и касанию не виден. `decorative` — для подсказки, повторяющей имя
+элемента (`aria-label` кнопки-значка). `Kbd` размечает клавишу. `CountBadge`
+— счётчик с подписью для программы чтения; ноль не рисуется.
+
 Токены — те же CSS-переменные, что и у витрины: `--background`, `--foreground`,
 `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`,
-`--destructive`, `--border`, `--input`, `--ring`, `--radius`, и три токена
-шкалы состояний — `--status-running`, `--status-success`, `--status-failed`
-(своя тройка: `--destructive` про опасное действие, а не про отказавший
-прогон). Тёмная тема — системная (`prefers-color-scheme`), и компонент
-`@burnex/ui` берёт цвет только из токенов: плагин, сославшийся на них
-своей вёрсткой, получает ту же палитру и следует теме вместе со страницей,
-даже не импортируя `@burnex/ui`.
+`--destructive`, `--border`, `--input`, `--ring`, `--radius`, и токены шкалы
+состояний — `--status-running`, `--status-waiting`, `--status-success`,
+`--status-failed`, `--status-neutral`, у каждого пара `-bg` для тихой заливки
+(своя шкала: `--destructive` про опасное действие, а не про отказавший
+прогон; янтарный `--status-waiting` занят одним смыслом — «нужен человек»).
+Рядом — шкалы, из которых собрана вёрстка: кегли `--text-xs`…`--text-xl`,
+отступы `--space-1`…`--space-7`, тени `--shadow-1`…`--shadow-3`, слои
+`--z-sticky` < `--z-nav` < `--z-dialog` < `--z-popover` < `--z-toast`,
+длительности `--duration-fast` и `--duration`, шрифты `--font-sans` и
+`--mono`. Шрифты берутся с машины человека: страница не обращается за
+ними к чужому серверу.
+
+**Анатомия экрана.** Экран собирают из одних частей, чтобы все экраны витрины
+читались одинаково (таблица общих модулей версии 6 добавила эти имена):
+
+- `Page` — полоса экрана; `width` — `narrow` (48rem, формы), `default`
+  (68rem), `wide` (90rem, таблицы и доски), `full`. Внутри — `PageHeader`
+  (заголовок, описание одной строкой, не больше одного главного действия) и
+  разделы.
+- `Section` — раздел: `title`, `description`, `count` (число тихой пилюлей),
+  `actions`; рисуется `<section aria-labelledby>` с заголовком `h2`.
+- `DescriptionList` — пары «название — значение» (`items: { term,
+  description, key? }[]`) вместо самодельных сеток.
+- Состояния: `LoadingState` (`label`, `variant` — `list`/`cards`/`form`,
+  `rows`) — скелет, проявляется через 150 мс, чтобы быстрый ответ не мигал;
+  `Skeleton` (`width`, `height`) — отдельная полоска; `ErrorState` (`title`,
+  `description`, `onRetry`, `retryLabel`, `retrying`, `details` — технические
+  подробности под раскрытием, `size`) с `role="alert"`; `EmptyState` принял
+  `icon` (имя набора) и `size` (`default`/`compact`).
+- Формы: `Field` (`label`, `help`, `error`, `required`, `labelAction`,
+  `htmlFor`) — подпись над полем, пояснение под ним, ошибка вместо пояснения;
+  единственному потомку проставляет `id`, `aria-describedby`, `aria-invalid`,
+  `aria-required`. `Textarea`, `Checkbox` (`label`, `description`).
+  `SaveBar` (`dirty`, `busy`, `onSave`, `onDiscard`, `saveLabel`, `note`,
+  `blocked`) — липкая полоса сохранения: «Unsaved changes», «Saving…», «All
+  changes saved».
+- Таблица: `Table` принял `sticky` (липкая шапка), `stack` (строки
+  складываются в карточки уже 48rem; подпись ячейки — из `data-label`) и
+  `density` (`default`/`compact`); `TableRow interactive` — строка целиком
+  кликабельна; `TableHead`/`TableCell numeric` — число по правому краю
+  моноширинными цифрами. `Truncate` (`text`, `maxWidth`, `mono`) — обрезанная
+  строка с полным текстом в подсказке.
+- `SelectGroup`, `SelectLabel` — группы пунктов `Select`.
+
+Тему выбирает человек — системную, светлую или тёмную — в настройках витрины
+(значок шестерёнки в подвале меню); выбор хранится в этом браузере
+(`localStorage`, ключ `burnex.theme`) и применяется до первой отрисовки
+атрибутом `data-theme` на `<html>`. Без выбора тема системная
+(`prefers-color-scheme`). Компонент `@burnex/ui` берёт цвет только из
+токенов: плагин, сославшийся на них своей вёрсткой, получает ту же палитру и
+следует теме вместе со страницей, даже не импортируя `@burnex/ui`. Свой
+`@media (prefers-color-scheme: dark)` в стилях плагина разошёлся бы с выбором
+человека — цвет задают токеном либо `light-dark()`.
 
 ### Откуда берутся типы обоих имён
 
@@ -250,6 +343,17 @@ export default function plugin(ctx: Context): void {
 имя и его принадлежность. Источник событий подменяем параметром
 (`createBrowserKernel({ createEventSource })`) — им пользуются браузерные
 тесты, где `EventSource` нет вовсе.
+
+Сервис честно называет состояние связи (`snapshot.state`): `connecting` — до
+первого события, `live` — поток идёт, `reconnecting` — поток оборвался и
+сервис пробует снова, `offline` — три попытки подряд не удались либо браузер
+сообщил, что сети нет. Переподключается сервис сам, с растущей паузой (1, 2,
+4, 8, 15, 30 секунд); `retryAt` называет момент следующей попытки,
+`lastEventAt` — когда данные обновлялись в последний раз, `retryNow()`
+пробует немедленно. Прежние данные при обрыве остаются на экране, а каркас
+показывает над содержимым полосу «данные могли устареть»; новое соединение
+демон начинает с полного состояния, так что после возврата связи страница
+актуальна без перезагрузки.
 
 Подписан на сервис ровно один компонент — каркас (`Shell`,
 `ui/src/plugins/shell.tsx`): он читает контекст (`useContext(KernelContext)`)

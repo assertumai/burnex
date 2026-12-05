@@ -19,6 +19,7 @@ jobs:
     steps:
       - id: code
         agent: claude
+        prompt: Реализуй изменение.
         context:                 # шаг
           - path: reports/plan.json
             mode: inline

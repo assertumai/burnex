@@ -1,0 +1,37 @@
+# Статическая матрица: работа translate размножается при разборе в экземпляры
+# translate-en, translate-ru, translate-es — по одному на значение входа langs.
+# Каждый экземпляр получает своё дерево (tree: own) и исполняется параллельно;
+# package ждёт все экземпляры и сливает их файлы в своё дерево шагом
+# merge_trees. Модель не вызывается — только скрипты.
+#
+#   burnex run examples/fanout/matrix.yml --input langs=en,de
+version: 1
+kind: pipeline
+name: fanout-matrix
+inputs:
+  langs: { type: string, default: "en,ru,es", description: Языки перевода через запятую }
+budget: { wallclock: 10m }
+workspace: { mode: copy }
+concurrency: 3
+jobs:
+  translate:
+    matrix:
+      lang: ${inputs.langs}
+    workspace: { tree: own }
+    output: { from: count }
+    steps:
+      - id: write
+        run: [sh, -c, 'echo "{\"lang\":\"$0\",\"words\":3}" > strings-$0.json', "${matrix.lang}"]
+        timeout: 1m
+      - id: count
+        run: [sh, -c, 'cat strings-$0.json', "${matrix.lang}"]
+        output_schema: schemas/count.json
+        timeout: 1m
+  package:
+    needs: [translate]
+    steps:
+      - id: collect
+        merge_trees: { from: [translate] }
+      - id: zip
+        run: [sh, -c, 'ls strings-*.json']
+        timeout: 1m

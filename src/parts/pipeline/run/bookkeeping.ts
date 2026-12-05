@@ -22,14 +22,26 @@ export interface BookkeepingScope {
   readonly step?: string;
 }
 
+/**
+ * Сообщить об отказе учёта. Сама запись в журнал — тоже учёт и тоже может
+ * отказать (диск полон, каталог прогона снят): тогда отказ называется в
+ * потоке ошибок и на этом заканчивается. Обещание «учёт не останавливает
+ * исполнение» иначе нарушалось бы ровно там, где оно нужнее всего.
+ */
 function report(scope: BookkeepingScope, operation: string, error: unknown): void {
-  scope.journal.event({
-    kind: 'bookkeeping.failed',
-    operation,
-    ...(scope.job === undefined ? {} : { job: scope.job }),
-    ...(scope.step === undefined ? {} : { step: scope.step }),
-    detail: error instanceof Error ? error.message : String(error),
-  });
+  const detail = error instanceof Error ? error.message : String(error);
+  try {
+    scope.journal.event({
+      kind: 'bookkeeping.failed',
+      operation,
+      ...(scope.job === undefined ? {} : { job: scope.job }),
+      ...(scope.step === undefined ? {} : { step: scope.step }),
+      detail,
+    });
+  } catch (journalError) {
+    const reason = journalError instanceof Error ? journalError.message : String(journalError);
+    process.stderr.write(`burnex: отказ учёта «${operation}» не записан в журнал (${reason}): ${detail}\n`);
+  }
 }
 
 /** Синхронная операция учёта. Исключение превращается в запись журнала. */

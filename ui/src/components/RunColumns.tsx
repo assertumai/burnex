@@ -1,10 +1,10 @@
 import { useEffect, useState, type JSX } from 'react';
-import { Button } from '@burnex/ui';
+import { Button, Checkbox } from '@burnex/ui';
 
 export const RUN_COLUMNS = [
   ['project', 'Project'], ['name', 'Name'], ['status', 'Status'],
   ['description', 'Description'], ['result', 'Result'], ['startedAt', 'Started'],
-  ['duration', 'Duration'], ['cost', 'Cost'], ['tokens', 'Tokens'],
+  ['duration', 'Duration'], ['cost', 'Est. cost'], ['tokens', 'Tokens'],
 ] as const;
 export type RunColumn = (typeof RUN_COLUMNS)[number][0];
 export const RUN_COLUMNS_STORAGE_KEY = 'burnex.runs.hiddenColumns.v1';
@@ -42,12 +42,9 @@ export function RunColumns({ hidden, setHidden }: {
       <fieldset className="run-columns-menu">
         <legend>Visible columns</legend>
         {RUN_COLUMNS.map(([key, label]) => (
-          <label key={key}>
-            <input type="checkbox" checked={!hidden.includes(key)}
-              disabled={!hidden.includes(key) && hidden.length === RUN_COLUMNS.length - 1}
-              onChange={(event) => setHidden(event.target.checked ? hidden.filter((item) => item !== key) : [...hidden, key])} />
-            {label}
-          </label>
+          <Checkbox key={key} label={label} checked={!hidden.includes(key)}
+            disabled={!hidden.includes(key) && hidden.length === RUN_COLUMNS.length - 1}
+            onChange={(event) => setHidden(event.target.checked ? hidden.filter((item) => item !== key) : [...hidden, key])} />
         ))}
         <Button size="sm" variant="ghost" onClick={() => setHidden([])}>Show all</Button>
       </fieldset>

@@ -11,8 +11,9 @@ import type { ParsedArgs } from '../../../kernel/cli/args.js';
  * она не работает. Отказ здесь заставлял бы писать проверку перед вызовом.
  *
  * Агент launchd выгружается первым: пока он загружен, `KeepAlive` поднимал бы
- * убитый демон заново. Демон агента pid-файла не пишет, поэтому «остановлена»
- * говорит и выгрузка.
+ * убитый демон заново. Запись `ui.pid` демон пишет сам в любом режиме
+ * (`up --foreground` тоже), но «остановлена» говорит и выгрузка: запись
+ * демона прежней версии под агентом могла отсутствовать.
  */
 export function runDownCommand(
   args: ParsedArgs,
@@ -48,6 +49,9 @@ export const row = commandRow(
           description: 'заодно убрать автозапуск через launchd (только macOS)',
         },
       },
+      group: 'observe',
+      order: 7,
+      examples: ['burnex down'],
     },
     run: (args, io, env) => runDownCommand(args, io.out, env.cwd),
   },

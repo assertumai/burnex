@@ -5,7 +5,9 @@ description: Ready-made pipelines from the examples/ directory and what each one
 
 import { LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-All examples live in [examples/](https://github.com/assertumai/burnex/tree/main/examples) and pass `burnex lint`. Run one with `burnex run examples/<name>/burnex.yml` from the project root.
+All examples live in [examples/](https://github.com/assertumai/burnex/tree/main/examples) and pass `burnex lint` — some only with an input or a backend plugin, as [examples/README.md](https://github.com/assertumai/burnex/blob/main/examples/README.md) lists. Run one with `burnex run examples/<name>/burnex.yml` from the project root.
+
+Larger ready-made pipelines ship as templates rather than examples: `burnex init --list-templates` lists them, and `burnex init --template <name>` unpacks one into your project — see [First run](/burnex/en/start/first-run/#start-from-a-template).
 
 <CardGrid>
 	<LinkCard
@@ -37,6 +39,16 @@ All examples live in [examples/](https://github.com/assertumai/burnex/tree/main/
 		title="acceptance — an until loop"
 		description="A deterministic loop: exactly two iterations, with the run log verified by a script."
 		href="https://github.com/assertumai/burnex/tree/main/examples/acceptance"
+	/>
+	<LinkCard
+		title="preview — a service and a live preview"
+		description="A job service serves a preview on a free port; the run waits for a human, and the preview stays up while they decide. No model calls."
+		href="https://github.com/assertumai/burnex/tree/main/examples/preview"
+	/>
+	<LinkCard
+		title="fanout — matrix, step outputs, expressions"
+		description="A static matrix over a comma-separated input, passing one step's output to the next, and conditions with in, contains and len. Scripts only."
+		href="https://github.com/assertumai/burnex/tree/main/examples/fanout"
 	/>
 	<LinkCard
 		title="packages and plugins — extending burnex"

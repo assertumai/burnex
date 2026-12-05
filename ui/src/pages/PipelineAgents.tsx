@@ -1,6 +1,17 @@
 import { useState, type JSX } from 'react';
 
-import { Button, Combobox, Input } from '@burnex/ui';
+import {
+  Button,
+  Combobox,
+  Input,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@burnex/ui';
 import type {
   AgentEntryView,
   PipelineAgentOrigin,
@@ -10,6 +21,8 @@ import type {
   PipelineModelOrigin,
   Settings,
 } from '../api';
+import { configSourceLabel } from '../format';
+import './pipelineAgents.css';
 
 /**
  * Выбор агента, модели и effort пользователем на экране Pipelines
@@ -19,7 +32,7 @@ import type {
  */
 
 function tierLayerLabel(layer: string, file: string | undefined): string {
-  return file === undefined ? layer : `${layer} · ${file}`;
+  return file === undefined ? layer : `${layer} · ${configSourceLabel(file)}`;
 }
 
 /**
@@ -45,10 +58,10 @@ export function modelOriginLabel(origin: PipelineModelOrigin): string {
       case 'pipeline':
         return 'pipeline default';
       case 'config':
-        return `settings · ${origin.file}`;
+        return `settings · ${configSourceLabel(origin.file)}`;
       case 'pipeline_agents':
       case 'step_agents':
-        return `${origin.layer} · ${origin.file}`;
+        return `${origin.layer} · ${configSourceLabel(origin.file)}`;
       case 'backend':
         return `backend model ${origin.backend}`;
       case 'none':
@@ -77,10 +90,10 @@ function effortLayerLabel(origin: PipelineEffortOrigin): string {
     case 'pipeline':
       return 'pipeline effort';
     case 'config':
-      return `effort settings · ${origin.file}`;
+      return `effort settings · ${configSourceLabel(origin.file)}`;
     case 'pipeline_agents':
     case 'step_agents':
-      return `effort ${origin.layer} · ${origin.file}`;
+      return `effort ${origin.layer} · ${configSourceLabel(origin.file)}`;
     case 'none':
       return 'model default effort';
   }
@@ -102,7 +115,7 @@ function agentLayerLabel(origin: PipelineAgentOrigin): string {
       return 'default agent';
     case 'pipeline_agents':
     case 'step_agents':
-      return `agent ${origin.layer} · ${origin.file}`;
+      return `agent ${origin.layer} · ${configSourceLabel(origin.file)}`;
   }
 }
 
@@ -180,6 +193,12 @@ export function selectionPatch(
 
 export type ApplySelection = (target: PipelineAgentTarget, selection: PipelineAgentSelection | null) => void;
 
+/** Пункт «не задано» списка выбора: пустой строки значением Radix Select не принимает. */
+const NOT_SET = '__not_set__';
+
+const fromSelect = (value: string): string => (value === NOT_SET ? '' : value);
+const toSelect = (value: string): string => (value === '' ? NOT_SET : value);
+
 /**
  * Выбор агента, tier или модели и effort для пайплайна либо шага. Выбор tier
  * очищает поле модели и наоборот: слой выбирает модель целиком, и демон снимает
@@ -201,82 +220,104 @@ export function AgentSelector({
   const [draft, setDraft] = useState<SelectionDraft>(draftOf(entry));
   const patch = selectionPatch(entry, draft);
   const id = [target.pipeline, target.job, target.step].filter((part) => part !== undefined).join('-');
+  // Значение записи, которого нет среди вариантов (бэкенд отключён), остаётся выбранным пунктом списка бэкендов.
+  const profiles = [...new Set(choices.profiles)];
+  const known = draft.agent === '' || profiles.includes(draft.agent) || choices.agents.includes(draft.agent);
+  const backends = [...new Set([...choices.agents, ...(known ? [] : [draft.agent])])].filter((name) => !profiles.includes(name));
 
   return (
     <div className="agent-select">
-      <label className="agent-select-field">
-        <span className="small dim">agent</span>
-        <select
-          aria-label={`agent ${id}`}
-          value={draft.agent}
-          disabled={busy}
-          onChange={(event) => setDraft({ ...draft, agent: event.target.value })}
-        >
-          <option value="">— not set —</option>
-          <optgroup label="profiles">
-            {choices.profiles.map((name) => (
-              <option key={`profile-${name}`} value={name}>
-                {name}
-              </option>
-            ))}
-          </optgroup>
-          <optgroup label="backends">
-            {choices.agents.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </optgroup>
-        </select>
-      </label>
-      <label className="agent-select-field">
-        <span className="small dim">tier</span>
-        <select
-          aria-label={`tier ${id}`}
-          value={draft.tier}
-          disabled={busy}
-          onChange={(event) =>
-            setDraft({ ...draft, tier: event.target.value, model: event.target.value === '' ? draft.model : '' })
-          }
-        >
-          <option value="">— not set —</option>
-          {choices.tiers.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
       <div className="agent-select-field">
-        <span className="small dim">model</span>
+        <label className="agent-select-label" htmlFor={`agent-${id}`}>
+          Agent
+        </label>
+        <Select value={toSelect(draft.agent)} disabled={busy} onValueChange={(value) => setDraft({ ...draft, agent: fromSelect(value) })}>
+          <SelectTrigger id={`agent-${id}`} aria-label={`agent ${id}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NOT_SET}>Not set</SelectItem>
+            <SelectGroup>
+              <SelectLabel>Profiles</SelectLabel>
+              {profiles.map((name) => (
+                <SelectItem key={`profile-${name}`} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+            <SelectGroup>
+              <SelectLabel>Backends</SelectLabel>
+              {backends.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="agent-select-field">
+        <label className="agent-select-label" htmlFor={`tier-${id}`}>
+          Tier
+        </label>
+        <Select
+          value={toSelect(draft.tier)}
+          disabled={busy}
+          onValueChange={(raw) => {
+            const value = fromSelect(raw);
+            setDraft({ ...draft, tier: value, model: value === '' ? draft.model : '' });
+          }}
+        >
+          <SelectTrigger id={`tier-${id}`} aria-label={`tier ${id}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NOT_SET}>Not set</SelectItem>
+            {[...new Set([...choices.tiers, ...(draft.tier === '' ? [] : [draft.tier])])].map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="agent-select-field agent-select-field--wide">
+        <label className="agent-select-label" htmlFor={`model-${id}`}>
+          Model
+        </label>
         <Combobox
           id={`model-${id}`}
           mono
           allowCustom
           value={draft.model}
           options={choices.models.map((value) => ({ value }))}
-          placeholder="model name"
+          placeholder="Not set"
           emptyText="No known model matches — the typed name is used as is"
           disabled={busy}
           onChange={(value) => setDraft({ ...draft, model: value, tier: value.trim() === '' ? draft.tier : '' })}
         />
       </div>
-      <label className="agent-select-field">
-        <span className="small dim">effort</span>
+      <div className="agent-select-field">
+        <label className="agent-select-label" htmlFor={`effort-${id}`}>
+          Effort
+        </label>
         <Input
+          id={`effort-${id}`}
           aria-label={`effort ${id}`}
           value={draft.effort}
-          placeholder="effort"
+          placeholder="Not set"
           disabled={busy}
           onChange={(event) => setDraft({ ...draft, effort: event.target.value })}
         />
-      </label>
-      <Button size="sm" disabled={busy || patch === undefined} onClick={() => patch !== undefined && onApply(target, patch)}>
-        Apply
-      </Button>
-      <Button size="sm" variant="ghost" disabled={busy || entry === undefined} onClick={() => onApply(target, null)}>
-        Clear
-      </Button>
+      </div>
+      <div className="agent-select-actions">
+        <Button size="sm" variant="secondary" disabled={busy || patch === undefined} onClick={() => patch !== undefined && onApply(target, patch)}>
+          Apply
+        </Button>
+        <Button size="sm" variant="ghost" disabled={busy || entry === undefined} onClick={() => onApply(target, null)}>
+          Clear
+        </Button>
+      </div>
     </div>
   );
 }

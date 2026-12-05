@@ -274,8 +274,8 @@ steps:
       'burnex.yml': `
 kind: pipeline
 inputs:
-  count: { type: int }
-  flag: { type: bool }
+  count: { type: int, required: true }
+  flag: { type: bool, required: true }
 jobs:
   build:
     steps:
@@ -4550,7 +4550,7 @@ jobs:
       `
 kind: job
 params:
-  retries: { type: int }
+  retries: { type: int, required: true }
 steps:
   - id: c
     script: cleanup.py

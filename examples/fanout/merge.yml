@@ -1,0 +1,45 @@
+# Веер и сбор внутри прогона: setup пишет базовый файл строк, матрица
+# translate пишет по файлу на язык — каждый экземпляр в своём дереве и
+# параллельно, — а collect сливает деревья экземпляров в основное дерево
+# шагом merge_trees и проверяет, что видит все файлы. Модель не вызывается.
+#
+# Дерево прогона строится от HEAD: запускайте из репозитория git с коммитом.
+#
+#   burnex run examples/fanout/merge.yml --input langs=ru,de,fr
+#
+# Экземпляры, правящие один и тот же файл, при слиянии столкнутся: шаг
+# merge откажет, назвав файл и оба дерева, и вернёт дерево collect в
+# состояние до слияния. Поэтому каждый язык пишет свой файл.
+version: 1
+kind: pipeline
+name: fanout-merge
+inputs:
+  langs: { type: string, default: "ru,de,fr", description: Языки через запятую }
+budget: { wallclock: 10m }
+workspace: { mode: worktree }
+concurrency: 3
+jobs:
+  setup:
+    steps:
+      - id: base
+        run: [sh, -c, 'mkdir -p fanout-locales && echo "{\"hello\":\"Hello\"}" > fanout-locales/en.json']
+        timeout: 1m
+
+  translate:
+    matrix:
+      lang: ${inputs.langs}
+    needs: [setup]
+    workspace: { tree: own }
+    steps:
+      - id: write
+        run: [sh, -c, 'echo "{\"hello\":\"$0\"}" > fanout-locales/$0.json', "${matrix.lang}"]
+        timeout: 1m
+
+  collect:
+    needs: [translate]
+    steps:
+      - id: merge
+        merge_trees: { from: [translate] }
+      - id: check
+        run: [sh, -c, 'ls fanout-locales && test "$(ls fanout-locales | wc -l)" -gt 1']
+        timeout: 1m

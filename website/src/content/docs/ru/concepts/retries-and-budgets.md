@@ -51,6 +51,23 @@ budget:
 
 `burnex lint` предупреждает о цикле без бюджета и печатает худший случай: `Σ (бюджет шага × attempts) × max_iterations × attempts работы`.
 
+## Когда отказывает бэкенд
+
+Не каждый отказ — вина агента. Отказ бэкенда движок относит к классу, и у каждого класса свой исход:
+
+| Класс | Что это | Что делает прогон |
+|---|---|---|
+| `rate_limit` | исчерпано окно лимита подписки | ждёт сброса при `on_exceed: wait`, иначе останавливается |
+| `transient` | перегрузка или 5xx сервера, обрыв соединения, DNS | повторяет шаг после пауз 5, 10, 20, 40, 80 секунд; после пятой — отказ с кодом возврата 4 |
+| `unauthenticated` | CLI не вошёл в аккаунт | останавливается сразу, код возврата 4 |
+| `context_overflow`, `invalid_request` | запрос в таком виде не пройдёт | останавливается сразу: тот же вход отказал бы так же |
+
+Повтор после `transient` не расходует `attempts.max`; пауза входит в `wallclock` и пишется в журнал событием `backend.waiting`.
+
+## Тишина
+
+Шаг, молчащий дольше `defaults.stall_timeout`, получает событие `step.stalled`. По умолчанию этим всё и ограничивается (`stall_action: notify`); с `defaults.stall_action: kill` в конфигурации молчащий агентский вызов снимается, его попытка отказывает, и `attempts` может её повторить. Командные шаги за молчание не снимаются никогда — тихая сборка в порядке вещей. Зависший CLI ничего не тратит, поэтому наверняка его ограничивает только `timeout` шага.
+
 ## В справочнике
 
-[attempts](/burnex/ru/reference/pipeline-format/#attempts), [until](/burnex/ru/reference/pipeline-format/#until), [loops](/burnex/ru/reference/pipeline-format/#loops), [бюджет](/burnex/ru/reference/pipeline-format/#бюджет), [расход прогона](/burnex/ru/reference/run-layout/#расход).
+[отказы бэкенда](/burnex/ru/reference/pipeline-format/#порядок-и-отказы), [таймауты](/burnex/ru/reference/pipeline-format/#таймауты), [attempts](/burnex/ru/reference/pipeline-format/#attempts), [until](/burnex/ru/reference/pipeline-format/#until), [loops](/burnex/ru/reference/pipeline-format/#loops), [бюджет](/burnex/ru/reference/pipeline-format/#бюджет), [расход прогона](/burnex/ru/reference/run-layout/#расход).

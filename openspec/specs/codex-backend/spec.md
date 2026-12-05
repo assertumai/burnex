@@ -57,22 +57,22 @@ TBD - created by archiving change codex-backend-adapter. Update Purpose after ar
 
 ### Requirement: Перевод политики доступа Codex
 
-Адаптер SHALL переводить `permissions.mode` в `-c sandbox_mode="<режим>"`, принимая ровно словарь CLI: `read-only`, `workspace-write`, `danger-full-access`. Значение вне словаря, а также непустые `permissions.allow` или `permissions.deny` MUST давать отказ из сборки запуска, называющий бэкенд, объявление и причину. Без объявленного режима флаг песочницы MUST NOT передаваться. Возможность жёсткого режима MUST объявляться отсутствующей.
+Адаптер SHALL переводить `permissions.mode` в `-c sandbox_mode="<режим>"`, принимая ровно словарь CLI: `read-only`, `workspace-write`, `danger-full-access`. Значение вне словаря MUST давать отказ из сборки запуска, называющий бэкенд, объявление и причину. Непустые `permissions.allow` и `permissions.deny` и `enforce: strict` адаптер временно (до реализации пооперационных списков) MUST принимать, не меняя запуск, и MUST называть их непринятыми (`ignoredPermissions`), чтобы прогон сообщил о них событием `backend.degraded`. Без объявленного режима флаг песочницы MUST NOT передаваться. Возможность жёсткого режима MUST объявляться отсутствующей.
 
 #### Scenario: Режим переводится
 
 - **WHEN** действующая политика шага объявляет `mode: workspace-write`
 - **THEN** запуск содержит `-c sandbox_mode="workspace-write"`
 
-#### Scenario: Списки не переводятся
+#### Scenario: Списки не переводятся, и это видно
 
 - **WHEN** действующая политика шага объявляет `allow` или `deny`
-- **THEN** сборка запуска отказывает с сообщением, называющим `codex`, объявленные списки и то, что у CLI нет пооперационных списков доступа
+- **THEN** запуск собирается без них, а прогон до первого шага пишет `backend.degraded` с `capability: permissions`, называя непринятые поля
 
-#### Scenario: Жёсткий режим не поддержан
+#### Scenario: Жёсткий режим принят, но не действует
 
 - **WHEN** шаг на бэкенде `codex` объявляет `enforce: strict`
-- **THEN** прогон отказывает до первой работы, называя шаг и неподдержанную возможность
+- **THEN** прогон не отказывает, а `enforce: strict` назван среди непринятых полей в `backend.degraded`
 
 ### Requirement: Перевод объявления MCP-серверов Codex
 
@@ -114,7 +114,7 @@ TBD - created by archiving change codex-backend-adapter. Update Purpose after ar
 
 ### Requirement: Расход и отказы Codex
 
-Адаптер SHALL отдавать расход одним событием на `turn.completed`: `tokens_in = input_tokens − cached_input_tokens` (не ниже нуля), `cache_read = cached_input_tokens`, `cache_write = cache_write_input_tokens`, `tokens_out = output_tokens`; стоимость и окна лимитов MUST оставаться несообщёнными. Отказ турна SHALL классифицироваться по коду `status` из JSON внутри сообщения: 429 — исчерпание лимита, 401 и 403 — отказ аутентификации, иной код — отказ без класса; без разборного кода — по закрытому перечню формулировок. Сообщение CLI MUST сохраняться как есть. Момент сброса MUST заполняться только из полей ответа, если они есть.
+Адаптер SHALL отдавать расход одним событием на `turn.completed`: `tokens_in = input_tokens − cached_input_tokens` (не ниже нуля), `cache_read = cached_input_tokens`, `cache_write = cache_write_input_tokens`, `tokens_out = output_tokens`; стоимость и окна лимитов MUST оставаться несообщёнными. Отказ турна SHALL классифицироваться по коду `status` из JSON внутри сообщения общими правилами классов отказа (429 — `rate_limit`; 401 и 403 — `unauthenticated`; 408 и 5xx — `transient`; 413 — `context_overflow`; 400, 404 и 422 — `context_overflow` либо `invalid_request`), иной код — отказ без класса; без разборного кода — по закрытому перечню формулировок. Запись `error` — уведомление CLI, за которым может следовать его собственный повтор: по тексту без кода она MUST NOT давать `transient` и `context_overflow`, их называет только завершающая `turn.failed` либо вывод упавшего процесса. Сообщение CLI MUST сохраняться как есть. Момент сброса MUST заполняться только из полей ответа, если они есть, и MUST NOT заполняться моментом, который уже прошёл.
 
 #### Scenario: Расход турна
 
@@ -126,10 +126,15 @@ TBD - created by archiving change codex-backend-adapter. Update Purpose after ar
 - **WHEN** `turn.failed` несёт сообщение с `"status":429`
 - **THEN** попытка отклоняется классифицированным отказом `rate_limit` с сообщением CLI как есть
 
-#### Scenario: Ошибка без класса
+#### Scenario: Некорректный запрос
 
-- **WHEN** `turn.failed` несёт сообщение с `"status":400`
-- **THEN** попытка отклоняется как отказ бэкенда без класса, и повтор идёт штатным порядком попыток
+- **WHEN** `turn.failed` несёт сообщение с `"status":400`, не называющее переполнение окна контекста
+- **THEN** попытка отклоняется классифицированным отказом `invalid_request` и не повторяется
+
+#### Scenario: Момент сброса в прошлом
+
+- **WHEN** отказ по лимиту несёт `resets_at`, который раньше текущего времени
+- **THEN** отказ классифицирован как `rate_limit` без момента сброса
 
 ### Requirement: Возможности и умолчания адаптера Codex
 

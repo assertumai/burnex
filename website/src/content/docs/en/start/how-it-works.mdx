@@ -23,7 +23,7 @@ flowchart TD
   J --> M["next job"]
 ```
 
-## Five ideas
+## Six ideas
 
 **Control flow is deterministic.** The engine computes job order (`needs`), conditions (`if`, `on: failure`), parallelism, retries, and spend caps from the graph. The agent does what the current step asks and returns the result — it doesn't decide which step comes next.
 
@@ -31,12 +31,15 @@ flowchart TD
 
 **Retries are bounded.** `attempts` retries a step, `until` retries the whole job until a check like `npm test` passes. Both are capped by the number of attempts and by a budget of tokens, money, and time. More in [Retries and budgets](/burnex/en/concepts/retries-and-budgets/).
 
-**Jobs exchange files; steps within a job share a conversation.** Each job returns one JSON, which is automatically added to the context of downstream agent jobs. Agent steps in the same job share a session by default. More in [Context](/burnex/en/concepts/context/).
+**Jobs exchange files; steps within a job share a conversation.** Each job returns one JSON, which is automatically added to the context of downstream agent jobs; inside a job, a later step reads an earlier step's structured output as `${steps.<id>.output.<field>}`. Agent steps in the same job share a session by default. More in [Context](/burnex/en/concepts/context/).
 
-**Nothing is hidden.** `burnex context` shows what a step will see, `burnex config` shows where each setting came from, the run log keeps the prompt, output, and spend of every attempt, and `burnex up` shows all of it in the browser. More in [Runs](/burnex/en/concepts/runs/).
+**Nothing is hidden.** `burnex doctor` checks the environment, `burnex context` shows what a step will see, `burnex config` shows where each setting came from, the run log keeps the prompt, output, and spend of every attempt, and `burnex up` shows all of it in the browser. More in [Runs](/burnex/en/concepts/runs/).
+
+**A run is a record you can continue.** A failed, stopped, or interrupted run is not lost: `burnex resume` starts a new run that reuses every step whose inputs haven't changed. A run whose process died (a killed terminal, a reboot) is recognised as interrupted the next time anyone looks at it. More in [When a run goes wrong](/burnex/en/guides/troubleshooting/).
 
 ## What's next
 
 - [Pipeline and jobs](/burnex/en/concepts/pipeline/) — what `burnex.yml` is made of.
 - [Step kinds](/burnex/en/concepts/steps/) — `run`, `agent`, `review`, `discuss`, `decision`, and more.
 - [Agents and roles](/burnex/en/concepts/agents/) — Claude, Codex, and Cursor in one pipeline.
+- [Working in the web UI](/burnex/en/guides/web-ui/) — Home, Runs, the run page, decisions, launching.

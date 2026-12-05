@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
@@ -17,7 +17,7 @@ import { findStepDir, readEvents, readStatus } from '../src/parts/pipeline/run/j
 import { jobDir } from '../src/parts/pipeline/run/journal/paths.js';
 import { runPipeline, type RunResult } from '../src/parts/pipeline/run/runner.js';
 import { isRetryableJobOutcome, type JobOutcome } from '../src/parts/pipeline/run/scheduler.js';
-import { gitCommit, gitInit, makeProject, testBaseEnv, type Project } from './helpers.js';
+import { gitCommit, gitInit, makeProject, testBaseEnv, waitFor, type Project } from './helpers.js';
 import { tempDir } from './tmp.js';
 
 /** Проект в репозитории git: откат дерева требует якоря с содержимым. */
@@ -32,8 +32,8 @@ async function run(
   project: Project,
   backends: Readonly<Record<string, FakeBackend>> = {},
   signal?: AbortSignal,
+  runsRoot = tempDir('runs-'),
 ): Promise<RunResult> {
-  const runsRoot = tempDir('runs-');
   return runPipeline({
     expanded: expandPipeline({ pipelinePath: project.path('burnex.yml'), config: project.config }),
     config: { ...project.config, runs: { ...project.config.runs, root: runsRoot } },
@@ -65,6 +65,13 @@ function attemptEvents(result: RunResult, job: string): string[] {
 
 /** Журнал вне дерева: переживает откат и копит строки по всем попыткам. */
 const LOG = '"$BURNEX_RUN_DIR/attempts.log"';
+
+/** Журналы попыток всех прогонов под корнем — пока прогон идёт, его каталог заранее не известен. */
+function attemptsLogsUnder(runsRoot: string): string[] {
+  return readdirSync(runsRoot, { recursive: true, encoding: 'utf8' })
+    .filter((path) => basename(path) === 'attempts.log')
+    .map((path) => join(runsRoot, path));
+}
 
 const FLAKY = `
 version: 1
@@ -386,9 +393,18 @@ jobs:
         expect: [{ exit_code: 0 }]
 `,
     });
+    // Отмена — когда попытка уже идёт: её строка в журнале попыток и есть
+    // свидетельство, что процесс шага запущен. Отмена по таймеру под нагрузкой
+    // опережала запуск — и тест падал на отсутствии журнала, а не на повторе.
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 500).unref();
-    const result = await run(project, {}, controller.signal);
+    const runsRoot = tempDir('runs-');
+    const pending = run(project, {}, controller.signal, runsRoot);
+    await waitFor(
+      () => attemptsLogsUnder(runsRoot).some((path) => readFileSync(path, 'utf8') === '1\n'),
+      'первая попытка шага записала свою строку',
+    );
+    controller.abort();
+    const result = await pending;
 
     assert.equal(result.status, 'canceled');
     const work = jobOf(result, 'work');

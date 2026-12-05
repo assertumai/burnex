@@ -39,10 +39,13 @@ export type {
   SecretProviderInput,
   SecretProviderRegistrar,
   StepKindContribution,
+  StepKindDecisionChoice,
   StepKindDecisionRequest,
   StepKindDecisionResult,
   StepKindDecisions,
   StepKindDocumentForm,
+  StepKindEvidence,
+  StepKindEvidenceProblem,
   StepKindInput,
   StepKindLog,
   StepKindOutcome,
@@ -70,6 +73,7 @@ export type {
   BackendCapabilities,
   BackendEffort,
   BackendEvent,
+  BackendFailure,
   BackendModel,
   BackendRefusal,
   BackendRefusalClass,
@@ -80,6 +84,13 @@ export type {
 } from './backend/types.js';
 
 export { describeRefusal, emptyUsage, mergeUsage, structuredOutputMode, sumUsage } from './backend/types.js';
+
+/**
+ * Общая классификация отказа бэкенда по коду состояния и тексту ошибки:
+ * временный сбой и переполнение окна контекста называются одними словами у
+ * всех CLI, и адаптер плагина не обязан переписывать перечень у себя.
+ */
+export { classifyFailureOutput, classifyFailureStatus, classifyFailureText } from './backend/failure.js';
 
 /**
  * Правила слияния политики доступа шага с политикой из конфигурации бэкенда.

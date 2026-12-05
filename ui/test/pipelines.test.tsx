@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { savePipelineAgent, type PipelineJobView, type PipelinesOverview, type PipelineView } from '../src/api';
-import { JobCard } from '../src/pages/Pipelines';
+import { JobCard, PipelineCard } from '../src/pages/Pipelines';
 import {
   agentChoices,
   draftOf,
@@ -124,8 +124,9 @@ describe('ui-pipelines: выбор агента на карточке шага',
   it('у агентского шага есть поля выбора с вариантами из настроек, у остальных нет', () => {
     const agent = renderToStaticMarkup(<JobCard job={jobOf({})} pipeline="p" choices={CHOICES} onApply={() => undefined} />);
     assert.match(agent, /aria-label="agent p-implement-code"/);
-    assert.match(agent, /<option value="codex">codex<\/option>/);
-    assert.match(agent, /<option value="deep">deep<\/option>/);
+    // Поля — выбор библиотеки с подписью над полем; варианты раскрывает список, а не родной <select>.
+    assert.match(agent, /<label class="agent-select-label" for="agent-p-implement-code">Agent<\/label>/);
+    assert.match(agent, /aria-label="tier p-implement-code"/);
     assert.match(agent, />Apply</);
 
     const run: PipelineJobView = { ...jobOf({}), steps: [{ id: 'build', kind: 'run', command: 'make' }] };
@@ -194,5 +195,39 @@ describe('ui-pipelines: правка записи из черновика', () =
     assert.match(entryMarkLabel('shadowed_by_project', 'force'), /project file/);
     assert.match(entryMarkLabel('no_agent_steps', 'force'), /no agent steps/);
     assert.doesNotMatch(entryMarkLabel('no_agent_steps', 'force'), /loses to the pipeline document/);
+  });
+});
+
+describe('ui-pipelines: запуск с карточки пайплайна', () => {
+  const view = {
+    projectKey: 'proj', projectPath: '/proj', file: 'p.yml', name: 'nightly', inputs: [], envNames: [], shadow: { ready: true },
+    jobs: [jobOf({})],
+  } as PipelineView;
+  const card = (extra: Partial<Parameters<typeof PipelineCard>[0]> = {}): string =>
+    renderToStaticMarkup(
+      <PipelineCard pipeline={view} runs={[]} runsKnown navigate={() => undefined} busy={false} onApply={() => undefined} {...extra} />,
+    );
+
+  it('у разбирающегося пайплайна есть кнопка запуска, названная его именем', () => {
+    assert.match(card({ onRun: () => undefined }), /<button[^>]*aria-label="Run nightly"[^>]*>.*?Run…<\/button>/s);
+  });
+
+  it('без обработчика кнопки нет', () => {
+    assert.doesNotMatch(card(), /aria-label="Run nightly"/);
+  });
+
+  it('сломанный пайплайн запустить нельзя: кнопки нет', () => {
+    const broken = renderToStaticMarkup(
+      <PipelineCard
+        pipeline={{ ...view, error: 'jobs: expected a mapping' }}
+        runs={[]}
+        runsKnown
+        navigate={() => undefined}
+        busy={false}
+        onApply={() => undefined}
+        onRun={() => undefined}
+      />,
+    );
+    assert.doesNotMatch(broken, /aria-label="Run nightly"/);
   });
 });

@@ -180,8 +180,26 @@ export interface SeedRunOptions {
 }
 
 /**
+ * Запись о владельце идущего прогона — процесс самого теста: он жив, пока тест
+ * идёт, и прогон с такой записью читатели не сочтут оборванным.
+ */
+export function liveOwner(): Pick<RunManifest, 'started_at' | 'pid'> {
+  return { started_at: new Date().toISOString(), pid: process.pid };
+}
+
+/** Тест не назвал ни владельца прогона, ни момент его старта. */
+function ownerUnspecified(manifest: Partial<RunManifest> | undefined): boolean {
+  return manifest === undefined || (!('pid' in manifest) && !('started_at' in manifest));
+}
+
+/**
  * Записать прогон на диск так, как это делает движок: манифест, состояние,
  * сводка расхода, лок и артефакты. Тесты витрины и уборки читают именно их.
+ *
+ * Идущий прогон (`status: 'running'`) по умолчанию принадлежит процессу
+ * теста — движок записывает владельца всегда, а прогон без живого владельца
+ * читатели дописывают отказом (`reconcileRun`). Тест, которому нужен
+ * оборванный или безымянный прогон, называет `pid` или `started_at` сам.
  */
 export function seedRun(
   runsRoot: string,
@@ -208,6 +226,7 @@ export function seedRun(
     backends: {},
     started_at: '2026-08-01T00:00:00.000Z',
     finished_at: '2026-08-01T00:05:00.000Z',
+    ...(status === 'running' && ownerUnspecified(options.manifest) ? liveOwner() : {}),
     ...options.manifest,
   });
 
@@ -294,4 +313,47 @@ export function asAgent(step: Step): AgentStep {
 export function asScript(step: Step): ScriptStep {
   assert.equal(step.kind, 'script', `шаг ${step.id} ожидался script`);
   return step as ScriptStep;
+}
+
+/**
+ * Срок по умолчанию для `waitFor`: щедрый, потому что он — не измерение, а
+ * страховка от зависшего теста. На тихой машине условие выполняется за
+ * миллисекунды, под нагрузкой — за секунды; срок срабатывает только тогда,
+ * когда условие не наступит вообще.
+ */
+export const WAIT_FOR_TIMEOUT_MS = 30_000;
+
+/**
+ * Дождаться условия, опрашивая его часто, вместо фиксированной паузы.
+ *
+ * Пауза «на всякий случай» угадывает, сколько займёт чужая работа, и под
+ * нагрузкой угадывает неверно: тест краснеет, хотя движок прав. Здесь тест
+ * ждёт ровно того, что ему нужно, — события в журнале, файла на диске,
+ * состояния, — и продолжает сразу, как только оно наступило.
+ *
+ * `probe` возвращает искомое значение либо `undefined`/`null`/`false` —
+ * «ещё нет». Исключение из `probe` тоже значит «ещё нет» (журнал прогона,
+ * например, может ещё не существовать); последнее из них названо в сообщении
+ * об истечении срока, чтобы настоящая ошибка не пряталась за таймаутом.
+ */
+export async function waitFor<T>(
+  probe: () => T | undefined | null | false | Promise<T | undefined | null | false>,
+  what: string,
+  timeoutMs = WAIT_FOR_TIMEOUT_MS,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  for (;;) {
+    try {
+      const value = await probe();
+      if (value !== undefined && value !== null && value !== false) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    if (Date.now() > deadline) {
+      const cause = lastError === undefined ? '' : ` (последняя ошибка проверки: ${String(lastError)})`;
+      throw new Error(`не дождался за ${timeoutMs} мс: ${what}${cause}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }

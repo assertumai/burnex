@@ -1,16 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import {
   appendFileSync,
+  closeSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { BurnexError } from '../../../../kernel/errors.js';
+import { removeFile } from '../../../../kernel/fs/remove.js';
+import { isProcessAlive } from '../../../../kernel/process.js';
 import { JOURNAL_FORMAT } from './format.js';
 import { createMasker, type Masker } from './mask.js';
 import {
@@ -57,6 +63,20 @@ const UNMASKED_STEP_FILES: ReadonlySet<string> = new Set(['input.json', 'output.
 const OBSERVER_FAILURE_LIMIT = 3;
 
 /**
+ * Событие, после которого файл событий сбрасывается на диск, — конец прогона.
+ * Сбрасывать каждую строку незачем: сброс — это простой цикла событий посреди
+ * исполнения, а исход работ и шагов держит `status.json`.
+ */
+const DURABLE_EVENT: Event['kind'] = 'run.finished';
+
+/**
+ * Сколько раз запись указателя проектов перечитывается и повторяется, если
+ * её затёр сосед: два прогона разных проектов стартуют разом, оба читают
+ * указатель и оба пишут его целиком.
+ */
+const INDEX_WRITE_ATTEMPTS = 3;
+
+/**
  * Запись журнала.
  *
  * События дописываются построчно, состояние заменяется целиком через
@@ -73,6 +93,11 @@ export class RunJournal {
   /** Подавляет повторный вход: неудача наблюдателя не должна звать его снова на себе. */
   private deliveringEvent = false;
   private observerFailures = 0;
+  /**
+   * Веха последней записи состояния — см. `writeStatus`. Начальная — идущий
+   * прогон без завершённых работ: первая запись состояния вехой не считается.
+   */
+  private lastMilestone = STARTING_MILESTONE;
 
   /**
    * Маскировщик значений секретов прогона. Публичный: потоки шагов и агента
@@ -123,24 +148,43 @@ export class RunJournal {
     return journal;
   }
 
-  /** Соответствие ключа и пути: без него по каталогу прогонов не сориентироваться. */
+  /**
+   * Соответствие ключа и пути: без него по каталогу прогонов не
+   * сориентироваться. Указатель — учёт, а не состояние прогона: отказ его
+   * записи прогон не роняет, запись появится со следующим прогоном проекта.
+   *
+   * Указатель читается и пишется целиком, без блокировки, поэтому запись
+   * сверяется чтением: сосед, стартовавший в то же мгновение, мог затереть
+   * её своей, и тогда она повторяется поверх его версии.
+   */
   private updateProjectIndex(runsRoot: string, key: string): void {
     const indexPath = join(runsRoot, 'projects.json');
-    let index: Record<string, { path: string; last_run: string }> = {};
+    const readIndex = (): Record<string, { path: string; last_run: string }> => {
+      try {
+        return JSON.parse(readFileIfExists(indexPath) ?? '{}') as Record<string, { path: string; last_run: string }>;
+      } catch {
+        // Повреждённый указатель не повод ронять прогон — он перезапишется.
+        return {};
+      }
+    };
     try {
-      index = JSON.parse(readFileIfExists(indexPath) ?? '{}') as typeof index;
+      sweepStaleTemporaries(runsRoot);
+      for (let attempt = 0; attempt < INDEX_WRITE_ATTEMPTS; attempt += 1) {
+        const index = readIndex();
+        index[key] = { path: this.projectRoot, last_run: new Date().toISOString() };
+        atomicWrite(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+        if (readIndex()[key]?.path === this.projectRoot) return;
+      }
     } catch {
-      // Повреждённый указатель не повод ронять прогон — он перезапишется.
-      index = {};
+      // Прогон адресуется каталогом; без записи указателя проект покажется
+      // без пути, пока её не допишет следующий прогон.
     }
-    index[key] = { path: this.projectRoot, last_run: new Date().toISOString() };
-    atomicWrite(indexPath, `${JSON.stringify(index, null, 2)}\n`);
   }
 
   private linkLatest(): void {
     const link = join(this.paths.projectDir, 'latest');
     try {
-      rmSync(link, { force: true });
+      removeFile(link);
       symlinkSync(this.paths.runId, link);
     } catch {
       // На платформах без символических ссылок отсутствие ярлыка не мешает
@@ -153,7 +197,7 @@ export class RunJournal {
     // получает то же, что лежит в файле, — ни одна копия события не выдаёт
     // значение.
     const event = this.masker.maskValue({ ts: new Date().toISOString(), seq: this.sequence++, ...input }) as Event;
-    appendFileSync(this.paths.events, `${JSON.stringify(event)}\n`, { mode: FILE_MODE });
+    appendLine(this.paths.events, JSON.stringify(event), event.kind === DURABLE_EVENT);
     this.notify(event);
   }
 
@@ -198,18 +242,40 @@ export class RunJournal {
    * передать, однажды забудут — ровно так исходная беда и появилась.
    * Писатель проставляет действующую версию сам, поверх переданного
    * манифеста, и обе записи прогона — начальная и финальная — несут её.
+   *
+   * На диск сбрасывается финальная запись — та, что несёт исход: начальная
+   * лежит на пути старта прогона, а потерять её вместе с питанием значит
+   * потерять прогон, который ещё ничего не успел.
    */
   writeManifest(manifest: Omit<RunManifest, 'format'>): void {
     const versioned: RunManifest = { ...manifest, format: JOURNAL_FORMAT };
-    atomicWrite(this.paths.manifest, `${JSON.stringify(versioned, null, 2)}\n`);
+    const durable = manifest.finished_at !== undefined;
+    atomicWrite(this.paths.manifest, `${JSON.stringify(versioned, null, 2)}\n`, { durable });
   }
 
+  /**
+   * Состояние прогона — то, по чему после обрыва решают, что прогон успел.
+   * Заменяется оно атомарно всегда, а на диск сбрасывается на вехах: когда
+   * завершилась работа или завершился сам прогон. Остальные записи (старт
+   * работы и шага, расход, пробуждение, ожидание решения) идут без сброса:
+   * сброс — несколько миллисекунд простоя цикла событий, под нагрузкой
+   * десятки, — и на пути шага он стоил бы прогону больше, чем стоит потеря
+   * записи. После отключения питания на диске остаётся состояние последней
+   * вехи, а не обрывок: завершённые работы возобновление переиспользует, а
+   * работу, шедшую в момент аварии, переисполняет.
+   *
+   * Сводка расхода сбрасывается только подведённой: накапливаемая
+   * переписывается следующим же шагом.
+   */
   writeStatus(status: RunStatus): void {
-    atomicWrite(this.paths.status, `${JSON.stringify(status, null, 2)}\n`);
+    const milestone = statusMilestone(status);
+    const durable = milestone !== this.lastMilestone;
+    atomicWrite(this.paths.status, `${JSON.stringify(status, null, 2)}\n`, { durable });
+    this.lastMilestone = milestone;
   }
 
   writeUsage(usage: UsageReport): void {
-    atomicWrite(this.paths.usage, `${JSON.stringify(usage, null, 2)}\n`);
+    atomicWrite(this.paths.usage, `${JSON.stringify(usage, null, 2)}\n`, { durable: usage.partial !== true });
   }
 
   writeLock(content: string): void {
@@ -323,11 +389,48 @@ export function writeDecisionRecord(paths: RunPaths, waitId: string, record: Dec
   atomicWrite(decisionRecordPath(paths, waitId), `${JSON.stringify(record, null, 2)}\n`);
 }
 
+/** Суффикс временного файла атомарной записи: `<файл>.tmp-<pid>`. */
+const TEMPORARY_SUFFIX = /\.tmp-(\d+)$/;
+
+/** Имя временного файла атомарной записи — след оборванной записи, а не данные. */
+export function isJournalTemporary(name: string): boolean {
+  return TEMPORARY_SUFFIX.test(name);
+}
+
+/**
+ * Веха состояния: статус прогона и исходы завершённых работ одной строкой.
+ * Запись состояния с новой вехой сбрасывается на диск, с прежней — нет.
+ */
+const STARTING_MILESTONE = 'running|';
+
+function statusMilestone(status: RunStatus): string {
+  const finished = status.jobs
+    .filter((job) => job.status !== 'pending' && job.status !== 'running')
+    .map((job) => `${job.id}:${job.status}`);
+  return `${status.status}|${finished.join('|')}`;
+}
+
+export interface AtomicWriteOptions {
+  /**
+   * Сбросить файл на диск до переименования и каталог — после него. Без
+   * сброса переименование атомарно для читателя, но не для отключения
+   * питания: файловая система вправе записать имя раньше содержимого, и после
+   * перезагрузки на месте документа оказался бы пустой файл.
+   */
+  readonly durable?: boolean;
+}
+
 /** Замена файла целиком: сначала временный, затем переименование. */
-export function atomicWrite(path: string, content: string): void {
+export function atomicWrite(path: string, content: string, options: AtomicWriteOptions = {}): void {
   const temporary = `${path}.tmp-${process.pid}`;
   try {
-    writeFileSync(temporary, content, { mode: FILE_MODE });
+    const descriptor = openSync(temporary, 'w', FILE_MODE);
+    try {
+      writeSync(descriptor, content);
+      if (options.durable === true) fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
     renameSync(temporary, path);
   } catch (error) {
     rmSync(temporary, { force: true });
@@ -336,6 +439,84 @@ export function atomicWrite(path: string, content: string): void {
       cause: error,
     });
   }
+  if (options.durable === true) syncDirectory(dirname(path));
+}
+
+/**
+ * Сбросить каталог: переименование — запись каталога, и без сброса оно может
+ * не пережить отключение питания. Не всякая платформа это умеет (Windows
+ * каталог на запись не открывает) — документ уже заменён, и отказ сброса на
+ * исход записи не влияет.
+ */
+function syncDirectory(dir: string): void {
+  try {
+    const descriptor = openSync(dir, 'r');
+    try {
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+  } catch {
+    // См. выше: сброс каталога — усиление, а не условие записи.
+  }
+}
+
+/** Дописать строку в файл; `durable` сбрасывает файл на диск. */
+function appendLine(path: string, line: string, durable: boolean): void {
+  if (!durable) {
+    appendFileSync(path, `${line}\n`, { mode: FILE_MODE });
+    return;
+  }
+  const descriptor = openSync(path, 'a', FILE_MODE);
+  try {
+    writeSync(descriptor, `${line}\n`);
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * Снять временные файлы атомарной записи, оставшиеся от умерших процессов:
+ * запись, оборванная между созданием временного файла и переименованием,
+ * оставляет `<файл>.tmp-<pid>` навсегда. Файл живого процесса не трогается —
+ * это запись, идущая прямо сейчас. Каталоги из `skip` не обходятся: в каталоге
+ * прогона рядом с журналом лежат рабочие деревья и черновики шагов, и чужие
+ * файлы там уборке не принадлежат.
+ *
+ * Возвращает число снятых файлов. Отказ чтения или снятия молча пропускается:
+ * уборка мусора не вправе мешать тому, кто её позвал.
+ */
+export function sweepStaleTemporaries(
+  dir: string,
+  options: { readonly recursive?: boolean; readonly skip?: ReadonlySet<string> } = {},
+): number {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+
+  let removed = 0;
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (options.recursive === true && options.skip?.has(entry.name) !== true) {
+        removed += sweepStaleTemporaries(full, options);
+      }
+      continue;
+    }
+    const pid = Number(TEMPORARY_SUFFIX.exec(entry.name)?.[1]);
+    if (!entry.isFile() || Number.isNaN(pid) || pid === process.pid || isProcessAlive(pid)) continue;
+    try {
+      removeFile(full);
+      removed += 1;
+    } catch {
+      // Не сняли сейчас — снимет следующая уборка.
+    }
+  }
+  return removed;
 }
 
 function readFileIfExists(path: string): string | undefined {

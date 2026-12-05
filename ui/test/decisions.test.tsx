@@ -5,9 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { Context } from 'cordis';
 
-import { canSubmit, restartCandidates, rows, Decisions } from '../src/pages/Decisions';
+import { canSubmit, rows, Decisions } from '../src/pages/Decisions';
+import { gateBlocker, restartTargets } from '../src/gate';
 import { bindRouterKernel } from '../src/router';
-import type { Overview, RunOverview, RunSnapshot } from '../src/api';
+import type { AwaitingDecision, Overview, RunOverview } from '../src/api';
 
 /**
  * `TargetLink` (внутри строки действий и внутри карточки шага) читает
@@ -23,7 +24,7 @@ bindRouterKernel({ routes: { get: () => ({ table: [] }) } } as unknown as Contex
  * Экран «Решения» (`user-decision-steps`, design.md решение 11).
  *
  * Правило допуска отправки формы (`canSubmit`), сбор таблицы из обзора
- * (`rows`) и выбор кандидатов перезапуска (`restartCandidates`) — чистые
+ * (`rows`) и точки перезапуска (`restartTargets`) — чистые
  * функции, вынесенные из компонента ровно затем, чтобы их можно было
  * проверить без DOM и без имитации клика: у витрины нет инфраструктуры
  * интерактивных проверок (`fireEvent`/`act`) — только `renderToStaticMarkup`,
@@ -115,73 +116,32 @@ describe('user-decision-steps: экран «Решения» — допуск о
   });
 });
 
-describe('user-decision-steps: экран «Решения» — кандидаты перезапуска', () => {
-  function snapshot(): RunSnapshot {
-    return {
-      runId: 'run-1',
-      projectKey: 'proj',
-      pipeline: 'demo',
-      swept: false,
-      filesGone: false,
-      graph: { nodes: [], edges: [], columns: 0 },
-      jobs: [
-        {
-          id: 'prep',
-          status: 'success',
-          needs: [],
-          on: 'success',
-          context: [],
-          inputs: [],
-          outputDeclared: false,
-          usage: { billableTokens: null, wallclockMs: null, costUsd: null },
-          steps: [
-            {
-              id: 'build',
-              kind: 'run',
-              attemptModels: [],
-              status: 'success',
-              attempts: 1,
-              context: [],
-              files: [],
-              usage: { billableTokens: null, wallclockMs: null, costUsd: null },
-            },
-          ],
-        },
-        {
-          id: 'apply',
-          status: 'running',
-          needs: ['prep'],
-          on: 'success',
-          context: [],
-          inputs: [],
-          outputDeclared: false,
-          usage: { billableTokens: null, wallclockMs: null, costUsd: null },
-          steps: [
-            {
-              id: 'gate',
-              kind: 'plugin',
-              attemptModels: [],
-              attempts: 0,
-              context: [],
-              files: [],
-              usage: { billableTokens: null, wallclockMs: null, costUsd: null },
-            },
-          ],
-        },
-      ],
-    };
-  }
+describe('user-decision-steps: экран «Решения» — точки перезапуска', () => {
+  const base: AwaitingDecision = {
+    wait_id: 'w1',
+    job: 'apply',
+    step: 'gate',
+    outcomes: { redo: { effect: 'restart' } },
+    since: '2026-01-01T00:00:00Z',
+  };
 
-  it('предлагает только уже исполнившиеся шаги — ожидающий шаг без статуса исключён', () => {
-    const candidates = restartCandidates(snapshot());
-    assert.deepEqual(
-      candidates.map((candidate) => candidate.address),
-      ['prep/build'],
-    );
+  it('предлагает ровно то, что дал демон, с его подписями — своих точек не придумывает', () => {
+    const targets = restartTargets({
+      ...base,
+      restart_targets: [
+        { from: 'prep/build', scope: 'step' as const, label: 'Build again' },
+        { from: 'prep/render', scope: 'step' as const, label: '' },
+      ],
+    });
+    assert.deepEqual(targets, [
+      { from: 'prep/build', scope: 'step' as const, label: 'Build again' },
+      { from: 'prep/render', scope: 'step' as const, label: 'prep › render' },
+    ]);
   });
 
-  it('пустой снимок (ещё не загружен) не даёт кандидатов', () => {
-    assert.deepEqual(restartCandidates(undefined), []);
+  it('без перечня демона точек нет, и перезапуск не отправляется', () => {
+    assert.deepEqual(restartTargets(base), []);
+    assert.equal(gateBlocker(base, { outcome: 'redo', reason: '', from: '' }), 'No step can be restarted from here');
   });
 });
 

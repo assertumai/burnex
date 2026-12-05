@@ -127,6 +127,12 @@ describe('ui-schedule: buildSchedule', () => {
     assert.equal(bad?.next, undefined);
   });
 
+  it('строка пайплайна несёт его имя и признак обязательных входов', async () => {
+    const { project } = await build();
+    assert.equal(project.pipelines[0]?.name, 'nightly');
+    assert.equal(project.pipelines[0]?.needsInputs, false);
+  });
+
   it('нераскрывшийся пайплайн даёт строку с причиной', async () => {
     const { project } = await build();
     assert.deepEqual(project.pipelineErrors.map((entry) => entry.pipeline), ['.burnex/pipelines/broken.yml']);
@@ -171,9 +177,10 @@ describe('ui-schedule: buildSchedule', () => {
     assert.equal(berlin?.lastRun?.runId, '2026-10-31T03-00-00Z-alias');
   });
 
-  it('сервиса триггеров нет: present false', async () => {
+  it('сервис триггеров по умолчанию выключен и без демона не работает', async () => {
     const { overview } = await build();
-    assert.deepEqual(overview.service, { present: false });
+    assert.deepEqual(overview.service, { present: true, enabled: false, running: false, keepAwake: false, maxCatchupHours: 2 });
+    assert.deepEqual(overview.recent, []);
     assert.equal(overview.generatedAt, NOW.toISOString());
   });
 });

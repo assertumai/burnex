@@ -1,0 +1,40 @@
+# Спор о дизайне веб-продукта: три роли предлагают независимо, автор сводит
+# черновик по точкам решения, роли возражают, агрегатор пишет проектный
+# документ (burnex:design-doc). Шаг — работа design в web-product.yml.
+#
+# Агент участников не назван — берётся профиль default конфигурации. Другой
+# бэкенд для одной из ролей: agent: codex (и плагин burnex/backends/codex в
+# .burnex/config.yml) — разные модели спорят полезнее одинаковых.
+version: 1
+kind: discussion-strategy
+name: web-product-design
+description: Продукт/геймдизайн, мобильный UX и инженер спорят о дизайне веб-продукта
+participants:
+  - id: product-designer
+    model_tier: balance
+    focus: >-
+      Product or game designer. The core loop and why it is fun or useful in the
+      first 30 seconds; progression (levels, sections, difficulty curve); what to
+      cut so the first version ships.
+  - id: mobile-ux
+    model_tier: balance
+    focus: >-
+      Mobile UX and visual direction. Touch-first controls with 44px+ targets,
+      portrait and landscape phones, safe areas, readable type, contrast,
+      motion that respects prefers-reduced-motion, text that fits in every
+      language.
+  - id: engineer
+    model_tier: balance
+    focus: >-
+      Web engineer. A single static page with no build step (or a trivial one),
+      no network at runtime, assets small and local, 60 fps on a mid-range
+      phone, how locales are loaded (locales/<lang>.json, ?lang=), what can be
+      tested automatically.
+author:
+  model_tier: balance
+  prompt: >-
+    Merge the proposals into one coherent draft. Keep rejected options with the
+    reason; do not average incompatible ideas.
+aggregator:
+  model_tier: deep
+rounds: 1

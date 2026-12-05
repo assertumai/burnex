@@ -506,8 +506,12 @@ describe('review-defend: сессия имплементатора на мест
 
   // Сценарий: «Сбой защитника»
   it('таймаут хода защитника: реплика с причиной сбоя, открытые находки всех ревьюеров — contested, ревьюеров не вызывали', async () => {
-    const project = defendRepo({ stepExtra: '        timeout: 1s\n' });
-    const impl = implementer(undefined, { hang: (invocation) => (turnOf(invocation.prompt).kind === 'defense' ? 5_000 : 0) });
+    // Срок шага — на каждый вызов внутри ревью, не только на ход защитника:
+    // ревьюеры и сводящий под нагрузкой запускаются не мгновенно, и секундный
+    // срок обрывал уже их. Пять секунд им с запасом хватает, а защитник висит
+    // заведомо дольше — его ход сорвётся сроком при любой нагрузке.
+    const project = defendRepo({ stepExtra: '        timeout: 5s\n' });
+    const impl = implementer(undefined, { hang: (invocation) => (turnOf(invocation.prompt).kind === 'defense' ? 60_000 : 0) });
     const security = reviewer('security');
     const tests = reviewer('tests');
     const agg = verdict();
@@ -518,7 +522,7 @@ describe('review-defend: сессия имплементатора на мест
     assert.deepEqual(settledOf(lines), { 'security.1': 'contested', 'security.2': 'contested', 'tests.1': 'contested' });
     const failed = lines.find((line) => line.kind === 'message');
     assert.equal(failed?.from, 'defender');
-    assert.match(String(failed?.failure), /не завершился за 1000 мс/);
+    assert.match(String(failed?.failure), /не завершился за 5000 мс/);
     assert.deepEqual(failed?.responses, []);
     assert.equal(failed?.invalid, undefined);
     assert.deepEqual(lines.at(-1), { kind: 'outcome', accepted: 0, withdrawn: 0, contested: 3 });

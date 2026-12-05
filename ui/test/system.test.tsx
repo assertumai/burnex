@@ -117,7 +117,7 @@ function render(over: {
 
 /** Кнопка по подписи: как разметка отдаёт её состояние `disabled`. */
 function buttonTag(html: string, label: string): string {
-  const match = new RegExp(`<button[^>]*>${label}</button>`).exec(html);
+  const match = new RegExp(`<button[^>]*>(?:<svg[^>]*>.*?</svg>)?${label}</button>`).exec(html);
   assert.ok(match, `кнопка «${label}»`);
   return match[0];
 }
@@ -314,8 +314,8 @@ describe('System: бэкенды', () => {
     assert.ok(render().includes('A refusal shows up after the first run that hit it'));
   });
 
-  it('кнопка «Check» есть и активна', () => {
-    assert.doesNotMatch(buttonTag(render(), 'Check'), /disabled/);
+  it('кнопка «Check models» есть и активна', () => {
+    assert.doesNotMatch(buttonTag(render(), 'Check models'), /disabled/);
   });
 });
 
@@ -342,5 +342,22 @@ describe('System: модели без цены', () => {
 describe('System: регистрация', () => {
   it('браузерная половина зарегистрирована под screen-system', () => {
     assert.equal(typeof BUILTIN_SCREENS['screen-system'], 'function');
+  });
+});
+
+describe('System: сводка', () => {
+  it('полоса сводки называет движок, демон, автозапуск и обновления словом и значком', () => {
+    const html = render();
+
+    for (const key of ['engine', 'daemon', 'autostart', 'update']) assert.ok(html.includes(`data-vital="${key}"`), key);
+    assert.ok(html.includes('Not checked'));
+    assert.ok(html.includes('port 7717'));
+  });
+
+  it('доступное обновление — в сводке и главной кнопкой', () => {
+    const html = render({ update: AVAILABLE });
+
+    assert.ok(html.includes('Available'));
+    assert.match(buttonTag(html, 'Update'), /sc-button--primary/);
   });
 });

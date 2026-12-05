@@ -49,7 +49,9 @@ plugins:
   вся поверхность бэкенда
   (`BackendAdapter`, `BackendEvent`, `BackendModel`, `BackendRefusal*`,
   `LaunchSpec`, `AgentInvocation`, `ModelDiscovery`, `ProbeOutput`,
-  `PermissionDenial`, `BackendCapabilities`, `describeRefusal`, `emptyUsage`,
+  `PermissionDenial`, `BackendCapabilities`, `BackendFailure`,
+  `describeRefusal`, `classifyFailureText`, `classifyFailureStatus`,
+  `classifyFailureOutput`, `emptyUsage`,
   `mergeUsage`, `sumUsage`, `effectivePermissions`, `Permissions`,
   `McpServer`/`McpServers`), `EvaluationInput`, `PredicateResult`, `Usage`,
   `Config`, `BackendConfig`, `Registry`, доменный контекст `PipelineContext` и
@@ -92,11 +94,12 @@ plugins:
 |-------------------------------------------------------------------|----------------------|
 | `BackendContribution`, `PredicateContribution`                    | `burnex/pipeline`  |
 | `StepKindContribution` и вся родня (`StepKindInput`, `StepKindOutcome`, `StepKindLog`, `StepKindDocumentForm`) | `burnex/pipeline`  |
-| `LintSite`, `DecisionEffect`, `DecisionOutcome`, `StepKindDecisionRequest`, `StepKindDecisionResult`, `StepKindDecisions` | `burnex/pipeline`  |
+| `LintSite`, `DecisionEffect`, `DecisionOutcome`, `StepKindDecisionRequest`, `StepKindDecisionChoice`, `StepKindDecisionResult`, `StepKindDecisions` | `burnex/pipeline`  |
 | `PredicateRegistrar`, `StepKindRegistrar`                          | `burnex/pipeline`  |
 | доменные поля контекста (`ctx.backends`, `ctx.predicates`, `ctx.steps`) | `burnex/pipeline` (`PipelineContext`, `pipelineContext(ctx)`) |
 | `BackendAdapter`, `BackendEvent`, `BackendModel`, `BackendEffort`, `BackendRefusal`, `BackendRefusalClass`, `LaunchSpec`, `AgentInvocation`, `ModelDiscovery`, `ProbeOutput`, `PermissionDenial`, `BackendCapabilities` | `burnex/pipeline` |
 | `describeRefusal`, `emptyUsage`, `mergeUsage`, `sumUsage`          | `burnex/pipeline`  |
+| `BackendFailure`, `classifyFailureText`, `classifyFailureStatus`, `classifyFailureOutput` | `burnex/pipeline` |
 | `effectivePermissions`, `Permissions`, `McpServer`, `McpServers`   | `burnex/pipeline`  |
 | `EvaluationInput`, `PredicateResult`, `Usage`                      | `burnex/pipeline`  |
 | `Config`, `BackendConfig`, `Registry`                              | `burnex/pipeline`  |
@@ -182,8 +185,9 @@ plugins:
 встроенных предикатов разом — `exit_code`, `file_exists`, `schema`, `matches`,
 `not_matches`, `changed_only`, `knowledge_valid`, `cmd`, `script`, `judge`),
 `step-run`, `step-uses`, `step-script`, `step-agent` (четыре встроенных вида
-шага) и `step-decision` (вид шага `decision`, внесённый первым плагинным
-контрактом в поставке). Строка встроенного слоя, заменённая домашним или
+шага), `step-decision` (вид шага `decision`, внесённый первым плагинным
+контрактом в поставке) и `step-merge-trees` (вид шага `merge_trees` —
+слияние деревьев внутри прогона). Строка встроенного слоя, заменённая домашним или
 проектным патчем по тому же `id`, не применяется вовсе — конфликта имён у
 замены нет. Пользовательский `backend-claude` обязан принести бэкенд `claude`
 сам, а пользовательский `predicates` — принести свои предикаты сам: замена не
@@ -507,6 +511,31 @@ CLI, который печатает простой текст, а не пото
 главнее кусков, а без тех и других текст шага не задан. Копить строки самому
 адаптеру нельзя: экземпляр один на прогон и обслуживает одновременные шаги.
 
+**Отказ бэкенда.** Событие `result` может нести `refusal` — класс отказа
+(`BackendRefusalClass`: `rate_limit`, `unauthenticated`, `transient`,
+`context_overflow`, `invalid_request`), сообщение, код состояния и момент
+сброса окна; что прогон делает с каждым классом, описано в
+`docs/pipeline-format.md` («Порядок и отказы»). Общая часть классификации —
+в `burnex/pipeline`: `classifyFailureStatus(код, текст)` решает класс по коду
+состояния ответа, `classifyFailureText(текст)` узнаёт временный сбой и
+переполнение окна контекста по словам HTTP, сети и провайдера модели. Свои
+формулировки лимита подписки и аутентификации адаптер узнаёт сам. Момент
+сброса в прошлом адаптер не отдаёт вовсе: это не момент сброса.
+
+Три необязательных поля адаптера:
+
+- `binary` — исполняемый файл, без которого адаптер не работает (обычно
+  `config.command`). Прогон проверяет его до первого шага и отказывает сразу,
+  если команда не найдена; адаптер без поля проверки не получает.
+- `classifyFailure(failure)` — класс отказа процесса, который завершился
+  ненулевым кодом и не назвал отказ в потоке: `failure` несёт код возврата,
+  накопленный stderr и сообщение об ошибке из потока, если оно было. Готовая
+  реализация — `classifyFailureOutput`: только `transient` и
+  `context_overflow`, по сообщению и по хвосту stderr.
+- `ignoredPermissions(permissions)` — поля политики прав, которые адаптер
+  примет и не применит. Прогон называет их событием `backend.degraded`
+  (`capability: permissions`) до первого шага и не останавливается.
+
 **Структура по схеме — двумя путями** (`backend-structured-output`).
 `capabilities.structuredOutput` — нативная схема: адаптер получает
 `AgentInvocation.outputSchemaPath`, передаёт его своему CLI и отдаёт структуру
@@ -783,6 +812,19 @@ Burnex не использует каталог как allow-list и не отв
 итоговое дерево плагинов (`env.pluginTree`) того же разрешения конфигурации,
 которым собран реестр: со слоями, порядком и отключёнными строками, которых в
 реестре нет вовсе. Код возврата команды становится кодом возврата процесса.
+
+Справка собирается из `spec`: `burnex help` показывает команду с её
+`description`, `burnex help <команда>` и `burnex <команда> --help` — вызов,
+описание и флаги. Необязательные поля `spec` уточняют справку и ни на что
+другое не влияют: `summary` — короткая строка для обзора вместо длинного
+`description`; `examples` — готовые команды раздела «Примеры»;
+`requiredPositional` — сколько первых позиционных аргументов обязательны (в
+вызове они печатаются `<так>`, остальные — `[так]`; без поля обязательны все);
+`group` и `order` — раздел обзора и место в нём. Команда плагина без `group`
+стоит в разделе «Прочие команды». Имена `help` и `version` и ключи `--help`,
+`-h`, `--version`, `-V` заняты диспетчером; команда, сама объявившая флаг
+`help`, получает `--help` как обычный флаг, а её справку показывает
+`burnex help <команда>`.
 
 Необязательное поле `inject` называет сервисы, без которых команду не
 исполнить, — любые, не только служебные сервисы пайплайна: сервис другого
@@ -1322,7 +1364,10 @@ true`, `strict_permissions: false`, `mcp: true`, `concurrency: 2`,
   `allow`, `deny` и `enforce` Codex временно принимает, но игнорирует ради
   pipeline, выбирающих backend из конфигурации. Линт и предстартовая проверка
   делают для Codex то же исключение. `strict_permissions` остаётся `false`:
-  backend не должен заявлять границу, которой фактически нет.
+  backend не должен заявлять границу, которой фактически нет. Молча это не
+  проходит: адаптер называет непринятые поля (`ignoredPermissions`), и прогон
+  до первого шага пишет в журнал `backend.degraded` с `capability:
+  permissions` — какие поля не действуют и на каком шаге встречены впервые.
 - *Состав поднятых MCP-серверов поток не сообщает* — `init` идёт без
   `mcpServers`, и сличения с объявлением нет. Поэтому каждый явно объявленный
   сервер получает `required=true`: Codex сам отказывает старту шага, если
@@ -1479,7 +1524,8 @@ plugins:
 - *Классификация отказа.* Адаптер не отдаёт `refusal`: до `parseLine` доходит
   только ответ агента, и совпадение по словам дало бы ложный `rate_limit`.
   Отказ CLI (не залогинен, лимит) завершает процесс ненулевым кодом, текст — в
-  `stderr.log`.
+  `stderr.log`. По хвосту stderr упавшего процесса узнаются только временный
+  сбой и переполнение окна контекста (`classifyFailureOutput`).
 - *`allow`/`deny`.* Не переводятся в `--allow-tool`/`--deny-tool`: синтаксис
   шаблонов не совпадает с объявлением stepcast. Любое `permissions.mode`, `allow`
   и `deny` отклоняются при сборке запуска.

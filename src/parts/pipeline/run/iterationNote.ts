@@ -6,6 +6,9 @@ import type { PredicateResult } from './journal/schema.js';
  * объявленный предел размера. Каркас записи (заголовок, имена предикатов,
  * закрывающая фраза) не усекается — он короче любого разумного предела и
  * несёт больше смысла на токен, чем вывод предиката.
+ *
+ * Тот же способ укладки служит и выдержке о прошлом проходе цикла по группе
+ * работ (`buildLoopPassNote`): у неё свой каркас, а пункты — участники.
  */
 
 export interface IterationNoteTruncation {
@@ -19,8 +22,16 @@ export interface IterationNoteResult {
   readonly truncation?: IterationNoteTruncation;
 }
 
-const HEADER = '# Проверка предыдущей итерации не прошла';
-const CLOSING = 'Это та же работа, следующий заход. Почини причину.';
+/** Каркас выдержки: заголовок над пунктами и закрывающая фраза под ними. */
+interface NoteFrame {
+  readonly header: string;
+  readonly closing: string;
+}
+
+const UNTIL_FRAME: NoteFrame = {
+  header: '# Проверка предыдущей итерации не прошла',
+  closing: 'Это та же работа, следующий заход. Почини причину.',
+};
 
 /**
  * Меньше этого показывать бессмысленно: доля, в которую влезает только пометка
@@ -39,10 +50,10 @@ function omissionLine(count: number): string {
   return `- […ещё непрошедших предикатов: ${count}…]`;
 }
 
-function renderNote(items: readonly NoteItem[], omitted: number): string {
+function renderNote(frame: NoteFrame, items: readonly NoteItem[], omitted: number): string {
   const lines = items.map((item) => `${item.prefix}${item.detail}`);
   if (omitted > 0) lines.push(omissionLine(omitted));
-  return [HEADER, '', ...lines, '', CLOSING].join('\n');
+  return [frame.header, '', ...lines, '', frame.closing].join('\n');
 }
 
 function countLines(text: string): number {
@@ -163,11 +174,11 @@ interface Layout {
  * Предикаты дробятся с конца: раньше объявленные важнее — их непрохождение,
  * как правило, и есть причина остальных.
  */
-function layout(items: readonly NoteItem[], limitTokens: number): Layout | undefined {
+function layout(frame: NoteFrame, items: readonly NoteItem[], limitTokens: number): Layout | undefined {
   for (let shown = items.length; shown >= 1; shown -= 1) {
     const kept = items.slice(0, shown);
     const omitted = items.length - shown;
-    const skeletonTokens = estimateTokens(renderNote(kept.map((item) => ({ ...item, detail: '' })), omitted));
+    const skeletonTokens = estimateTokens(renderNote(frame, kept.map((item) => ({ ...item, detail: '' })), omitted));
     if (skeletonTokens >= limitTokens) continue;
 
     const needs = kept.map((item) => estimateTokens(item.detail));
@@ -189,7 +200,7 @@ function layout(items: readonly NoteItem[], limitTokens: number): Layout | undef
       return { prefix: item.prefix, detail: cut.text };
     });
 
-    return { text: renderNote(rendered, omitted), droppedLines };
+    return { text: renderNote(frame, rendered, omitted), droppedLines };
   }
 
   return undefined;
@@ -208,13 +219,77 @@ export function buildIterationNote(
     prefix: `- \`${item.predicate}\`: `,
     detail: item.detail ?? 'не пройдена',
   }));
+  return buildNote(UNTIL_FRAME, items, limitTokens);
+}
 
-  const fullText = renderNote(items, 0);
+/** Итог участника прошлого прохода цикла по группе работ. */
+export interface LoopPassMember {
+  readonly id: string;
+  readonly status: string;
+  readonly cause?: string;
+  readonly reason?: string;
+  /** Шаг, на котором участник встал, и его непройденные проверки. */
+  readonly step?: { readonly id: string; readonly reason?: string };
+  readonly failed?: readonly { readonly predicate: string; readonly detail: string }[];
+  /** Опубликованный структурированный выход успешного участника. */
+  readonly output?: unknown;
+  /** Данные, опубликованные участником (`burnex data`). */
+  readonly data?: Readonly<Record<string, string>>;
+}
+
+export interface LoopPassSummary {
+  readonly loop: string;
+  /** Номер прошлого прохода, о котором выдержка. */
+  readonly iteration: number;
+  readonly maxIterations: number;
+  /** Условие продолжения; без него — правило по умолчанию. */
+  readonly while?: string;
+  /** Участники прошлого прохода в порядке исполнения; не дошедшие до прохода опущены. */
+  readonly members: readonly LoopPassMember[];
+}
+
+/**
+ * Выдержка о прошлом проходе цикла по группе работ для агентских шагов
+ * следующего — аналог выдержки `until`: почему понадобился ещё проход. Пункт
+ * на участника: статус, причина отказа и непройденные проверки, выход и
+ * данные успешного. Усечение — тем же пределом и тем же способом.
+ */
+export function buildLoopPassNote(summary: LoopPassSummary, limitTokens: number): IterationNoteResult {
+  const condition =
+    summary.while === undefined
+      ? 'в проходе есть участник со статусом failed'
+      : `условие продолжения \`${summary.while}\` осталось истинным`;
+  const frame: NoteFrame = {
+    header: `# Проход ${summary.iteration} цикла ${summary.loop} не сошёлся\n\nНужен ещё проход: ${condition}. Итоги участников прошлого прохода:`,
+    closing: `Это тот же цикл, проход ${summary.iteration + 1} из ${summary.maxIterations}. Учти итоги прошлого прохода.`,
+  };
+  const items = summary.members.map((member): NoteItem => {
+    const head = `- \`${member.id}\` — ${member.status}${member.cause === undefined ? '' : ` (${member.cause})`}`;
+    const lines: string[] = [];
+    if (member.step !== undefined) {
+      // Причина шага, упавшего на проверке, — пересказ тех же проверок ниже.
+      const reason = member.step.reason === undefined || (member.failed ?? []).length > 0 ? '' : `: ${member.step.reason}`;
+      lines.push(`шаг \`${member.step.id}\`${reason}`);
+    } else if (member.reason !== undefined) {
+      lines.push(member.reason);
+    }
+    for (const item of member.failed ?? []) lines.push(`  - \`${item.predicate}\`: ${item.detail}`);
+    if (member.output !== undefined) lines.push(`выход: ${JSON.stringify(member.output)}`);
+    if (member.data !== undefined && Object.keys(member.data).length > 0) {
+      lines.push(`данные: ${JSON.stringify(member.data)}`);
+    }
+    return lines.length === 0 ? { prefix: head, detail: '' } : { prefix: `${head}: `, detail: lines.join('\n') };
+  });
+  return buildNote(frame, items, limitTokens);
+}
+
+function buildNote(frame: NoteFrame, items: readonly NoteItem[], limitTokens: number): IterationNoteResult {
+  const fullText = renderNote(frame, items, 0);
   const originalTokens = estimateTokens(fullText);
   if (originalTokens <= limitTokens) return { text: fullText };
 
-  const laid = layout(items, limitTokens);
-  let text = laid?.text ?? renderNote([], items.length);
+  const laid = layout(frame, items, limitTokens);
+  let text = laid?.text ?? renderNote(frame, [], items.length);
   let droppedLines = laid?.droppedLines ?? items.reduce((sum, item) => sum + countLines(item.detail), 0);
 
   // Последний рубеж: предел так мал, что в него не влезает даже каркас из

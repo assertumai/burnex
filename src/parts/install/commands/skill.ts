@@ -12,6 +12,10 @@ export const row = commandRow({
     description: 'install: установить skill Burnex в текущий проект',
     positional: ['action'],
     flags: { agent: { kind: 'string', description: 'для какого агента установить: codex, cursor или claude (обязательно)' } },
+    group: 'project',
+    summary: 'установить skill Burnex для агента в текущий проект',
+    order: 10,
+    examples: ['burnex skill install --agent claude'],
   },
   run(args, io) {
     const agent = args.flags.agent;

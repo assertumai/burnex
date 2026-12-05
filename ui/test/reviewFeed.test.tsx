@@ -270,7 +270,7 @@ describe('review-defend: ход участника и живое обновле�
     const plain = text(html);
     assert.match(plain, /Turn of defender · on security · round 1/);
     assert.match(plain, /raw stdout\.log · 7 B/, 'сырой поток именно этого хода ветки');
-    assert.match(plain, /step output ▾/, 'тот же StepOutput агентского шага, раскрытый');
+    assert.match(html, /class="[^"]*step-output-toggle[^"]*"[^>]*aria-expanded="true"/, 'тот же StepOutput агентского шага, раскрытый');
     assert.match(html, /aria-label="Turn of defender"/);
   });
 

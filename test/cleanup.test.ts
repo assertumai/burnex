@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -18,7 +18,8 @@ import {
   type RemovalSummary,
 } from '../src/parts/pipeline/run/cleanup.js';
 import { projectKey, usageStorePath } from '../src/parts/pipeline/run/journal/paths.js';
-import { listRunsByKey } from '../src/parts/pipeline/run/journal/reader.js';
+import { listRunsByKey, readStatus } from '../src/parts/pipeline/run/journal/reader.js';
+import { reconcileRun } from '../src/parts/pipeline/run/journal/recover.js';
 import { ensureUsageRecord, readUsageStore } from '../src/parts/pipeline/run/journal/usageStore.js';
 import { RunJournal } from '../src/parts/pipeline/run/journal/writer.js';
 import type { RunManifest, StatusValue } from '../src/parts/pipeline/run/journal/schema.js';
@@ -277,7 +278,7 @@ describe('run-cleanup: отбор и удаление', () => {
 
     // Ярлык подменён непустым каталогом: снять его и поставить на его место
     // ссылку нельзя — ровно то, чем оборачивается платформа без ссылок.
-    rmSync(link, { force: true });
+    unlinkSync(link);
     mkdirSync(link);
     writeFileSync(join(link, 'занято'), 'x');
 
@@ -321,6 +322,30 @@ describe('run-cleanup: отбор по признаку', () => {
     assert.deepEqual(
       selected.map((c) => c.address),
       [`${key}/abandoned`],
+    );
+  });
+
+  // Сценарий: «Оборванный прогон с дописанным исходом»
+  it('оборванным остаётся и прогон, которому исход уже дописан, а владелец без записи — нет', () => {
+    const { runsRoot, projectRoot } = bed();
+    const key = projectKey(projectRoot);
+    const reconciled = makeStatusRun(runsRoot, projectRoot, 'reconciled', 'running', {
+      started_at: RECENT,
+      pid: 999_999_999,
+    });
+    assert.equal(reconcileRun(reconciled.paths), true);
+    assert.equal(readStatus(reconciled.paths).status, 'failed');
+    // Отказ пайплайна — не обрыв: у него нет отметки `interrupted_at`.
+    makeStatusRun(runsRoot, projectRoot, 'failed', 'failed');
+    // Прогон прежнего журнала, без pid, начатый только что: жив ли его
+    // процесс, проверить нечем, и оборванным его называть не с чего.
+    makeStatusRun(runsRoot, projectRoot, 'ownerless', 'running', { started_at: RECENT });
+
+    const { selected } = selectCandidates(runsRoot, { abandoned: true });
+
+    assert.deepEqual(
+      selected.map((c) => c.address),
+      [`${key}/reconciled`],
     );
   });
 

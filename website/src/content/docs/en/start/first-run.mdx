@@ -1,11 +1,11 @@
 ---
 title: First run
-description: Install burnex, run a pipeline without agents, then with one.
+description: Install burnex, check the environment, run a pipeline without agents, then with one.
 ---
 
 import { Steps, Aside } from '@astrojs/starlight/components';
 
-You need `git`, `npm`, and Node ≥ 22. For agent steps, you also need the agent's CLI installed and signed in: [Claude Code](https://docs.claude.com/en/docs/claude-code) is built in, while Codex and Cursor are added via a plugin ([how](/burnex/en/guides/backends/)).
+You need `git`, `npm`, and Node ≥ 22. For agent steps, you also need the agent's CLI installed and signed in: [Claude Code](https://docs.claude.com/en/docs/claude-code) is built in, while Codex, Cursor, Copilot and Antigravity are added via a plugin ([how](/burnex/en/guides/backends/)).
 
 <Steps>
 
@@ -17,7 +17,15 @@ You need `git`, `npm`, and Node ≥ 22. For agent steps, you also need the agent
 
    The script builds burnex in `~/.burnex/releases/` and puts the `burnex` command in `~/.local/bin`. The `--ref main` flag is needed until the repository has release tags. If `~/.local/bin` isn't on your `PATH`, the script prints an `export PATH=…` line — run it.
 
-2. **Create a pipeline** at the root of any git repository.
+2. **Check the environment.**
+
+   ```bash
+   burnex doctor
+   ```
+
+   One screen: Node and git versions, whether the home and project configuration parse, where runs are stored, which agent CLIs are on your `PATH` (it only asks them for `--version`, no tokens are spent), and whether the web UI daemon is up. Marks: `✓` fine, `!` warning, `✗` a hard requirement failed, `·` information. A missing agent CLI is not an error — command-only pipelines run without one.
+
+3. **Create a pipeline** at the root of any git repository.
 
    ```bash
    burnex init
@@ -25,24 +33,32 @@ You need `git`, `npm`, and Node ≥ 22. For agent steps, you also need the agent
 
    This creates `burnex.yml`, `.burnex/jobs/example.yml`, and a line in `.gitignore`. The example has two jobs made of command steps — no agents needed yet.
 
-3. **Check and run it.**
+4. **Check and run it.**
 
    ```bash
-   burnex lint burnex.yml && burnex run burnex.yml
+   burnex lint && burnex run
    ```
 
-   Expected output (burnex prints its messages in Russian for now):
+   Without an argument both commands take `burnex.yml` in the current directory. The run prints its id and the run log directory first, then one line per event (burnex prints its messages in Russian for now):
 
    ```text
+   прогон fea0b6
    +0:00:00  прогон: начат — example
-   +0:00:00  build/check: шаг success (попытка 1) — 0 токенов, —, 0s
-   +0:00:00  example/hello: шаг success (попытка 1) — 0 токенов, —, 0s
-   +0:00:00  прогон: success (код 0)
-   прогон 0eb533: success
-   журнал: ~/.burnex/runs/<проект>/<время>-0eb533
+   +0:00:01  build/check: шаг success (попытка 1) — 0 токенов, —, 1s
+   +0:00:01  example/hello: шаг success (попытка 1) — 0 токенов, —, 1s
+   +0:00:01  прогон: success (код 0)
+   прогон fea0b6: success
+   дальше:
+     burnex status fea0b6              состояние работ и расход
+     burnex logs fea0b6 example/hello  вывод шага
+     burnex up                         витрина: прогоны в браузере
    ```
 
-4. **Add an agent step.** Append a job to `burnex.yml`:
+   A failed run ends with the failing step, the last lines of its output, and the exact `burnex logs` and `burnex resume` commands.
+
+5. **See what happened.** `burnex status` shows the outcome of the latest run by job, with spend; `burnex runs` lists the recent runs of this project; `burnex up` opens the web UI: runs, the job graph, each step's output, decisions, and spend. A tour is in [Working in the web UI](/burnex/en/guides/web-ui/).
+
+6. **Add an agent step.** Append a job to `burnex.yml`:
 
    ```yaml
      explain:
@@ -52,19 +68,34 @@ You need `git`, `npm`, and Node ≥ 22. For agent steps, you also need the agent
            agent: claude
            prompt: Describe in three sentences what this repository does.
            permissions: { mode: plan }
+           timeout: 5m
    ```
 
-   and run `burnex run burnex.yml` again. The agent step shows up in the output with its token usage and cost.
-
-5. **See what happened.** `burnex status` shows the outcome of the latest run; `burnex up` opens the web UI in your browser: jobs, steps, prompts, output, and spend.
+   and run `burnex run` again. The agent step shows up in the output with its token usage and cost.
 
 </Steps>
 
-<Aside type="caution" title="Two common failures">
+## Start from a template
+
+Instead of the starter you can unpack a ready pipeline. `burnex init --list-templates` lists them:
+
+| Template | What it does |
+|---|---|
+| `minimal` | the command-only starter above (the default) |
+| `fix-until-green` | the agent edits code, the engine runs the check and feeds its output back until it's green — [guide](/burnex/en/guides/fix-until-green/) |
+| `implement-review-verify` | implementation with a check, review by a fresh agent, fixing findings, a final check, and a human decision |
+| `web-product` | from one line to a finished web product: concept, design by discussion, build, languages, browser QA, acceptance on a live preview — [guide](/burnex/en/guides/web-product/) |
+
+`burnex init --template <name>` writes the files under `.burnex/` and prints the commands to lint and run it, including the inputs the pipeline expects.
+
+<Aside type="caution" title="Common failures">
 
 - **`burnex: command not found`** — `~/.local/bin` isn't on your `PATH`. Run the `export PATH=…` line the installer printed and add it to your shell profile.
-- **The agent step fails immediately** — the agent's CLI isn't installed or isn't signed in. Run `claude` (or `codex`) manually once; `burnex config` shows which backends the engine can see.
+- **The agent step fails immediately** — the agent's CLI isn't installed or isn't signed in. `burnex doctor` shows which CLIs it can find; run `claude` (or `codex`) manually once to sign in.
+- **`burnex lint` says there is no `burnex.yml`** — a template lives in `.burnex/pipelines/`; name the file: `burnex lint .burnex/pipelines/<name>.yml`.
+
+More in [When a run goes wrong](/burnex/en/guides/troubleshooting/).
 
 </Aside>
 
-Next: [how it works](/burnex/en/start/how-it-works/) and [the example from the home page](/burnex/en/start/examples/): fixing until tests pass, review by a second agent, and a human decision.
+Next: [how it works](/burnex/en/start/how-it-works/) and [examples](/burnex/en/start/examples/).

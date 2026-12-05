@@ -22,7 +22,7 @@
 | ~~Бэкенды Cursor и Copilot~~ | принято; «Connect» для всех поставляемых адаптеров на вкладке Backends сделан | `ui-connect-bundled-backends` |
 | `loops` на графе прогона | принято | `ui-run-graph-loops` |
 | `claimed_by` и lock-файл | принято | `ui-backlog-owner-and-lock` |
-| `backlog add` / `backlog show` в UI | отклонено как отдельный пункт: `POST /api/backlog/item` и правка карточки уже есть на «Scrum»; просмотр пункта — там же | — |
+| ~~`backlog add` / `backlog show` в UI~~ | `show` отклонён: просмотр и правка пункта — панель деталей на «Board»; `add` сделан — диалог «New item» на «Board» и «Backlog», маршрут `POST /api/backlog/items` (см. `docs/backlog.md`, «Доска витрины») | — |
 | Группа меню «Конфигурация» | принято, но после появления экранов: с одним «Agents» группа пуста | `ui-nav-config-group` (`needs`) |
 
 ## Что есть сейчас
@@ -80,7 +80,7 @@ Agents (≈560 строк) — уровни (tier), эскалация и бэк
   действует».
 - ~~**Диалог запуска прогона**: вход, env, shadow, выбор агента в одной форме.~~
   Сделано в `ui-run-launch-dialog`: «Start work» на «Scrum» и «New run» на «Runs».
-- **Очередь**: ~~владелец пункта, блокировка~~ — сделано в `ui-backlog-owner-and-lock`; добавление пункта из UI.
+- **Очередь**: ~~владелец пункта, блокировка~~ — сделано в `ui-backlog-owner-and-lock`; ~~добавление пункта из UI~~ — сделано: диалог «New item», `POST /api/backlog/items`.
 
 ## Порядок
 

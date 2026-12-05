@@ -12,20 +12,23 @@ import {
 import { WidgetHost } from '../widgetHost';
 import {
   Alert,
-  Badge,
   Button,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   EmptyState,
+  ErrorState,
+  Icon,
+  LoadingState,
+  Page,
   PageHeader,
+  Section,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  StatusBadge,
+  Truncate,
+  toast,
 } from '@burnex/ui';
 import './widgets.css';
 
@@ -98,13 +101,15 @@ export function MigrateAction({
     void startMigration(projectKey).then((outcome) => {
       setStatus(outcome.status);
       setError(outcome.status === 'error' ? outcome.error : undefined);
+      if (outcome.status === 'error') toast({ title: 'Migration did not start', description: outcome.error, variant: 'error' });
     });
   };
 
   return (
     <div className="widget-migrate">
-      <Button variant="outline" size="sm" disabled={status === 'busy'} onClick={run}>
-        Migrate
+      <Button variant="secondary" size="sm" disabled={status === 'busy'} onClick={run}>
+        <Icon name="wrench" />
+        {status === 'busy' ? 'Starting…' : 'Migrate'}
       </Button>
       {status === 'done' ? (
         <span className="small dim">Launch accepted — the run will appear on Runs, its proposals on Proposals</span>
@@ -163,57 +168,74 @@ export function CatalogCard({
   const [project, setProject] = useState<string>(projects[0]?.key ?? '');
   const [status, setStatus] = useState<InstallStatus>(initialStatus);
   const [error, setError] = useState<string | undefined>(initialError);
+  const only = projects.length === 1 ? projects[0] : undefined;
 
   const run = (): void => {
     if (project === '') return;
+    const name = projectName(projects.find((option) => option.key === project)?.path, project);
     setStatus('busy');
     setError(undefined);
     void startInstall(project, widget.id).then((outcome) => {
       setStatus(outcome.status);
       setError(outcome.status === 'error' ? outcome.error : undefined);
+      toast(
+        outcome.status === 'done'
+          ? { title: `Added ${widget.id} to ${name}`, variant: 'success' }
+          : { title: `Could not add ${widget.id}`, description: outcome.error, variant: 'error' },
+      );
     });
   };
 
   return (
     <Card className="widget-catalog-card">
-      <CardHeader>
-        <CardTitle className="mono">{widget.id}</CardTitle>
-        <CardDescription>{widget.description === '' ? 'No description' : widget.description}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="widget-frame widget-preview">
-          <WidgetHost projectKey={BUILTIN_WIDGETS_KEY} id={widget.id} version={widget.version} />
-        </div>
-        <div className="widget-install">
-          {projects.length === 0 ? (
-            <span className="small dim">No projects to add to — run a pipeline first.</span>
-          ) : (
-            <>
+      <div className="widget-catalog-head">
+        <h3 className="widget-catalog-title">{widget.id}</h3>
+        <p className="widget-catalog-description">{widget.description === '' ? 'No description' : widget.description}</p>
+      </div>
+      <div className="widget-preview" aria-label={`Preview of ${widget.id}`} role="group">
+        <WidgetHost projectKey={BUILTIN_WIDGETS_KEY} id={widget.id} version={widget.version} />
+      </div>
+      <div className="widget-install">
+        {projects.length === 0 ? (
+          <span className="widget-install-note">No projects to add to — run a pipeline first.</span>
+        ) : (
+          <>
+            {only === undefined ? (
               <Select value={project} onValueChange={setProject}>
-                <SelectTrigger aria-label="Project" className="widget-install-project">
+                <SelectTrigger aria-label={`Project to add ${widget.id} to`} className="widget-install-project">
                   <SelectValue placeholder="Project" />
                 </SelectTrigger>
                 <SelectContent>
                   {projects.map((option) => (
-                    <SelectItem key={option.key} value={option.key} title={option.path}>
+                    <SelectItem key={option.key} value={option.key}>
                       {projectName(option.path, option.key)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <Button size="sm" disabled={status === 'busy' || project === ''} onClick={run}>
-                Add to project
-              </Button>
-            </>
-          )}
-          {status === 'done' ? <span className="small dim">Added — it now shows under Installed</span> : null}
-        </div>
-        {status === 'error' && error !== undefined ? (
-          <Alert variant="destructive" className="widget-install-error">
-            {error}
-          </Alert>
+            ) : (
+              <span className="widget-install-note">
+                to <b>{projectName(only.path, only.key)}</b>
+              </span>
+            )}
+            <Button variant="secondary" size="sm" disabled={status === 'busy' || project === ''} onClick={run}>
+              <Icon name="plus" />
+              {status === 'busy' ? 'Adding…' : 'Add to project'}
+            </Button>
+          </>
+        )}
+        {status === 'done' ? (
+          <span className="widget-install-done" role="status">
+            <Icon name="check" size={14} />
+            Added — it now shows under Installed
+          </span>
         ) : null}
-      </CardContent>
+      </div>
+      {status === 'error' && error !== undefined ? (
+        <Alert variant="destructive" className="widget-install-error">
+          {error}
+        </Alert>
+      ) : null}
     </Card>
   );
 }
@@ -224,9 +246,11 @@ export interface WidgetsProps {
   /** Каталог поставки — приходит своим запросом; `undefined` — ещё не загружен, в тестах задаётся сразу. */
   readonly catalog?: readonly BuiltinWidgetView[];
   readonly catalogError?: string;
+  /** Повторить запрос каталога после отказа. */
+  readonly onRetryCatalog?: () => void;
 }
 
-export function Widgets({ overview, widgets, catalog, catalogError }: WidgetsProps): JSX.Element {
+export function Widgets({ overview, widgets, catalog, catalogError, onRetryCatalog }: WidgetsProps): JSX.Element {
   const projects = installableProjects(overview);
   // Проект без единого виджета — законное состояние (`docs/widgets.md`,
   // «Файл и каталог»), а не пустая секция на экране: перечисляются проекты,
@@ -234,23 +258,88 @@ export function Widgets({ overview, widgets, catalog, catalogError }: WidgetsPro
   const installed = (widgets?.projects ?? []).filter((project) => project.widgets.length > 0);
 
   return (
-    <>
+    <Page className="widgets-page">
       <PageHeader
         title="Widgets"
         description={
           <>
-            Small React components rendered on this dashboard. Add a bundled one to a project, or drop your own{' '}
-            <code>*.tsx</code> into <code>.burnex/widgets/</code>.
+            Small React components shown on the dashboard. Add a bundled one, or drop your own <code>*.tsx</code> into{' '}
+            <code>.burnex/widgets/</code>.
           </>
         }
       />
 
-      <section className="widget-section">
-        <h2 className="widget-section-title">Catalog</h2>
-        {catalogError !== undefined ? <Alert variant="destructive">{catalogError}</Alert> : null}
-        {catalog === undefined && catalogError === undefined ? <p className="dim">Loading…</p> : null}
+      <Section title="Installed" {...(widgets === undefined ? {} : { count: installed.length })}>
+        {widgets === undefined ? <LoadingState label="Loading installed widgets…" variant="cards" rows={1} /> : null}
+        {widgets !== undefined && installed.length === 0 ? (
+          <EmptyState
+            size="compact"
+            icon="layout-grid"
+            title="No project has widgets yet"
+            description={
+              <>
+                Add one from the catalog below, or put a <code>*.tsx</code> file into the project’s{' '}
+                <code>.burnex/widgets/</code> directory.
+              </>
+            }
+          />
+        ) : null}
+        <div className="widget-projects">
+          {installed.map((project) => {
+            const path = projectPath(overview, project.projectKey);
+            return (
+              <Card key={project.projectKey} className="widget-project">
+                <div className="widget-project-head">
+                  <h3 className="widget-project-title">{projectName(path, project.projectKey)}</h3>
+                  {path === undefined ? null : <Truncate text={path} mono className="widget-project-path" />}
+                </div>
+                <div className="widget-project-grid">
+                  {project.widgets.map((widget) => (
+                    <div className="widget-installed" key={widget.id}>
+                      <div className="widget-installed-head">
+                        <span className="widget-installed-title">{widget.id}</span>
+                        {widget.deprecated === undefined ? null : <StatusBadge kind="waiting" label="Outdated" size="sm" />}
+                      </div>
+                      {widget.deprecated === undefined ? null : (
+                        <Alert variant="warning" className="widget-deprecated">
+                          Outdated: the shared module table no longer carries the{' '}
+                          {widget.deprecated.kind === 'specifier' ? 'specifier' : 'name'} “{widget.deprecated.name}”
+                          {widget.deprecated.noteText === undefined ? '' : ` — ${widget.deprecated.noteText}`}
+                        </Alert>
+                      )}
+                      <div className="widget-preview">
+                        <WidgetHost projectKey={project.projectKey} id={widget.id} version={widget.version} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {project.widgets.some((widget) => widget.deprecated !== undefined) ? (
+                  <MigrateAction projectKey={project.projectKey} />
+                ) : null}
+              </Card>
+            );
+          })}
+        </div>
+      </Section>
+
+      <Section
+        title="Catalog"
+        description="Bundled widgets with a live preview. Adding one copies its file into the project."
+        {...(catalog === undefined ? {} : { count: catalog.length })}
+      >
+        {catalogError !== undefined ? (
+          <ErrorState
+            size="compact"
+            title="Couldn't load the catalog"
+            description={catalogError}
+            {...(onRetryCatalog === undefined ? {} : { onRetry: onRetryCatalog })}
+          />
+        ) : null}
+        {catalog === undefined && catalogError === undefined ? (
+          <LoadingState label="Loading the catalog…" variant="cards" rows={3} />
+        ) : null}
         {catalog !== undefined && catalog.length === 0 ? (
-          <EmptyState title="The catalog is empty" description="This build ships no bundled widgets." />
+          <EmptyState size="compact" icon="package" title="The catalog is empty" description="This build ships no bundled widgets." />
         ) : null}
         {catalog !== undefined && catalog.length > 0 ? (
           <div className="widget-catalog">
@@ -259,56 +348,8 @@ export function Widgets({ overview, widgets, catalog, catalogError }: WidgetsPro
             ))}
           </div>
         ) : null}
-      </section>
-
-      <section className="widget-section">
-        <h2 className="widget-section-title">Installed</h2>
-        {widgets === undefined ? <p className="dim">Loading…</p> : null}
-        {widgets !== undefined && installed.length === 0 ? (
-          <EmptyState
-            title="No project has widgets yet"
-            description={
-              <>
-                Add one from the catalog above, or put a <code>*.tsx</code> file into the project’s{' '}
-                <code>.burnex/widgets/</code> directory.
-              </>
-            }
-          />
-        ) : null}
-        {installed.map((project) => {
-          const path = projectPath(overview, project.projectKey);
-          return (
-            <Card key={project.projectKey} className="widget-project">
-              <CardHeader>
-                <CardTitle title={path}>{projectName(path, project.projectKey)}</CardTitle>
-                {path === undefined ? null : <CardDescription className="mono">{path}</CardDescription>}
-              </CardHeader>
-              <CardContent>
-                {project.widgets.map((widget) => (
-                  <div className="widget-frame" key={widget.id}>
-                    <div className="widget-frame-head">
-                      <span className="dim mono widget-frame-title">{widget.id}</span>
-                      {widget.deprecated === undefined ? null : <Badge variant="running">outdated</Badge>}
-                    </div>
-                    {widget.deprecated === undefined ? null : (
-                      <Alert variant="warning" className="widget-deprecated">
-                        Outdated: the shared module table no longer carries the{' '}
-                        {widget.deprecated.kind === 'specifier' ? 'specifier' : 'name'} “{widget.deprecated.name}”
-                        {widget.deprecated.noteText === undefined ? '' : ` — ${widget.deprecated.noteText}`}
-                      </Alert>
-                    )}
-                    <WidgetHost projectKey={project.projectKey} id={widget.id} version={widget.version} />
-                  </div>
-                ))}
-                {project.widgets.some((widget) => widget.deprecated !== undefined) ? (
-                  <MigrateAction projectKey={project.projectKey} />
-                ) : null}
-              </CardContent>
-            </Card>
-          );
-        })}
-      </section>
-    </>
+      </Section>
+    </Page>
   );
 }
 
@@ -317,16 +358,20 @@ export function WidgetsWithCatalog({ overview, widgets }: { readonly overview: O
   const [catalog, setCatalog] = useState<readonly BuiltinWidgetView[] | undefined>(undefined);
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
 
-  useEffect(() => {
+  const load = (): void => {
+    setCatalogError(undefined);
     fetchWidgetCatalog()
       .then((data) => setCatalog(data.widgets))
       .catch((failure: Error) => setCatalogError(failure.message));
-  }, []);
+  };
+
+  useEffect(load, []);
 
   return (
     <Widgets
       overview={overview}
       widgets={widgets}
+      onRetryCatalog={load}
       {...(catalog === undefined ? {} : { catalog })}
       {...(catalogError === undefined ? {} : { catalogError })}
     />

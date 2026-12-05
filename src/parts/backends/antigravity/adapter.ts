@@ -1,5 +1,5 @@
 import { BurnexError } from '../../../plugin/index.js';
-import { effectivePermissions } from '../../pipeline/surface.js';
+import { classifyFailureOutput, classifyFailureText, effectivePermissions } from '../../pipeline/surface.js';
 import type {
   AgentInvocation,
   BackendAdapter,
@@ -37,6 +37,7 @@ const PROMPT_FLAG = '--prompt=';
 export function createAntigravityAdapter(config: BackendConfig): BackendAdapter {
   return {
     name: 'antigravity',
+    binary: config.command,
     capabilities: {
       sessions: config.sessions,
       sessionIdSource: 'backend',
@@ -118,6 +119,9 @@ export function createAntigravityAdapter(config: BackendConfig): BackendAdapter 
           return { kind: 'ignored' };
       }
     },
+
+    // CLI, упавший до записи `result` (сеть, DNS), причину называет только в stderr.
+    classifyFailure: classifyFailureOutput,
   };
 }
 
@@ -193,7 +197,8 @@ function readRefusal(message: string): BackendRefusal | undefined {
 function classifyRefusal(text: string): BackendRefusalClass | undefined {
   if (/rate limit|quota|limit remaining|resource.?exhausted/i.test(text)) return 'rate_limit';
   if (/authentication required|unauthenticated|not logged in/i.test(text)) return 'unauthenticated';
-  return undefined;
+  // Временный сбой и переполнение окна контекста — общим для адаптеров перечнем.
+  return classifyFailureText(text);
 }
 
 /**

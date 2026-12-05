@@ -1,4 +1,7 @@
 import type { ModelTier, ModelTiers } from '../../src/parts/pipeline/config/modelTiers.js';
+import type { InputFieldView } from '../../src/parts/ui/runLaunch/inputCheck.js';
+
+export type { InputFieldView };
 
 /**
  * Договор витрины с демоном.
@@ -79,6 +82,42 @@ export interface AwaitingOutcome {
   readonly label?: string;
 }
 
+/** Материал ожидания (`decision.show`) — сверено с `EvidenceItemSchema` журнала. */
+export interface EvidenceItem {
+  readonly kind: 'image' | 'file' | 'link' | 'diff';
+  readonly title?: string;
+  /** Имя относительно рабочего дерева работы. */
+  readonly name?: string;
+  /** Копия внутри каталога прогона — отдаётся `GET /api/run/raw`. */
+  readonly path?: string;
+  readonly media_type?: string;
+  readonly bytes?: number;
+  readonly url?: string;
+  readonly problem?: 'not_found' | 'too_large' | 'over_limit' | 'unavailable';
+  readonly skipped?: number;
+  readonly files?: number;
+  readonly added?: number;
+  readonly removed?: number;
+}
+
+/** Решение прошлого круга того же шага. */
+export interface DecisionRound {
+  readonly outcome: string;
+  readonly effect: DecisionEffect;
+  readonly by: 'user' | 'deadline';
+  readonly reason?: string;
+  /** Выбранный вариант (`decision.choices`). */
+  readonly choice?: string;
+  readonly at: string;
+}
+
+/** Вариант, из которых человек выбирает один (`decision.choices`). */
+export interface DecisionChoice {
+  readonly id: string;
+  readonly label?: string;
+  readonly description?: string;
+}
+
 /** Ожидание решения человека, идущее прямо сейчас. */
 export interface AwaitingDecision {
   readonly wait_id: string;
@@ -89,6 +128,29 @@ export interface AwaitingDecision {
   readonly since: string;
   readonly deadline?: string;
   readonly on_expire?: string;
+  readonly evidence?: readonly EvidenceItem[];
+  readonly history?: readonly DecisionRound[];
+  /**
+   * Точки перезапуска, которые можно выбрать, — только у ожидания с исходом
+   * `restart`, в порядке исполнения. Демон примет только их: `from` — значение
+   * для `decideRun`, `label` — готовая подпись («build (whole job)»,
+   * «build › render»). Нет поля — ожидание прежней формы.
+   */
+  readonly restart_targets?: readonly RestartTarget[];
+  /** Варианты выбора: исход с эффектом `continue` принимается только с одним из них. */
+  readonly choices?: readonly DecisionChoice[];
+  /** Вариант, который применит истёкший срок вместе с `on_expire`. */
+  readonly default_choice?: string;
+}
+
+/** Точка перезапуска, предложенная ожиданием решения. */
+export interface RestartTarget {
+  readonly from: string;
+  /** Что повторится: шаг и всё после него, работа целиком или цикл с первого прохода. */
+  readonly scope: 'step' | 'job' | 'loop';
+  readonly label: string;
+  /** Почему работа предложена только целиком. */
+  readonly why?: 'shared_session' | 'attempts' | 'loop';
 }
 
 /** Решение, применённое к ожиданию, — на карточке шага прогона. */
@@ -98,6 +160,7 @@ export interface DecisionRecord {
   readonly by: 'user' | 'deadline';
   readonly reason?: string;
   readonly restart_from?: string;
+  readonly choice?: string;
 }
 
 export interface RunOverview {
@@ -116,6 +179,14 @@ export interface RunOverview {
   readonly running: boolean;
   /** Состояние осталось `running`, но процесс мёртв. Ложно вне `running`. */
   readonly abandoned: boolean;
+  /** Прогон, из которого этот получен возобновлением. */
+  readonly resumedFrom?: string;
+  /** Самый новый прогон, возобновлённый прямо из этого: его отказ уже закрыт продолжением. */
+  readonly continuedIn?: string;
+  /** Процесс прогона исчез, не записав исхода: статус `failed` записала сверка. */
+  readonly interrupted?: true;
+  /** Успех, не исполнивший ни одной работы: все пропущены условиями. */
+  readonly allSkipped?: true;
   readonly startedAt?: string;
   readonly finishedAt?: string;
   readonly wakeAt?: string;
@@ -141,6 +212,22 @@ export interface RunOverview {
   /** Диагноз беды чтения: файл, место, версии. Отсутствует, когда читаются штатно. */
   readonly problem?: JournalProblem;
   readonly usage?: RunUsageOverview;
+  /** Где прогон сейчас: идущая работа и её шаг. Только у идущего прогона. */
+  readonly current?: RunPointer;
+  /** Где прогон отказал и почему. Только у отказа и исчерпанного бюджета. */
+  readonly failure?: RunPointer;
+  /** Денежный потолок прогона, доллары; без объявленного потолка поля нет. */
+  readonly costLimitUsd?: number;
+}
+
+/** Место в прогоне — сверено с `RunPointer` в `src/parts/ui/overview.ts`. */
+export interface RunPointer {
+  readonly job: string;
+  readonly step?: string;
+  readonly reason?: string;
+  /** У отказа — причина из закрытого перечня и первая непройденная проверка шага. */
+  readonly cause?: HaltCause;
+  readonly check?: RunFailureSnapshot['check'];
 }
 
 export interface ProjectOverview {
@@ -176,6 +263,8 @@ export interface GraphNode {
   /** Раскрытая подпись работы: ключ `title` показывается строкой в узле. */
   readonly display?: Readonly<Record<string, string>>;
   readonly loop?: GraphLoop;
+  /** Экземпляр матрицы: имя матрицы — граф обводит её экземпляры одной рамкой. */
+  readonly matrix?: string;
   readonly blockedBy: readonly string[];
 }
 
@@ -227,6 +316,8 @@ export interface StepSnapshot {
   readonly attemptModels: readonly AttemptModel[];
   readonly status?: StatusValue;
   readonly reason?: string;
+  /** Причина неуспеха из закрытого перечня движка. */
+  readonly cause?: HaltCause;
   readonly attempts: number;
   /** Отрезок исполнения шага: начало первой попытки и конец последней. */
   readonly startedAt?: string;
@@ -298,8 +389,112 @@ export interface JobSnapshot {
   readonly display?: Readonly<Record<string, string>>;
   /** Данные, опубликованные самой работой командой `burnex data`. */
   readonly data?: Readonly<Record<string, string>>;
+  /** Сервисы работы по событиям журнала; у работы без сервисов поля нет. */
+  readonly services?: readonly ServiceSnapshot[];
   readonly steps: readonly StepSnapshot[];
   readonly usage: UsageSnapshot;
+}
+
+/** Сервис работы — сверено с `ServiceSnapshot` в `src/parts/ui/jobServices.ts`. */
+export interface ServiceSnapshot {
+  readonly name: string;
+  /** `stopped` — снят движком (или прогон мёртв); `exited` — вышел сам посреди работы. */
+  readonly state: 'starting' | 'ready' | 'stopped' | 'exited';
+  readonly url?: string;
+  readonly port?: number;
+  readonly startedAt: string;
+  readonly readyAt?: string;
+  readonly exitedAt?: string;
+  readonly exitCode?: number | null;
+  readonly signal?: string | null;
+  readonly detail?: string;
+  readonly logs: readonly JournalFileRef[];
+}
+
+/** Расход прогона против объявленного бюджета — сверено с `RunBudgetSnapshot` в `src/parts/ui/snapshot.ts`. */
+export interface RunBudgetSnapshot {
+  readonly tokensUsed: number;
+  readonly tokensLimit?: number;
+  /** Нет — ни одна попытка не сообщила цены: «неизвестно», а не ноль. */
+  readonly costUsedUsd?: number;
+  readonly costLimitUsd?: number;
+  readonly costSource?: CostSource;
+  readonly costUnreportedAttempts?: number;
+  /** Время прогона по счёту движка: без сна и без ожидания решений. */
+  readonly wallclockMs: number;
+  readonly wallclockLimitMs?: number;
+  /** Миг, на который записаны величины. */
+  readonly asOf: string;
+  /** Время прогона идёт прямо сейчас — шапка досчитывает его от `asOf`. */
+  readonly ticking: boolean;
+  readonly exceeded?: {
+    readonly scope: string;
+    readonly dimension?: 'tokens' | 'cost' | 'wallclock' | 'rate_limit';
+    readonly used: number;
+    readonly limit: number;
+    readonly job: string;
+    readonly step: string;
+  };
+}
+
+/** Чем прогон запущен — сверено с `RunLaunchSnapshot` в `src/parts/ui/snapshot.ts`. */
+export interface RunLaunchSnapshot {
+  readonly pipeline: string;
+  readonly inputs: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly shadow?: true;
+  readonly agent?: string;
+}
+
+/** Причина остановки шага из закрытого перечня движка — сверено с `HaltCauseSchema` журнала. */
+export type HaltCause =
+  | 'expect_failed'
+  | 'timeout'
+  | 'spawn_failed'
+  | 'until_not_met'
+  | 'loop_exhausted'
+  | 'budget_exceeded'
+  | 'canceled'
+  | 'backend_rate_limited'
+  | 'backend_unauthenticated'
+  | 'backend_unavailable'
+  | 'backend_rejected';
+
+/** Где и почему прогон остановился — сверено с `RunFailureSnapshot` в `src/parts/ui/snapshot.ts`. */
+export interface RunFailureSnapshot {
+  readonly kind: 'failed' | 'budget' | 'rejected' | 'canceled' | 'interrupted';
+  readonly job: string;
+  readonly step?: string;
+  /** Причина словами движка (по-русски) — подробность под заголовком витрины. */
+  readonly reason?: string;
+  readonly cause?: HaltCause;
+  readonly attempts?: number;
+  /** Первая непройденная жёсткая проверка последней попытки упавшего шага. */
+  readonly check?: {
+    readonly predicate: string;
+    readonly detail?: string;
+    readonly expected?: unknown;
+    readonly actual?: unknown;
+  };
+  /** Последние строки вывода упавшего шага. */
+  readonly tail?: { readonly stream: 'stderr' | 'stdout' | 'transcript'; readonly lines: readonly string[] };
+}
+
+/** Идущий шаг живого прогона — сверено с `RunActivity` в `src/parts/ui/activity.ts`. */
+export interface RunActivity {
+  readonly job: string;
+  readonly step: string;
+  readonly attempt: number;
+  readonly startedAt: string;
+  /** Последняя запись вывода попытки. */
+  readonly lastOutputAt?: string;
+  /** Пауза перед повтором после отказа бэкенда, если идёт сейчас. */
+  readonly waiting?: {
+    readonly until: string;
+    readonly reason: 'rate_limit' | 'transient';
+    readonly retry: number;
+    readonly maxRetries: number;
+  };
 }
 
 export interface RunSnapshot {
@@ -307,6 +502,20 @@ export interface RunSnapshot {
   readonly projectKey: string;
   readonly pipeline: string;
   readonly status?: StatusValue;
+  /** Начало и конец прогона: у идущего конца ещё нет. */
+  readonly startedAt?: string;
+  readonly finishedAt?: string;
+  /** Прогон, из которого этот получен возобновлением. */
+  readonly resumedFrom?: string;
+  /** Самый новый прогон, возобновлённый прямо из этого (см. `RunOverview.continuedIn`). */
+  readonly continuedIn?: string;
+  readonly budget?: RunBudgetSnapshot;
+  readonly launch?: RunLaunchSnapshot;
+  readonly failure?: RunFailureSnapshot;
+  /** Команда возобновления, записанная движком. */
+  readonly resume?: { readonly command: string; readonly blockedBy?: string };
+  /** Состояние осталось `running`, а процесса нет. */
+  readonly abandoned?: true;
   readonly jobs: readonly JobSnapshot[];
   readonly graph: JobGraph;
   /** Режим прогона из манифеста: `shadow` — внешние действия записаны, а не совершены. */
@@ -318,6 +527,14 @@ export interface RunSnapshot {
   readonly filesGone: boolean;
   /** Процесс прогона жив — ключ есть только тогда. */
   readonly alive?: true;
+  /** Идущие шаги живого прогона, новейшие первыми, — сверено с `RunActivity` в `src/parts/ui/activity.ts`. */
+  readonly activity?: readonly RunActivity[];
+  /** Процесс прогона исчез, не записав исхода: статус `failed` записала сверка. */
+  readonly interrupted?: true;
+  /** Успех, не исполнивший ни одной работы: все пропущены условиями. */
+  readonly allSkipped?: true;
+  /** Исключение движка вне работы, оборвавшее прогон. */
+  readonly error?: string;
   /** Итог прогона — только когда `filesGone: true`. */
   readonly total?: UsageSnapshot;
   /** Дата прейскуранта прогона — для подсказки к метке оценки. */
@@ -493,6 +710,10 @@ export interface PipelineView {
   readonly agentEntryName?: string;
   /** Имена объявленных входов пайплайна: доска предлагает к запуску только те, кому слаг пункта есть куда передать. */
   readonly inputs: readonly string[];
+  /** Объявления входов целиком, в порядке документа — по ним форма запуска рисует поля. Сверено с `PipelineView.inputFields`. */
+  readonly inputFields?: readonly InputFieldView[];
+  /** Объявленный бюджет пайплайна — форма запуска говорит его рядом с «Run». */
+  readonly budget?: { readonly costUsd?: number; readonly tokens?: number; readonly wallclockMs?: number };
   /** Имена верхнеуровневого `env:` — значения демон не отдаёт. */
   readonly envNames: readonly string[];
   /** Готовность к shadow-режиму: у неготового — адреса `<работа>.<шаг>` без `external`. */
@@ -1071,9 +1292,17 @@ export async function fetchRun(address: string): Promise<RunSnapshot> {
 /**
  * Запуск пайплайна проекта либо пайплайна поставки (`burnex:<имя>`)
  * (`ui-daemon`, «Запуск прогона принимает пайплайн поставки»): `202` —
- * подтверждение приёма запроса, а не обещание идентификатора прогона —
- * появившийся прогон виден обычным тактом обзора.
+ * подтверждение приёма запроса. Демон недолго ждёт манифест нового прогона и
+ * называет его (`runId`); без идентификатора ответ значит лишь «принято» —
+ * появившийся прогон виден обычным тактом обзора. Runner, вышедший до
+ * манифеста, — отказ (`422`) с фразой демона.
  */
+/** Ответ запуска и возобновления: принято, и — если прогон уже начался — какой. */
+export interface LaunchAccepted {
+  readonly ok: true;
+  readonly runId?: string;
+}
+
 export async function launchRun(payload: {
   readonly project: string;
   readonly pipeline: string;
@@ -1085,14 +1314,26 @@ export async function launchRun(payload: {
   readonly shadow?: boolean;
   /** Бэкенд агента на этот прогон — слой флага над `defaults.agent`. */
   readonly agent?: string;
-}): Promise<{ readonly ok: true }> {
-  return json(
-    await fetch('/api/run', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  );
+}): Promise<LaunchAccepted> {
+  const response = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await response.json()) as LaunchAccepted & { error?: string; fields?: Record<string, string> };
+  if (!response.ok) throw new LaunchRejected(data.error ?? `Daemon responded ${response.status}`, data.fields);
+  return data;
+}
+
+/** Отказ запуска; `fields` — отказы входов по именам: форма ставит их у полей. */
+export class LaunchRejected extends Error {
+  readonly fields: Readonly<Record<string, string>> | undefined;
+
+  constructor(message: string, fields?: Readonly<Record<string, string>>) {
+    super(message);
+    this.name = 'LaunchRejected';
+    this.fields = fields;
+  }
 }
 
 /**
@@ -1168,13 +1409,56 @@ export async function editBacklogItem(payload: {
   );
 }
 
+/** Отказ создания пункта: `field` называет поле, к которому отказ относится (`slug`, `title`…), если демон его назвал. */
+export class BacklogItemError extends Error {
+  readonly field: string | undefined;
+  constructor(message: string, field: string | undefined) {
+    super(message);
+    this.field = field;
+  }
+}
+
+/**
+ * Завести пункт в конец `backlog.md` проекта — то же, что `burnex backlog add`.
+ * Пункт придёт следующим кадром потока `backlog`; отказ (занятый слаг, пустое
+ * обязательное поле, занятая очередь) — `BacklogItemError` с полем, к
+ * которому он относится.
+ */
+export async function createBacklogItem(payload: {
+  readonly project: string;
+  readonly slug: string;
+  readonly status?: 'todo' | 'postponed';
+  readonly fields: {
+    readonly title: string;
+    readonly why: string;
+    readonly done_when: string;
+    readonly group?: string;
+    readonly track?: string;
+  };
+}): Promise<{ readonly ok: true; readonly slug: string }> {
+  const response = await fetch('/api/backlog/items', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await response.json()) as { ok: true; slug: string; error?: string; field?: string };
+  if (!response.ok) throw new BacklogItemError(data.error ?? `Daemon responded ${response.status}`, data.field);
+  return data;
+}
+
 export async function decideRun(payload: {
   readonly run: string;
   readonly outcome: string;
   readonly step?: string;
   readonly reason?: string;
   readonly from?: string;
-}): Promise<{ readonly ok: true }> {
+  readonly choice?: string;
+}): Promise<{
+  readonly ok: true;
+  /** Действующая точка перезапуска — шире выбранной, если шаг повторяется только с работой. */
+  readonly restart_from?: string;
+  readonly restart_label?: string;
+}> {
   return json(
     await fetch('/api/run/decision', {
       method: 'POST',
@@ -1188,12 +1472,44 @@ export async function decideRun(payload: {
 export async function resumeRun(payload: {
   readonly run: string;
   readonly from: string;
-}): Promise<{ readonly ok: true }> {
+}): Promise<LaunchAccepted> {
   return json(
     await fetch('/api/run/resume', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  );
+}
+
+/**
+ * Итог `POST /api/run/cancel`: `canceled` — прогон остановлен и записал
+ * исход; `stopped` — закончился сам, пока его останавливали; `interrupted` —
+ * его процесс уже исчез, прогон записан оборванным; `pending` — сигнал
+ * принят, прогон ещё останавливает шаги (исход придёт снимком).
+ */
+export interface CancelAccepted {
+  readonly ok: true;
+  readonly result: 'canceled' | 'stopped' | 'interrupted' | 'pending';
+  /** Состояние прогона после запроса (`canceled`, `running`, `failed`…); `null` — не читается. */
+  readonly status: string | null;
+}
+
+/**
+ * Остановить идущий прогон — то же, что `burnex cancel`. `address` —
+ * `<проект>/<прогон>`, как у `resumeRun`. Отказ (прогон уже закончен, процесс
+ * чужого пользователя, владелец не подтверждён) приходит ошибкой с английской
+ * причиной; `force` — не ждать шагов, как повторный Ctrl-C.
+ */
+export async function cancelRun(
+  address: string,
+  options: { readonly force?: boolean } = {},
+): Promise<CancelAccepted> {
+  return json(
+    await fetch('/api/run/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ run: address, ...(options.force === true ? { force: true } : {}) }),
     }),
   );
 }
@@ -1828,10 +2144,36 @@ export interface ScheduleEntryView {
   readonly next?: string;
   readonly error?: string;
   readonly lastRun?: LastScheduledRun;
+  /** Ключ записи в состоянии сервиса: им её ставят на паузу. Нет у записи с ошибкой. */
+  readonly key?: string;
+  readonly paused: boolean;
+  readonly lastDecision?: ScheduleDecision;
+}
+
+/** Решение сервиса триггеров по моменту записи (`~/.burnex/triggers.json`). */
+export interface ScheduleDecision {
+  readonly at: string;
+  readonly key: string;
+  readonly projectKey: string;
+  readonly project: string;
+  readonly pipeline: string;
+  readonly entry: number;
+  readonly cron: string;
+  readonly moment: string;
+  readonly outcome: 'fired' | 'skipped' | 'failed';
+  readonly reason?: 'overlap' | 'paused' | 'reset_window' | 'missed' | 'launch_failed';
+  readonly runId?: string;
+  readonly catchup?: boolean;
+  readonly absorbedSince?: string;
+  readonly detail?: string;
 }
 
 export interface SchedulePipelineView {
   readonly pipeline: string;
+  /** Имя пайплайна из документа; без него строка подписана именем файла. */
+  readonly name?: string;
+  /** Есть обязательный вход без умолчания: «Run now…» открывает форму запуска. Без поля (прежний демон) — тоже форма. */
+  readonly needsInputs?: boolean;
   readonly entries: readonly ScheduleEntryView[];
 }
 
@@ -1858,20 +2200,53 @@ export type TriggerServiceView =
   | { readonly present: false }
   | {
       readonly present: true;
+      /** Общий выключатель сервиса. */
       readonly enabled: boolean;
+      /** Сервис работает в этом демоне. */
+      readonly running: boolean;
+      /** С какого мига работает демон. */
+      readonly since?: string;
       readonly keepAwake: boolean;
-      readonly requireNetwork: boolean;
       readonly maxCatchupHours: number;
+      /**
+       * Файл состояния сервиса не читался и отложен в сторону: куда и когда.
+       * Сервис из-за этого выключен; отметка снимается переключением сервиса.
+       */
+      readonly corrupt?: { readonly file: string; readonly at: string };
     };
 
 export interface ScheduleOverview {
   readonly projects: readonly ProjectScheduleView[];
   readonly service: TriggerServiceView;
+  /** Последние решения сервиса, новые первыми. */
+  readonly recent?: readonly ScheduleDecision[];
   readonly generatedAt: string;
 }
 
 export async function fetchSchedule(): Promise<ScheduleOverview> {
   return json<ScheduleOverview>(await fetch('/api/schedule'));
+}
+
+/** Общий выключатель сервиса триггеров. */
+export async function setScheduleService(enabled: boolean): Promise<void> {
+  await json<{ readonly ok: true }>(
+    await fetch('/api/schedule/service', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
+  );
+}
+
+/** Пауза записи расписания по её ключу. */
+export async function setScheduleEntryPaused(key: string, paused: boolean): Promise<void> {
+  await json<{ readonly ok: true }>(
+    await fetch('/api/schedule/entry', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key, paused }),
+    }),
+  );
 }
 
 /**
@@ -2194,7 +2569,10 @@ export interface ProjectView {
 export interface ProjectsOverview {
   /** Реестр заведён: витрина показывает только `projects`. */
   readonly registered: boolean;
+  /** Добавленные пользователем. */
   readonly projects: readonly ProjectView[];
+  /** Известные по прогонам, но не добавленные; у прежнего демона поля нет. */
+  readonly known?: readonly ProjectView[];
   readonly generatedAt: string;
 }
 
@@ -2202,7 +2580,7 @@ export async function fetchProjects(): Promise<ProjectsOverview> {
   return json<ProjectsOverview>(await fetch('/api/projects'));
 }
 
-async function changeProjects(method: 'DELETE', body: unknown): Promise<ProjectsOverview> {
+async function changeProjects(method: 'POST' | 'DELETE', body: unknown): Promise<ProjectsOverview> {
   return json<ProjectsOverview>(
     await fetch('/api/projects', {
       method,
@@ -2215,6 +2593,11 @@ async function changeProjects(method: 'DELETE', body: unknown): Promise<Projects
 /** Демон открывает системный диалог выбора папки и добавляет выбранную; закрытый диалог ничего не меняет. */
 export async function pickProject(): Promise<ProjectsOverview> {
   return json<ProjectsOverview>(await fetch('/api/projects/pick', { method: 'POST' }));
+}
+
+/** Добавить проект по абсолютному пути; демон проверяет, что это существующая папка. */
+export async function addProjectPath(path: string): Promise<ProjectsOverview> {
+  return changeProjects('POST', { path });
 }
 
 export async function removeProject(key: string): Promise<ProjectsOverview> {

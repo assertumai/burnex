@@ -1,0 +1,56 @@
+/* Плашки — стопкой в нижнем правом углу, поверх всего, не перехватывая нажатий мимо себя. */
+.sc-toaster {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: var(--z-toast);
+  width: min(24rem, calc(100vw - 2 * var(--space-4)));
+  pointer-events: none;
+}
+.sc-toaster-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+
+.sc-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--status-neutral);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-base);
+  animation: sc-toast-in var(--duration) ease-out;
+}
+.sc-toast--success { border-left-color: var(--status-success); }
+.sc-toast--error { border-left-color: var(--status-failed); }
+.sc-toast-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sc-toast-title { font-weight: 600; }
+.sc-toast-description { margin-top: .15rem; color: var(--muted-foreground); font-size: var(--text-sm); }
+.sc-toast-action,
+.sc-toast-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height-sm);
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.sc-toast-action { padding: 0 .5rem; color: var(--accent-foreground); font-size: var(--text-sm); font-weight: 600; }
+.sc-toast-action:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); border-color: transparent; }
+.sc-toast-close { width: var(--control-height-sm); padding: 0; color: var(--muted-foreground); }
+.sc-toast-close:hover:not(:disabled) { background: var(--secondary); color: var(--foreground); border-color: transparent; }
+
+@keyframes sc-toast-in {
+  from { opacity: 0; transform: translateY(.5rem); }
+}
+
+@media (max-width: 48rem) {
+  .sc-toaster { right: var(--space-3); bottom: var(--space-3); width: calc(100vw - 2 * var(--space-3)); }
+}

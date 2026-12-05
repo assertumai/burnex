@@ -77,6 +77,10 @@ export const row = commandRow<PipelineCommandEnv>(
       flags: {
         out: { kind: 'string', description: 'каталог вывода вместо .burnex/schema/' },
       },
+      group: 'project',
+      order: 6,
+      summary: 'записать JSON Schema документов проекта в .burnex/schema/',
+      examples: ['burnex schema'],
     },
     run: (args, io, env) => runSchemaCommand(args, io.out, env.cwd, env.registry),
   },

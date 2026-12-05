@@ -5,28 +5,35 @@ import {
   AlertDescription,
   AlertTitle,
   Badge,
+  Button,
   Card,
   CardContent,
   CardFooter,
   CardTitle,
   EmptyState,
+  ErrorState,
+  Icon,
   PageHeader,
-  statusBadgeVariant,
+  StatusBadge,
+  Tooltip,
+  toast,
 } from '@burnex/ui';
 import { groupProjects } from '../../../src/parts/ui/grouping';
-import { lastPathSegment, unknownPathLabel } from '../../../src/parts/ui/runsView';
+import { lastPathSegment, runState, unknownPathLabel } from '../../../src/parts/ui/runsView';
 import {
   fetchPipelines,
   fetchSettings,
   savePipelineAgent,
   type Overview,
+  type AgentEntryView,
   type PipelineAgentSelection,
   type PipelineAgentTarget,
   type PipelineJobView,
   type PipelineView,
   type RunOverview,
 } from '../api';
-import { fmtTime } from '../format';
+import { failureDetails, failurePlace, groupFailures, type FailureFields } from '../failureGroups';
+import { configSourceLabel, fmtRelative, fmtTime } from '../format';
 import {
   AgentSelector,
   agentChoices,
@@ -38,8 +45,11 @@ import {
   type ApplySelection,
 } from './PipelineAgents';
 import { JobGraph } from '../components/JobGraph';
+import { RunLaunchDialog } from '../components/RunLaunchDialog';
+import type { LaunchPrefill } from '../runLaunch';
 import { TargetLink } from '../routeLink';
 import { RUN_TARGET } from '../screens/run';
+import { typicalRun, typicalRunText } from '../runView';
 import './pipelines.css';
 
 /**
@@ -57,6 +67,20 @@ import './pipelines.css';
  */
 
 const PAGE_TITLE = 'Pipelines';
+
+function copyCli(command: string): void {
+  const failed = (): void => {
+    toast({ id: 'pipeline-copy', title: 'Could not copy', description: 'Select the command and copy it by hand.', variant: 'error' });
+  };
+  if (typeof navigator === 'undefined' || navigator.clipboard === undefined) {
+    failed();
+    return;
+  }
+  navigator.clipboard.writeText(command).then(
+    () => toast({ id: 'pipeline-copy', title: 'Copied CLI command', description: command, variant: 'success' }),
+    failed,
+  );
+}
 const PAGE_DESCRIPTION =
   'How each project’s pipelines are wired: the job graph, transitions and steps. Click a job in the graph to inspect it.';
 
@@ -227,10 +251,29 @@ function PipelineError({ pipeline }: { readonly pipeline: PipelineView }): JSX.E
 }
 
 /**
+ * Отказ, общий для всех пайплайнов экрана (их больше одного), — либо
+ * `undefined`, если хоть один раскрылся или беды разные.
+ */
+export function sharedFailure(pipelines: readonly PipelineView[]): FailureFields | undefined {
+  if (pipelines.length < 2) return undefined;
+  const groups = groupFailures(pipelines, (pipeline) => pipeline);
+  const only = groups[0];
+  return groups.length === 1 && only !== undefined && only.items.length === pipelines.length ? only.failure : undefined;
+}
+
+/**
  * Шапка карточки — она же переключатель: карточка сворачивается до имени и
  * файла (и строки про прогоны под ней), чтобы длинный список пайплайнов
  * читался как оглавление.
  */
+/** Текущий выбор агента одной строкой — подпись свёрнутого раздела. */
+function agentEntrySummary(entry: AgentEntryView | undefined): string {
+  const parts = [entry?.agent?.value, entry?.modelTier?.value ?? entry?.model?.value, entry?.effort?.value].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  );
+  return parts.length === 0 ? 'as the pipeline declares' : parts.join(' · ');
+}
+
 function PipelineSummary({ pipeline }: { readonly pipeline: PipelineView }): JSX.Element {
   return (
     <summary className="sc-card-header">
@@ -240,7 +283,7 @@ function PipelineSummary({ pipeline }: { readonly pipeline: PipelineView }): JSX
   );
 }
 
-function PipelineCard({
+export function PipelineCard({
   pipeline,
   runs,
   runsKnown,
@@ -248,6 +291,7 @@ function PipelineCard({
   choices,
   busy,
   onApply,
+  onRun,
 }: {
   readonly pipeline: PipelineView;
   readonly runs: readonly RunOverview[];
@@ -258,6 +302,8 @@ function PipelineCard({
   readonly choices?: AgentChoices | undefined;
   readonly busy: boolean;
   readonly onApply: ApplySelection;
+  /** Открыть форму запуска с этим пайплайном; без него кнопки нет. */
+  readonly onRun?: (() => void) | undefined;
 }): JSX.Element {
   const [selected, setSelected] = useState<string | undefined>(undefined);
 
@@ -274,8 +320,12 @@ function PipelineCard({
     );
   }
 
-  const job = pipeline.jobs.find((item) => item.id === selected) ?? pipeline.jobs[0];
+  // Карточка с порога — граф и последний исход; работа раскрывается щелчком
+  // по узлу, а не первая сама собой: десять раскрытых работ на экране — стена.
+  const job = pipeline.jobs.find((item) => item.id === selected);
   const last = runs[0];
+  const typical = typicalRunText(typicalRun(runs));
+  const command = `burnex run ${pipeline.file}`;
 
   return (
     <Card className="pipeline-card">
@@ -284,27 +334,33 @@ function PipelineCard({
 
       <CardContent>
         <div className="meta">
-          <span>
-            jobs <b>{pipeline.jobs.length}</b>
+          <span>{pipeline.jobs.length === 1 ? '1 job' : `${pipeline.jobs.length} jobs`}</span>
+          {pipeline.concurrency === undefined || pipeline.concurrency === 1 ? null : <span>concurrency {pipeline.concurrency}</span>}
+          {pipeline.failFast === false ? <span>fail_fast off</span> : null}
+          {typical === undefined ? null : <span className="pipeline-typical">{typical}</span>}
+          <span className="pipeline-actions">
+            <Tooltip content={<code>{command}</code>} side="left">
+              <Button size="sm" variant="ghost" aria-label="Copy CLI command" onClick={() => copyCli(command)}>
+                <Icon name="terminal" />
+              </Button>
+            </Tooltip>
+            {/* Запуск — отсюда же, где пайплайн виден: форма открывается уже с ним.
+                Кнопок «Run» на экране столько же, сколько пайплайнов, — главное
+                действие у каждой одно, но выделено оно в форме, а не здесь. */}
+            {onRun === undefined ? null : (
+              <Button size="sm" variant="outline" className="pipeline-run" aria-label={`Run ${pipeline.name}`} onClick={onRun}>
+                <Icon name="play" />
+                Run…
+              </Button>
+            )}
           </span>
-          {pipeline.concurrency === undefined ? null : (
-            <span>
-              concurrency <b>{pipeline.concurrency}</b>
-            </span>
-          )}
-          {pipeline.failFast === undefined ? null : (
-            <span>
-              fail_fast <b>{pipeline.failFast ? 'yes' : 'no'}</b>
-            </span>
-          )}
-          <span className="mono">burnex run {pipeline.file}</span>
         </div>
 
         {pipeline.graph === undefined ? null : (
           <JobGraph
             graph={pipeline.graph}
             {...(job === undefined ? {} : { selected: job.id })}
-            onSelect={setSelected}
+            onSelect={(id) => setSelected(id === selected ? undefined : id)}
             subtitle={(node) => {
               const found = pipeline.jobs.find((item) => item.id === node.id);
               return found === undefined ? undefined : stepsOf(found);
@@ -312,38 +368,9 @@ function PipelineCard({
           />
         )}
 
-        {/* Выбор пользователя для всего пайплайна: политика сильно меняет
-            смысл записи, поэтому названа рядом с ней вместе с источником. */}
-        <div className="pipeline-agents">
-          <div className="small dim">
-            agent selection · agent_policy <b>{pipeline.agentPolicy ?? 'force'}</b>
-            {pipeline.agentPolicyFile === undefined ? '' : ` (${pipeline.agentPolicyFile})`}
-          </div>
-          {pipeline.agentEntry?.mark === undefined ? null : (
-            <div className="ctx dim entry-mark">{entryMarkLabel(pipeline.agentEntry.mark, pipeline.agentPolicy)}</div>
-          )}
-          {/* Без `name` документ записей выбора не читает: выбор, сохранённый
-              под подставленным именем, ничего бы не изменил. */}
-          {pipeline.agentEntryName !== undefined ? null : (
-            <div className="ctx dim entry-mark">
-              this pipeline has no name — add name: to the document to choose its agents here
-            </div>
-          )}
-          {choices === undefined || pipeline.agentEntryName === undefined ? null : (
-            <AgentSelector
-              key={JSON.stringify(pipeline.agentEntry ?? null)}
-              target={{ pipeline: pipeline.agentEntryName }}
-              entry={pipeline.agentEntry}
-              choices={choices}
-              busy={busy}
-              onApply={onApply}
-            />
-          )}
-        </div>
-
-        {job === undefined ? (
+        {pipeline.jobs.length === 0 ? (
           <p className="note dim">This pipeline has no jobs.</p>
-        ) : (
+        ) : job === undefined ? null : (
           <JobCard
             job={job}
             pipeline={pipeline.agentEntryName ?? pipeline.name}
@@ -353,6 +380,44 @@ function PipelineCard({
             onApply={onApply}
           />
         )}
+
+        {/* Выбор агента для всего пайплайна — настройка, а не устройство
+            пайплайна: свёрнут в одну строку, которая называет текущий выбор.
+            Политика сильно меняет смысл записи, поэтому названа внутри вместе
+            с источником. */}
+        <details className="pipeline-agents">
+          <summary>
+            <Icon name="chevron-right" size={13} className="pipeline-agents-chevron" />
+            Agent selection
+            <span className="pipeline-agents-current">{agentEntrySummary(pipeline.agentEntry)}</span>
+          </summary>
+          <div className="pipeline-agents-body">
+            <div className="small dim">
+              agent_policy <b>{pipeline.agentPolicy ?? 'force'}</b>
+              {pipeline.agentPolicyFile === undefined ? '' : ` (${configSourceLabel(pipeline.agentPolicyFile)})`}
+            </div>
+            {pipeline.agentEntry?.mark === undefined ? null : (
+              <div className="ctx dim entry-mark">{entryMarkLabel(pipeline.agentEntry.mark, pipeline.agentPolicy)}</div>
+            )}
+            {/* Без `name` документ записей выбора не читает: выбор, сохранённый
+                под подставленным именем, ничего бы не изменил. */}
+            {pipeline.agentEntryName !== undefined ? null : (
+              <div className="ctx dim entry-mark">
+                this pipeline has no name — add name: to the document to choose its agents here
+              </div>
+            )}
+            {choices === undefined || pipeline.agentEntryName === undefined ? null : (
+              <AgentSelector
+                key={JSON.stringify(pipeline.agentEntry ?? null)}
+                target={{ pipeline: pipeline.agentEntryName }}
+                entry={pipeline.agentEntry}
+                choices={choices}
+                busy={busy}
+                onApply={onApply}
+              />
+            )}
+          </div>
+        </details>
       </CardContent>
       </details>
 
@@ -377,8 +442,8 @@ function PipelineCard({
                 >
                   <span className="run-id">{last.shortId}</span>
                 </TargetLink>
-                <Badge variant={statusBadgeVariant(last.status)}>{last.status ?? 'unknown'}</Badge>
-                <span>{fmtTime(last.startedAt)}</span>
+                <StatusBadge status={runState(last) ?? 'unknown'} size="sm" />
+                <span title={fmtTime(last.startedAt)}>{fmtRelative(last.startedAt, Date.now())}</span>
               </>
             )}
           </>
@@ -400,6 +465,8 @@ export function Pipelines({
   const [choices, setChoices] = useState<AgentChoices | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
+  // Пайплайн, с которым открыта форма запуска; `undefined` — форма закрыта.
+  const [launch, setLaunch] = useState<LaunchPrefill | undefined>(undefined);
 
   useEffect(() => {
     // Инвентарь пайплайнов не приходит потоком (демон не следит за файлами
@@ -467,6 +534,28 @@ export function Pipelines({
     );
   }
 
+  // Один и тот же отказ у каждого пайплайна — беда общего файла
+  // (конфигурации, плагина), а не пайплайнов: экран говорит о ней один раз.
+  const shared = sharedFailure(withPipelines.flatMap((group) => group.pipelines.map((item) => item.pipeline)));
+  if (shared !== undefined) {
+    const place = failurePlace(shared);
+    return (
+      <>
+        <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} />
+        <ErrorState
+          title="Pipelines can’t be shown until the configuration loads"
+          description={
+            <>
+              Every pipeline fails with the same problem
+              {place === undefined ? '.' : <>: <span className="mono">{place}</span></>}
+            </>
+          }
+          details={<pre className="pipelines-shared-details">{failureDetails(shared)}</pre>}
+        />
+      </>
+    );
+  }
+
   return (
     <>
       <PageHeader title={PAGE_TITLE} description={PAGE_DESCRIPTION} />
@@ -502,10 +591,19 @@ export function Pipelines({
               choices={choices}
               busy={busy}
               onApply={apply}
+              onRun={() =>
+                setLaunch({ projectKey: pipelineGroup.pipeline.projectKey, pipeline: pipelineGroup.pipeline.file })
+              }
             />
           ))}
         </section>
       ))}
+      <RunLaunchDialog
+        open={launch !== undefined}
+        {...(launch === undefined ? {} : { preselect: launch })}
+        onClose={() => setLaunch(undefined)}
+        navigate={navigate}
+      />
     </>
   );
 }

@@ -35,14 +35,14 @@ import {
   type BacklogLockView,
   type BacklogOverview,
 } from '../api';
-import { fmtTime } from '../format';
 import { BacklogLockNotice } from '../components/BacklogLockNotice';
 import { BacklogOwner } from '../components/BacklogOwner';
+import { BacklogStatusBadge, NewItemDialog } from '../components/BacklogNewItem';
+import { RelativeTime } from '../components/RelativeTime';
 import { RunLaunchDialog } from '../components/RunLaunchDialog';
 import {
   Alert,
   AlertDescription,
-  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -51,15 +51,21 @@ import {
   DialogHeader,
   DialogTitle,
   EmptyState,
+  Field,
+  Icon,
   Input,
-  Label,
+  LoadingState,
+  Page,
   PageHeader,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  statusBadgeVariant,
+  Textarea,
+  Tooltip,
+  Truncate,
+  toast,
 } from '@burnex/ui';
 import './scrum.css';
 
@@ -106,18 +112,26 @@ function Card({
     <article
       className={`scrum-card${dragging === true ? ' dragging' : ''}${selected === true ? ' selected' : ''}`}
     >
-      <header className="scrum-card-head">
-        <span className="mono small dim">{item.slug}</span>
-        {item.track === '' ? null : <span className="scrum-track mono small">{item.track}</span>}
-      </header>
-      <p className="scrum-card-title">{item.title}</p>
-      <footer className="scrum-card-foot small dim">
-        {item.status === 'failed' ? <Badge variant="destructive">failed</Badge> : null}
-        {item.status === 'in_progress' && item.startedAt !== undefined ? (
-          <span>picked up {fmtTime(item.startedAt)}</span>
+      <Icon name="grip-vertical" size={14} className="scrum-card-grip" />
+      <div className="scrum-card-main">
+        <p className="scrum-card-title">{item.title}</p>
+        <p className="scrum-card-slug">{item.slug}</p>
+        {item.status === 'failed' ||
+        (item.status === 'in_progress' && item.startedAt !== undefined) ||
+        item.group !== item.slug ||
+        item.track !== '' ? (
+          <footer className="scrum-card-foot">
+            {item.status === 'failed' ? <BacklogStatusBadge status="failed" size="sm" /> : null}
+            {item.status === 'in_progress' && item.startedAt !== undefined ? (
+              <span>
+                picked up <RelativeTime value={item.startedAt} />
+              </span>
+            ) : null}
+            {item.group === item.slug ? null : <span>{item.group}</span>}
+            {item.track === '' ? null : <span className="scrum-track">{item.track}</span>}
+          </footer>
         ) : null}
-        {item.group === item.slug ? null : <span className="mono">{item.group}</span>}
-      </footer>
+      </div>
     </article>
   );
 }
@@ -145,7 +159,13 @@ function SortableCard({
       style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? 0.4 : 1 }}
       {...attributes}
       {...listeners}
+      aria-label={`${item.title}. Press Enter to open, Space to pick up and move.`}
       onClick={onSelect}
+      onKeyDown={(event) => {
+        // Пробел у dnd-kit берёт карточку; Enter открывает панель — тем же, чем щелчок.
+        if (event.key === 'Enter' && !isDragging) onSelect();
+        listeners?.onKeyDown?.(event);
+      }}
     >
       <Card item={item} selected={selected} />
     </div>
@@ -175,9 +195,11 @@ function Column({
     <section className={`scrum-column${isOver ? ' over' : ''}`} ref={setNodeRef}>
       <header className="scrum-column-head">
         <h2>{title}</h2>
-        <span className="small dim">{items.length}</span>
+        <span className="scrum-column-count" aria-label={`${items.length} items`}>
+          {items.length}
+        </span>
       </header>
-      {note === undefined ? null : <p className="small dim scrum-column-note">{note}</p>}
+      {note === undefined ? null : <p className="scrum-column-note">{note}</p>}
       <SortableContext items={items.map((item) => item.slug)} strategy={verticalListSortingStrategy}>
         <div className="scrum-column-body">
           {items.map((item) => (
@@ -259,6 +281,7 @@ function AddColumnDialog({
         index,
         ...(trimmed === '' || trimmed === intent.status ? {} : { title: trimmed }),
       });
+      toast({ title: 'Column added', variant: 'success' });
       onClose();
     } catch (cause) {
       setError((cause as Error).message);
@@ -282,12 +305,13 @@ function AddColumnDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Label className="scrum-field">
-          <span>Column title</span>
+        <div className="scrum-dialog-body">
+        <Field label="Column title">
           <Input value={title} onChange={(event) => setTitle(event.target.value)} />
-        </Label>
+        </Field>
 
-        <p className="small dim">Where should it go?</p>
+        <fieldset className="scrum-place">
+        <legend className="sc-field-label">Position</legend>
         <ul className="scrum-pipelines">
           {Array.from({ length: columns.length + 1 }, (_, at) => (
             <li key={at}>
@@ -304,19 +328,21 @@ function AddColumnDialog({
             </li>
           ))}
         </ul>
+        </fieldset>
 
         {error === undefined ? null : (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
+        </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={busy} onClick={() => void add()}>
-            Add
+          <Button variant="primary" disabled={busy} onClick={() => void add()}>
+            {busy ? 'Adding…' : 'Add column'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -441,8 +467,10 @@ export function ItemDetails({
       }),
     );
     setBusy(false);
-    if (failure === undefined) setSaved(true);
-    else setError(failure);
+    if (failure === undefined) {
+      setSaved(true);
+      toast({ title: 'Item saved', description: item.slug, variant: 'success' });
+    } else setError(failure);
   };
 
   return (
@@ -493,103 +521,115 @@ export function ItemDetailsView({
   readonly onSave: () => void;
 }): JSX.Element {
   return (
-    <aside className="scrum-details">
+    <aside className="scrum-details" aria-labelledby="scrum-details-title">
       <header className="scrum-details-head">
-        <span className="mono small">{item.slug}</span>
-        <Button variant="ghost" size="sm" onClick={onClose} title="Close details" aria-label="Close details">
-          ×
-        </Button>
+        <div className="scrum-details-heading">
+          <h2 id="scrum-details-title" className="scrum-details-title">
+            {item.title}
+          </h2>
+          <span className="scrum-card-slug">{item.slug}</span>
+        </div>
+        <Tooltip content="Close details" decorative side="left">
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close details">
+            <Icon name="x" />
+          </Button>
+        </Tooltip>
       </header>
 
-      <p className="small dim scrum-details-meta">
-        <Badge variant={statusBadgeVariant(item.status)}>{item.status}</Badge>
-        <span className="mono">{item.sourceFile}</span>
-        {item.startedAt === undefined ? null : <span>picked up {fmtTime(item.startedAt)}</span>}
+      <div className="scrum-details-meta">
+        <BacklogStatusBadge status={item.status} size="sm" />
+        {item.sourceFile === 'archived.md' ? <span className="mono">archived.md</span> : null}
+        {item.startedAt === undefined ? null : (
+          <span>
+            picked up <RelativeTime value={item.startedAt} />
+          </span>
+        )}
         {item.status === 'in_progress' ? (
-          <BacklogOwner
-            projectKey={projectKey}
-            claimedBy={item.claimedBy}
-            ownerRunId={item.ownerRunId}
-            navigate={navigate}
-          />
+          <BacklogOwner projectKey={projectKey} claimedBy={item.claimedBy} ownerRunId={item.ownerRunId} navigate={navigate} />
         ) : null}
-      </p>
+      </div>
 
-      {item.reason === undefined ? null : <p className="small">failure reason: {item.reason}</p>}
-
-      <Label className="scrum-field">
-        <span>Title</span>
-        <Input value={fields.title} onChange={(event) => set('title', event.target.value)} />
-      </Label>
-
-      <Label className="scrum-field">
-        <span>Why</span>
-        <textarea className="sc-input" rows={5} value={fields.why} onChange={(event) => set('why', event.target.value)} />
-      </Label>
-
-      <Label className="scrum-field">
-        <span>Done when</span>
-        <textarea
-          className="sc-input"
-          rows={5}
-          value={fields.done_when}
-          onChange={(event) => set('done_when', event.target.value)}
-        />
-      </Label>
-
-      <Label className="scrum-field">
-        <span>Group</span>
-        <Input
-          value={fields.group}
-          placeholder={item.slug}
-          onChange={(event) => set('group', event.target.value)}
-        />
-      </Label>
-
-      <Label className="scrum-field">
-        <span>Track</span>
-        <Input value={fields.track} onChange={(event) => set('track', event.target.value)} />
-      </Label>
-
-      <Label className="scrum-field">
-        {/* Пустое поле значит «не трогать»: перечень репозиториев вид пункта не
-            несёт, и подставить сюда прежнее значение неоткуда. */}
-        <span>Repositories (comma-separated)</span>
-        <Input value={fields.repos} onChange={(event) => set('repos', event.target.value)} />
-      </Label>
-
-      <Label className="scrum-field">
-        <span>Needs (comma-separated slugs)</span>
-        <Input value={fields.needs} onChange={(event) => set('needs', event.target.value)} />
-      </Label>
-
-      {item.needs.length === 0 ? null : (
-        <ul className="scrum-pipelines small">
-          {item.needs.map((slug) => {
-            const status = statusBySlug.get(slug);
-            return (
-              <li key={slug}>
-                <span className="mono">{slug}</span>
-                {status === undefined ? null : <Badge variant={statusBadgeVariant(status)}>{status}</Badge>}
-                <span className="dim">{status === undefined ? 'not in the queue' : status === 'done' ? 'met' : 'waiting'}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {error === undefined ? null : (
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
+      {item.reason === undefined ? null : (
+        <Alert variant="destructive" role="status">
+          <AlertDescription>Failure reason: {item.reason}</AlertDescription>
         </Alert>
       )}
 
-      <div className="scrum-details-foot">
-        <Button disabled={busy} onClick={onSave}>
-          Save
-        </Button>
-        {saved ? <span className="small dim">saved</span> : null}
-      </div>
+      <form
+        className="scrum-details-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSave();
+        }}
+      >
+        <Field label="Title" required>
+          <Input value={fields.title} onChange={(event) => set('title', event.target.value)} />
+        </Field>
+
+        <Field label="Why" required>
+          <Textarea rows={5} value={fields.why} onChange={(event) => set('why', event.target.value)} />
+        </Field>
+
+        <Field label="Done when" required>
+          <Textarea rows={5} value={fields.done_when} onChange={(event) => set('done_when', event.target.value)} />
+        </Field>
+
+        <div className="scrum-details-row">
+          <Field label="Group" help="Empty — the item is its own group.">
+            <Input value={fields.group} placeholder={item.slug} onChange={(event) => set('group', event.target.value)} />
+          </Field>
+          <Field label="Track">
+            <Input value={fields.track} onChange={(event) => set('track', event.target.value)} />
+          </Field>
+        </div>
+
+        {/* Пустое поле значит «не трогать»: перечень репозиториев вид пункта не
+            несёт, и подставить сюда прежнее значение неоткуда. */}
+        <Field label="Repositories" help="Comma-separated. Empty keeps the current list.">
+          <Input value={fields.repos} onChange={(event) => set('repos', event.target.value)} />
+        </Field>
+
+        <Field label="Needs" help="Comma-separated slugs of items that must be done first.">
+          <Input value={fields.needs} onChange={(event) => set('needs', event.target.value)} />
+        </Field>
+
+        {item.needs.length === 0 ? null : (
+          <ul className="scrum-needs">
+            {item.needs.map((slug) => {
+              const status = statusBySlug.get(slug);
+              return (
+                <li key={slug}>
+                  <span className="mono">{slug}</span>
+                  {status === undefined ? (
+                    <span className="dim">not in the queue</span>
+                  ) : (
+                    <BacklogStatusBadge status={status} size="sm" />
+                  )}
+                  {status === undefined ? null : <span className="dim">{status === 'done' ? 'met' : 'waiting'}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {error === undefined ? null : (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className="scrum-details-foot">
+          {saved ? (
+            <span className="scrum-details-saved" role="status">
+              <Icon name="check" size={14} />
+              Saved
+            </span>
+          ) : null}
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save item'}
+          </Button>
+        </div>
+      </form>
     </aside>
   );
 }
@@ -642,6 +682,7 @@ export function Scrum({
   const [failure, setFailure] = useState<string | undefined>(undefined);
   const [intent, setIntent] = useState<LaunchIntent | undefined>(undefined);
   const [columnIntent, setColumnIntent] = useState<ColumnIntent | undefined>(undefined);
+  const [creating, setCreating] = useState(false);
 
   const projects = backlog?.projects ?? [];
   const view = useMemo(() => viewBoard(projects, selected), [projects, selected]);
@@ -650,38 +691,40 @@ export function Scrum({
     // Порог в несколько пикселей: без него клик по карточке считался бы
     // началом перетаскивания, и раскрыть карточку было бы нечем.
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    // Пробел берёт и кладёт карточку, Enter — кладёт либо открывает панель деталей.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter'] },
+    }),
   );
 
-  const header = (
-    <PageHeader
-      title="Board"
-      description="One project’s queue laid out in columns; drag a card to change its status or order, click it to edit the item, drop it on In progress to start a pipeline."
-    />
-  );
+  const title = 'Board';
+  const description = 'Drag cards to change status or order. Drop on In progress to start a pipeline.';
 
   if (backlog === undefined) {
     return (
-      <>
-        {header}
-        <EmptyState title="Loading…" />
-      </>
+      <Page width="full">
+        <PageHeader title={title} description={description} />
+        <LoadingState variant="cards" rows={3} label="Loading…" />
+      </Page>
     );
   }
 
   if (projects.length === 0) {
     return (
-      <>
-        {header}
+      <Page width="full">
+        <PageHeader title={title} description={description} />
         <EmptyState
-          title="No queues found"
+          icon="square-kanban"
+          title="No backlog yet"
           description={
             <>
-              The daemon looks for a <code>backlog.md</code> file in the root of every project whose runs it sees.
+              The board shows <code>backlog.md</code> from the root of a project. Start one with{' '}
+              <code>burnex backlog add &lt;slug&gt; --title … --why … --done-when …</code>
             </>
           }
         />
-      </>
+      </Page>
     );
   }
 
@@ -757,23 +800,36 @@ export function Scrum({
   const onDragStart = (event: DragStartEvent): void => setDragging(String(event.active.id));
 
   return (
-    <>
-      {header}
+    <Page width="full">
+      <PageHeader
+        title={title}
+        description={description}
+        actions={
+          <Button variant="primary" onClick={() => setCreating(true)}>
+            <Icon name="plus" />
+            New item
+          </Button>
+        }
+      />
 
-      <div className="filters scrum-filters">
-        <Select value={view.projectKey} onValueChange={setSelected}>
-          <SelectTrigger aria-label="Project" className="scrum-project-select">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {view.projectOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value} title={option.label}>
-                {projectName(option.label)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <span className="mono small dim scrum-project-path">{view.projectPath}</span>
+      <div className="scrum-toolbar">
+        {view.projectOptions.length > 1 ? (
+          <Select value={view.projectKey} onValueChange={setSelected}>
+            <SelectTrigger aria-label="Project" className="scrum-project-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {view.projectOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {projectName(option.label)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <span className="scrum-project-name">{projectName(view.projectPath)}</span>
+        )}
+        <Truncate text={view.projectPath} mono className="scrum-project-path" />
       </div>
 
       <BoardNotices
@@ -784,18 +840,21 @@ export function Scrum({
 
       {view.unplaced.map((entry) => (
         <div className="scrum-unplaced" key={entry.status}>
-          <p className="small">
-            Status <span className="mono">{entry.status}</span> has no column on the board:{' '}
+          <Icon name="info" size={14} className="scrum-unplaced-icon" />
+          <p>
+            {entry.items.length === 1 ? '1 item has' : `${entry.items.length} items have`} status{' '}
+            <span className="mono">{entry.status}</span>, which has no column:{' '}
             {entry.items.map((item, index) => (
               <span key={item.slug}>
                 {index === 0 ? null : ', '}
-                <Button variant="ghost" size="sm" className="mono" onClick={() => setOpenItem(item.slug)} title={item.title}>
+                <Button variant="link" size="sm" className="mono" onClick={() => setOpenItem(item.slug)}>
                   {item.slug}
                 </Button>
               </span>
             ))}
           </p>
-          <Button variant="outline" onClick={() => setColumnIntent({ status: entry.status, projectKey: view.projectKey })}>
+          <Button variant="ghost" size="sm" onClick={() => setColumnIntent({ status: entry.status, projectKey: view.projectKey })}>
+            <Icon name="plus" size={14} />
             Add column
           </Button>
         </div>
@@ -845,6 +904,12 @@ export function Scrum({
         columns={view.columns}
         onClose={() => setColumnIntent(undefined)}
       />
-    </>
+      <NewItemDialog
+        open={creating}
+        projects={view.projectOptions.map((option) => ({ key: option.value, name: projectName(option.label) }))}
+        defaultProject={view.projectKey}
+        onClose={() => setCreating(false)}
+      />
+    </Page>
   );
 }

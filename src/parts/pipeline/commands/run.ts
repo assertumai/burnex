@@ -1,15 +1,22 @@
 import { resolveConfig, type Config } from '../config/resolve.js';
 import type { Registry } from '../../../kernel/registry.js';
 import { ExitCode, isBurnexError, BurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
-import { defaultPipelineName } from '../../../kernel/dirs.js';
-import { findProjectRoot, projectKey, runPaths, shortRunId } from '../run/journal/paths.js';
-import { readStatus } from '../run/journal/reader.js';
-import type { Event, RunManifest } from '../run/journal/schema.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { findProjectRoot, projectKey, runPaths, shortRunId, type RunPaths } from '../run/journal/paths.js';
+import { findStepDir, readStatus } from '../run/journal/reader.js';
+import type { Event, RunManifest, RunStatus } from '../run/journal/schema.js';
 import { hasErrors, lintPipeline } from '../domain/lint.js';
 import { expandPipeline } from '../document/expand.js';
+import { displayInputs } from '../document/displayInputs.js';
+import { readInputDeclarations, readInputFiles } from '../document/inputFiles.js';
+import { ParamsError, exampleRunCommand, inputsTable } from '../document/params.js';
+import type { RawParam } from '../document/schema.js';
 import { resolvePipelineTarget } from '../domain/package-schema.js';
 import type { PipelineCommandEnv } from '../contract.js';
 import { runPipeline } from '../run/runner.js';
+import { cancelOnSignals } from '../run/signals.js';
 import { validateEnvOverrides } from '../run/envOverrides.js';
 import { assertShadowDeclarations } from '../run/shadow.js';
 import { resolveConfigWithAgent } from '../config/agentOverride.js';
@@ -19,9 +26,26 @@ import type { UsageSnapshot } from '../run/budget/accumulator.js';
 import { renderProgressLine } from './progress.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
-import { formatDiagnostic } from './lint.js';
+import { errorDiagnostic, formatDiagnostic } from './lint.js';
 import { continueRestartChain } from './resume.js';
+import { combineObservers, createRunNotifier } from '../notify/runEvents.js';
+import { failedStep } from './status.js';
+import { defaultPipelineTarget } from './target.js';
+import { paintStatus, palette, type Palette } from '../../../kernel/cli/color.js';
+import { formatColumns } from '../../../kernel/cli/output.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
+
+/** Потоки и краски команды сверх основного вывода. */
+export interface RunCommandIo {
+  /**
+   * Куда печатаются диагностики и сводка отказа — stderr у настоящей команды,
+   * тем же потоком, каким печатает отказы диспетчер. Без него (прямой вызов)
+   * всё идёт в основной вывод.
+   */
+  readonly err?: (line: string) => void;
+  readonly colors?: Palette;
+  readonly errColors?: Palette;
+}
 
 /**
  * Конфигурация приходит из окружения команды, когда точка входа уже разрешила
@@ -36,8 +60,13 @@ export async function runRunCommand(
   cwd: string,
   registry?: Registry,
   resolvedConfig?: Config,
+  io: RunCommandIo = {},
 ): Promise<ExitCodeValue> {
-  const target = args.positional[0] ?? defaultPipelineName(cwd);
+  const fail = io.err ?? write;
+  const colors = io.colors ?? palette(false);
+  const errColors = io.errColors ?? palette(false);
+  const quiet = args.flags.quiet === true;
+  const target = args.positional[0] ?? defaultPipelineTarget(cwd, 'run');
   // `burnex:<имя>` называет пайплайн поставки, а не файл каталога запуска
   // (`pipeline-definition`, «Ссылка на поставку называет и пайплайн, а не
   // только схему»), `<пакет>:<имя>` — пайплайн пакета: путь разрешается не от
@@ -55,12 +84,11 @@ export async function runRunCommand(
       config = resolveConfigWithAgent({ cwd, agent: agentOverride, ...(registry === undefined ? {} : { registry }) });
     } catch (error) {
       if (!isBurnexError(error)) throw error;
-      for (const line of formatDiagnostic({
-        severity: 'error',
-        message: error.message,
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
-      })) {
-        write(line);
+      for (const line of formatDiagnostic(
+        { severity: 'error', message: error.message, ...(error.hint === undefined ? {} : { hint: error.hint }) },
+        errColors,
+      )) {
+        fail(line);
       }
       return error.exitCode;
     }
@@ -68,16 +96,59 @@ export async function runRunCommand(
   const { pipelinePath, outsideProject, address } = resolvePipelineTarget(cwd, target, {
     globalConfigDir: config.globalConfigDir,
   });
-  const inputs = (args.flags.input as Record<string, string> | undefined) ?? {};
+  const readable = readInputDeclarations(pipelinePath);
+  if (args.flags.inputs === true) {
+    // Документ, чьих входов не прочесть, разбирается раскрытием: оно и
+    // назовёт причину тем же отказом, что и запуск.
+    if (readable === undefined) {
+      expandPipeline({ pipelinePath, config, inputs: displayInputs(pipelinePath), ...(registry === undefined ? {} : { registry }) });
+    }
+    for (const line of describeInputs(target, readable ?? {})) write(line);
+    return ExitCode.ok;
+  }
+  const declaredInputs = readable ?? {};
+  const typedInputs = (args.flags.input as Record<string, string> | undefined) ?? {};
+  const inputs = readInputFiles(declaredInputs, typedInputs, cwd);
   const envOverrides = (args.flags.env as Record<string, string> | undefined) ?? {};
 
-  const expanded = expandPipeline({
-    pipelinePath,
-    config,
-    inputs,
-    ...(registry === undefined ? {} : { registry }),
-    ...(outsideProject ? { projectRoot: cwd } : {}),
-  });
+  let expanded: ExpandedPipeline;
+  try {
+    expanded = expandPipeline({
+      pipelinePath,
+      config,
+      inputs,
+      ...(registry === undefined ? {} : { registry }),
+      ...(outsideProject ? { projectRoot: cwd } : {}),
+    });
+  } catch (error) {
+    if (!(error instanceof ParamsError) || error.what !== 'inputs') throw error;
+    // Отказ входов — самый частый отказ запуска: вместо «чего не хватает» по
+    // одному за попытку — все претензии разом, таблица входов и готовая
+    // команда, которую остаётся дополнить.
+    const onlyMissing = error.problems.every((problem) => problem.kind === 'missing');
+    for (const line of formatDiagnostic(
+      {
+        severity: 'error',
+        message: error.message,
+        hint: [
+          ...(onlyMissing ? [] : error.details),
+          // В пример идут только годные значения: отвергнутое пришлось бы
+          // править и в нём.
+          ...describeInputs(
+            target,
+            error.declared,
+            Object.fromEntries(
+              Object.entries(typedInputs).filter(([name]) => !error.problems.some((problem) => problem.name === name)),
+            ),
+          ),
+        ].join('\n'),
+      },
+      errColors,
+    )) {
+      fail(line);
+    }
+    return error.exitCode;
+  }
 
   // До записи прогона: отказ не должен оставлять после себя каталог журнала.
   const shadow = args.flags.shadow === true;
@@ -90,12 +161,11 @@ export async function runRunCommand(
     trigger = resolveScheduledTrigger(args, expanded.pipeline);
   } catch (error) {
     if (!isBurnexError(error)) throw error;
-    for (const line of formatDiagnostic({
-      severity: 'error',
-      message: error.message,
-      ...(error.hint === undefined ? {} : { hint: error.hint }),
-    })) {
-      write(line);
+    for (const line of formatDiagnostic(
+      { severity: 'error', message: error.message, ...(error.hint === undefined ? {} : { hint: error.hint }) },
+      errColors,
+    )) {
+      fail(line);
     }
     return error.exitCode;
   }
@@ -105,7 +175,7 @@ export async function runRunCommand(
   // означает платить за неё токенами.
   const diagnostics = lintPipeline(expanded, { config, cwd, ...(registry === undefined ? {} : { registry }) });
   for (const diagnostic of diagnostics) {
-    for (const line of formatDiagnostic(diagnostic)) write(line);
+    for (const line of formatDiagnostic(diagnostic, errColors)) fail(line);
   }
   if (hasErrors(diagnostics)) return ExitCode.configError;
 
@@ -115,12 +185,16 @@ export async function runRunCommand(
   }
 
   const controller = new AbortController();
-  const onSignal = (): void => controller.abort();
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
+  const releaseSignals = cancelOnSignals(controller);
 
   const projectRoot = findProjectRoot(cwd);
-  const onEvent = args.flags.quiet === true ? undefined : buildProgressObserver(config, projectRoot, write);
+  // Уведомления — от процесса, исполняющего прогон: он видит событие в миг
+  // записи и тогда, когда демон не поднят (`notify/runEvents.ts`).
+  const notifier = createRunNotifier({ config, projectRoot, report: fail });
+  const onEvent = combineObservers<[Event, UsageSnapshot]>(
+    quiet ? undefined : buildProgressObserver(config, projectRoot, write, colors),
+    notifier?.onEvent,
+  );
 
   try {
     const result = await runPipeline({
@@ -139,7 +213,7 @@ export async function runRunCommand(
     });
 
     const runId = shortRunId(result.journal.paths.runId);
-    write(`прогон ${runId}: ${result.status}`);
+    write(`прогон ${runId}: ${paintStatus(colors, result.status)}`);
     write(`журнал: ${result.journal.paths.dir}`);
 
     if (result.costLimitUnapplied) {
@@ -150,7 +224,8 @@ export async function runRunCommand(
 
     // В изолированном режиме результат остался в стороне. Молча закончить —
     // значит оставить пользователя гадать, где его работа.
-    const isolated = readStatus(result.journal.paths).jobs.filter(
+    const finalStatus = readStatus(result.journal.paths);
+    const isolated = finalStatus.jobs.filter(
       (job) => job.workspace !== undefined && job.workspace.mode !== 'cwd',
     );
     if (isolated.length > 0) {
@@ -178,8 +253,11 @@ export async function runRunCommand(
     if (result.restart !== undefined) {
       // Сигнал отмены идёт в цепочку: обработчики SIGINT/SIGTERM стоят до
       // конца команды, и звено цепочки обязано слушать тот же контроллер —
-      // иначе Ctrl-C на ожидающем звене не отменял бы ничего.
-      return continueRestartChain(
+      // иначе Ctrl-C на ожидающем звене не отменял бы ничего. `await` здесь
+      // обязателен: без него `finally` ниже снял бы обработчики сигналов
+      // сразу, пока звено ещё идёт, и Ctrl-C (или `burnex cancel`) убивал бы
+      // процесс, не дав звену записать исход.
+      return await continueRestartChain(
         result.restart.from,
         result.journal.paths,
         config,
@@ -187,25 +265,101 @@ export async function runRunCommand(
         write,
         registry,
         controller.signal,
+        notifier?.onEvent,
       );
+    }
+
+    if (finalStatus.all_skipped === true) {
+      write('ничего не исполнено: все работы пропущены условиями — проверьте if, on и входы');
+    }
+    if (result.status === 'success') {
+      if (!quiet) for (const line of nextSteps(finalStatus, runId)) write(line);
+    } else {
+      for (const line of failureSummary(finalStatus, result.journal.paths, runId, errColors)) fail(line);
     }
     return result.exitCode;
   } catch (error) {
     if (!isBurnexError(error)) throw error;
-    for (const line of formatDiagnostic({
-      severity: 'error',
-      message: error.message,
-      ...(error.file === undefined ? {} : { file: error.file }),
-      ...(error.at === undefined ? {} : { at: error.at }),
-      ...(error.hint === undefined ? {} : { hint: error.hint }),
-    })) {
-      write(line);
-    }
+    for (const line of formatDiagnostic(errorDiagnostic(error), errColors)) fail(line);
     return error.exitCode;
   } finally {
-    process.removeListener('SIGINT', onSignal);
-    process.removeListener('SIGTERM', onSignal);
+    // Хук ограничен `notify.timeout`: процесс не выходит раньше доставки
+    // `run_finished`, но и не висит на зависшем канале.
+    await notifier?.settle();
+    releaseSignals();
   }
+}
+
+/** Сколько последних строк вывода отказавшего шага печатает сводка отказа. */
+const FAILURE_TAIL_LINES = 10;
+
+/** Сколько отказавших работ сводка разбирает подробно: остальные называются числом. */
+const FAILURE_JOBS_SHOWN = 3;
+
+/** Хвост файла лога: последние непустые строки и имя файла; `undefined` — файла нет или он пуст. */
+function logTail(dir: string, name: string): { readonly name: string; readonly lines: readonly string[] } | undefined {
+  const file = join(dir, name);
+  if (!existsSync(file)) return undefined;
+  const lines = readFileSync(file, 'utf8')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line !== '');
+  return lines.length === 0 ? undefined : { name, lines: lines.slice(-FAILURE_TAIL_LINES) };
+}
+
+/**
+ * Сводка отказа в конце `burnex run`: какой шаг какой работы отказал и
+ * почему, хвост его вывода и точные команды — посмотреть лог целиком и
+ * продолжить. Лента называет причину одной строкой среди прочих; сводка —
+ * то, что остаётся на экране последним.
+ */
+export function failureSummary(
+  status: RunStatus,
+  paths: RunPaths,
+  runId: string,
+  colors: Palette = palette(false),
+): string[] {
+  const lines: string[] = [];
+  const failed = status.jobs.filter((job) => job.status === 'failed');
+  for (const job of failed.slice(0, FAILURE_JOBS_SHOWN)) {
+    const step = failedStep(job);
+    if (step === undefined) {
+      lines.push(`${colors.red('отказ')}: работа ${job.id}${job.reason === undefined ? '' : ` — ${job.reason}`}`);
+      continue;
+    }
+    lines.push(
+      `${colors.red('отказ')}: ${job.id}/${step.id}, попытка ${step.attempt}${step.reason === '' ? '' : ` — ${step.reason}`}`,
+    );
+    const dir = findStepDir(paths, job.id, step.id);
+    // stderr — первым: причина чаще там; шаг, пишущий только в stdout
+    // (сборщики, тесты), показывается хвостом stdout.
+    const tail = dir === undefined ? undefined : (logTail(dir, 'stderr.log') ?? logTail(dir, 'stdout.log'));
+    if (tail !== undefined) {
+      lines.push(`  последние строки ${tail.name}:`);
+      for (const line of tail.lines) lines.push(`    ${line}`);
+    }
+    lines.push(`  логи шага: burnex logs ${runId} ${job.id}/${step.id}`);
+  }
+  if (failed.length > FAILURE_JOBS_SHOWN) {
+    lines.push(`и ещё отказавших работ: ${failed.length - FAILURE_JOBS_SHOWN} — все покажет burnex status ${runId}`);
+  }
+  if (status.resume !== undefined) lines.push(`продолжить: ${status.resume.command}`);
+  return lines;
+}
+
+/** Что делать после успешного прогона: состояние, вывод шага, витрина. */
+function nextSteps(status: RunStatus, runId: string): string[] {
+  const job = status.jobs.findLast((entry) => entry.steps.length > 0);
+  const step = job?.steps.at(-1);
+  const address = job === undefined || step === undefined ? '<работа>/<шаг>' : `${job.id}/${step.id}`;
+  return [
+    'дальше:',
+    ...formatColumns([
+      [`  burnex status ${runId}`, 'состояние работ и расход'],
+      [`  burnex logs ${runId} ${address}`, 'вывод шага'],
+      ['  burnex up', 'витрина: прогоны в браузере'],
+    ]),
+  ];
 }
 
 /**
@@ -221,6 +375,7 @@ function buildProgressObserver(
   config: Config,
   projectRoot: string,
   write: (line: string) => void,
+  colors: Palette,
 ): (event: Event, usage: UsageSnapshot) => void {
   let startedAtMs: number | undefined;
   const loopLimits = new Map<string, number>();
@@ -233,7 +388,7 @@ function buildProgressObserver(
       write(`журнал: ${paths.dir}`);
     }
     const elapsedMs = startedAtMs === undefined ? 0 : Date.parse(event.ts) - startedAtMs;
-    const rendered = renderProgressLine(event, usage, elapsedMs, loopLimits);
+    const rendered = renderProgressLine(event, usage, elapsedMs, loopLimits, colors);
     if (rendered !== undefined) write(rendered);
   };
 }
@@ -308,6 +463,24 @@ function resolveScheduledTrigger(args: ParsedArgs, pipeline: ExpandedPipeline['p
   };
 }
 
+/**
+ * Входы пайплайна для человека (`run --inputs` и отказ входов): таблица и
+ * готовая команда. Цель команды берётся той, какой её набрали: пример должен
+ * запускаться из того же каталога без правки пути.
+ */
+function describeInputs(
+  target: string,
+  declared: Readonly<Record<string, RawParam>>,
+  provided: Readonly<Record<string, string>> = {},
+): string[] {
+  if (Object.keys(declared).length === 0) return ['Пайплайн не объявляет входов'];
+  return [
+    'Входы пайплайна:',
+    ...inputsTable(declared).map((line) => `  ${line}`),
+    `Пример: ${exampleRunCommand(target, declared, provided)}`,
+  ];
+}
+
 export const row = commandRow<PipelineCommandEnv>(
   {
     name: 'run',
@@ -315,7 +488,11 @@ export const row = commandRow<PipelineCommandEnv>(
       description: 'выполнить пайплайн',
       positional: ['pipeline'],
       flags: {
-        input: { kind: 'keyValue', description: 'значение входа пайплайна: --input имя=значение' },
+        input: {
+          kind: 'keyValue',
+          description: 'значение входа пайплайна: --input имя=значение; у входа type: text — --input имя=@файл',
+        },
+        inputs: { kind: 'boolean', description: 'показать входы пайплайна и пример команды, не запуская' },
         env: {
           kind: 'keyValue',
           description: 'переопределить объявленную переменную env пайплайна на этот прогон: --env ИМЯ=значение',
@@ -343,8 +520,17 @@ export const row = commandRow<PipelineCommandEnv>(
         catchup: { kind: 'boolean', description: 'прогон — догон пропущенного момента (только с --scheduled)' },
         quiet: { kind: 'boolean', description: 'не печатать ход прогона' },
       },
+      group: 'start',
+      order: 3,
+      requiredPositional: 0,
+      examples: ['burnex run', 'burnex run burnex.yml --input topic=кеш', 'burnex run burnex.yml --inputs', 'burnex run --dry-run'],
     },
-    run: (args, io, env) => runRunCommand(args, io.out, env.cwd, env.registry, env.config),
+    run: (args, io, env) =>
+      runRunCommand(args, io.out, env.cwd, env.registry, env.config, {
+        err: io.err,
+        colors: palette(io.color?.out),
+        errColors: palette(io.color?.err),
+      }),
   },
   { inject: PIPELINE_SERVICES },
 );

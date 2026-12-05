@@ -197,6 +197,12 @@ export interface InjectedContext {
    * `injected`, поэтому не перекрываются `env:` и не вычёркиваются `env_deny`.
    */
   readonly needs?: Readonly<Record<string, string>>;
+  /**
+   * Переменные сервисов работы (`BURNEX_SERVICE_<ИМЯ>_URL`, `_PORT`). Тот же
+   * слой `injected`, что и `NEEDS_*`, и тоже без двойников `STEPCAST_*`:
+   * переменных этих при прежнем имени движка не было.
+   */
+  readonly services?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -205,7 +211,7 @@ export interface InjectedContext {
  * `NEEDS_*` двойников не получают.
  */
 export function injectedVariables(context: InjectedContext): Record<string, string> {
-  return withLegacyNames({
+  return { ...withLegacyNames({
     BURNEX_RUN_ID: context.runId,
     BURNEX_RUN_DIR: context.runDir,
     BURNEX_BIN: context.binPath,
@@ -235,5 +241,5 @@ export function injectedVariables(context: InjectedContext): Record<string, stri
     ...(context.skipExitCode === undefined ? {} : { BURNEX_SKIP_EXIT_CODE: String(context.skipExitCode) }),
     ...(context.jobOutputsPath === undefined ? {} : { BURNEX_JOB_OUTPUTS: context.jobOutputsPath }),
     ...context.needs,
-  });
+  }), ...context.services };
 }

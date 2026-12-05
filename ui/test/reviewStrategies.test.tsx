@@ -228,7 +228,7 @@ describe('ui-review-strategies: режим и схема хода', () => {
   it('агрегатор — отдельная карточка с подписью роли; focus из file: показан путём', () => {
     const html = editor(strategyDraftOf(PANEL_DOCUMENT));
     assert.match(html, /aggregator.*Consolidates the findings and gives the verdict; in Defend mode decides the contested ones/s);
-    assert.match(html, /\.\/architecture-focus\.md <span class="dim">\(file, relative to the strategy — edit it there\)/);
+    assert.match(html, /<span class="mono">\.\/architecture-focus\.md<\/span><\/span><div class="sc-field-help">Kept in a file next to the strategy — edit it there\.<\/div>/);
     assert.match(html, />Add reviewer</);
   });
 });
@@ -240,16 +240,16 @@ describe('ui-review-strategies: ошибки разбора у полей', () =
     assert.equal(errorAt(problem, 'reviewers.0.id'), undefined);
 
     const html = editor(strategyDraftOf(PANEL_DOCUMENT), problem);
-    assert.match(html, /id="reviewer-1-id"[^>]*>.*?<span class="strategy-field-error" role="alert">повторный id ревьюера security<\/span>/s);
+    assert.match(html, /id="reviewer-1-id"[^>]*>.*?<div id="reviewer-1-id-error" class="sc-field-error">повторный id ревьюера security<\/div>/s);
     assert.doesNotMatch(html.split('id="reviewer-1-id"')[0]!, /повторный id/);
   });
 
   it('отказ режима и раундов показывается у переключателя режима, отказ защитника — в его блоке', () => {
     assert.equal(errorAt({ message: 'вне диапазона', at: 'defend.rounds' }, 'mode', 'defend'), 'вне диапазона');
     const html = editor(strategyDraftOf(PANEL_DOCUMENT), { message: 'неизвестный режим', at: 'mode' });
-    assert.match(html, /Review mode.*?<span class="strategy-field-error" role="alert">неизвестный режим<\/span>/s);
+    assert.match(html, /Review mode.*?<div class="sc-field-error strategy-field-error" role="alert">неизвестный режим<\/div>/s);
     const defender = editor({ ...strategyDraftOf(PANEL_DOCUMENT), mode: 'defend' }, { message: 'неизвестный агент', at: 'defender.agent' });
-    assert.match(defender, /id="defender-agent".*?<span class="strategy-field-error" role="alert">неизвестный агент<\/span>/s);
+    assert.match(defender, /id="defender-agent".*?class="sc-field-error[^"]*"[^>]*>неизвестный агент<\/div>/s);
   });
 
   it('стратегия прежнего mode: discussion открывается ошибкой разбора у ключа mode', () => {
@@ -258,7 +258,7 @@ describe('ui-review-strategies: ошибки разбора у полей', () =
       error: { message: 'неизвестный режим: известны independent, defend (discussion заменён режимом defend)', at: 'mode' },
     };
     const html = view({ overview: overview([legacy]), selected: legacy, draft: undefined });
-    assert.match(html, /The file does not parse at mode/);
+    assert.match(html, /This file doesn&#x27;t parse at mode/);
     assert.match(html, /discussion заменён режимом defend/);
   });
 });
@@ -286,14 +286,13 @@ describe('ui-review-strategies: список, перекрытие, удален
     const html = view({ overview: overview([PANEL, PANEL_HOME]), selected: PANEL_HOME } as Partial<ReviewStrategiesViewProps>);
     assert.match(html, /<fieldset class="strategy-editor" disabled="">/);
     assert.match(html, /Read-only: the project strategy of the same name wins/);
-    const actions = html.split('<div class="agent-actions">')[1]!;
-    assert.doesNotMatch(actions, />Save</);
-    assert.doesNotMatch(actions, />Delete</);
+    assert.doesNotMatch(html, /sc-savebar|Save changes/);
+    assert.doesNotMatch(html, /strategy-delete/);
   });
 
   it('сломанный файл открывается текстом с ошибкой разбора', () => {
     const html = view({ overview: overview([BROKEN]), selected: BROKEN } as Partial<ReviewStrategiesViewProps>);
-    assert.match(html, /The file does not parse/);
+    assert.match(html, /This file doesn&#x27;t parse/);
     assert.match(html, /документ не разбирается как YAML/);
     assert.match(html, /<pre class="strategy-text">reviewers: \[}/);
   });
@@ -302,6 +301,21 @@ describe('ui-review-strategies: список, перекрытие, удален
     const html = view({ overview: overview([]), selected: undefined } as Partial<ReviewStrategiesViewProps>);
     assert.match(html, /No review strategies yet/);
     assert.match(html, />Create strategy</);
+  });
+
+  it('до ответа — заглушка загрузки, отказ загрузки — состояние ошибки с повтором', () => {
+    const loading = view({ overview: undefined, selected: undefined } as Partial<ReviewStrategiesViewProps>);
+    assert.match(loading, /sc-loading|aria-busy="true"/);
+    assert.doesNotMatch(loading, />Create strategy</);
+    const failed = view({ overview: undefined, selected: undefined, loadError: 'daemon down', onRetry: () => undefined } as Partial<ReviewStrategiesViewProps>);
+    assert.match(failed, /Couldn&#x27;t load strategies/);
+    assert.match(failed, /daemon down/);
+    assert.match(failed, /Retry|Try again/);
+  });
+
+  it('несохранённые правки — полоса сохранения с действием записи', () => {
+    const html = view({ dirty: true } as Partial<ReviewStrategiesViewProps>);
+    assert.match(html, /Save changes/);
   });
 
   it('редактор называет путь файла и использование шагами', () => {

@@ -14,6 +14,7 @@ import {
   removalConfirmation,
 } from '../src/pages/AgentsProfiles';
 import { agentChoices as policyChoices } from '../src/pages/PipelineAgents';
+import { AgentsPolicy, policySourceLabel } from '../src/pages/AgentsPolicy';
 import { agentChoices as launchChoices } from '../src/runLaunch';
 
 /**
@@ -116,7 +117,6 @@ describe('agent-profiles: вкладка Profiles', () => {
       tiers={['max', 'deep']}
       onDrafts={() => undefined}
       onOpenDefault={() => undefined}
-      confirm={() => true}
     />,
   );
 
@@ -138,6 +138,18 @@ describe('agent-profiles: вкладка Profiles', () => {
     assert.doesNotMatch(projectCard, /<input/);
     assert.doesNotMatch(projectCard, /Delete profile/);
   });
+
+  it('поля формы подписаны над полем и связаны с ним; удаление — кнопкой-значком с именем', () => {
+    const html = render();
+    assert.match(html, /<label class="sc-field-label" for="profile-0-name">Name<\/label>/);
+    assert.match(html, /<label class="sc-field-label" for="profile-0-effort">Effort<\/label>/);
+    assert.match(html, /aria-label="Delete profile reviewer-strict"/);
+    // Выбор вида модели — группа радиокнопок, а не два голых флажка.
+    assert.match(html, /role="radiogroup"/);
+    assert.match(html, /role="radio" aria-checked="true"/);
+    // Окна подтверждения в разметке нет, пока удаление не начато.
+    assert.doesNotMatch(html, /Delete a profile that steps use/);
+  });
 });
 
 describe('agent-profiles: профили в выборе агента', () => {
@@ -157,5 +169,46 @@ describe('agent-profiles: профили в выборе агента', () => {
       ['backends', 'codex', false],
       ['backends', 'copilot', true],
     ]);
+  });
+});
+
+describe('ui-agents: вкладка Policy', () => {
+  const policy = (pipelines: readonly PipelineView[] | undefined, error?: string): string =>
+    renderToStaticMarkup(
+      <AgentsPolicy settings={settings()} pipelines={pipelines} error={error} onPipelines={() => undefined} onRetry={() => undefined} />,
+    );
+
+  it('загрузка — заглушка формы, а не слово в рамке; отказ — состояние с повтором; пусто — что делать', () => {
+    assert.match(policy(undefined), /role="status" aria-busy="true"/);
+    assert.match(policy(undefined), /Loading pipelines/);
+    const failed = policy([], 'daemon is down');
+    assert.match(failed, /role="alert"/);
+    assert.match(failed, /Couldn&#x27;t load pipelines/);
+    assert.match(failed, /daemon is down/);
+    assert.match(failed, />Retry</);
+    assert.match(policy([]), /No pipelines yet/);
+  });
+
+  it('пайплайн — карточкой в разделе проекта: политика бейджем, источник словами витрины', () => {
+    const html = policy([{ ...pipelineWith('reviewer-strict'), agentEntryName: 'self-improve' } as PipelineView]);
+    assert.match(html, /<h2[^>]*>p<!-- -->|<h2[^>]*>p</);
+    assert.match(html, /policy: <!-- -->force|policy: force/);
+    assert.match(html, /review\/review-diff/);
+    assert.match(html, /aria-label="agent self-improve-review-review-diff"/);
+  });
+
+  it('пайплайн без агентских шагов — тихая строка без полей выбора и бейджа', () => {
+    const base = pipelineWith('reviewer-strict');
+    const html = policy([{ ...base, agentEntryName: 'nightly', jobs: [] } as PipelineView]);
+    assert.match(html, /policy-card--quiet/);
+    assert.match(html, /No agent steps/);
+    assert.doesNotMatch(html, /policy: /);
+    assert.doesNotMatch(html, /aria-label="agent nightly"/);
+  });
+
+  it('встроенное умолчание демона называется по-английски, путь файла — как есть', () => {
+    assert.equal(policySourceLabel('встроенное умолчание'), 'built-in default');
+    assert.equal(policySourceLabel('/home/u/.burnex/config.yml'), '/home/u/.burnex/config.yml');
+    assert.equal(policySourceLabel(undefined), undefined);
   });
 });

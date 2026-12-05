@@ -1,0 +1,40 @@
+/* Реплика агента: тот же кегль, что у текста страницы, плотные отступы между блоками. */
+.md { font-size: var(--text-base); line-height: 1.55; overflow-wrap: anywhere; }
+.md > * { margin: 0; }
+.md > * + * { margin-top: var(--space-2); }
+.md h4, .md h5, .md h6 { font-size: var(--text-base); font-weight: 600; }
+.md h4 { font-size: var(--text-md); }
+.md ul, .md ol { padding-left: 1.25rem; }
+/* Маркер списка один на всех экранах: вложенный в чужой список документ не получает кружков. */
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li + li { margin-top: .15rem; }
+.md code {
+  font-family: var(--mono);
+  font-size: .92em;
+  padding: .05rem .3rem;
+  border-radius: 4px;
+  background: var(--muted);
+}
+.md pre.md-code {
+  padding: var(--space-2) var(--space-3);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.md pre.md-code code { padding: 0; background: none; font-size: inherit; }
+.md pre.md-code:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+.md blockquote { padding-left: var(--space-3); border-left: 2px solid var(--border); color: var(--muted-foreground); }
+.md a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.md hr { border: 0; border-top: 1px solid var(--border); }
+
+/* Таблица документа: прокрутка своя, страницу вбок не распирает. */
+.md .md-table { max-width: 100%; overflow-x: auto; }
+.md .md-table:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.md table { border-collapse: collapse; font-size: var(--text-sm); }
+.md th, .md td { padding: var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.md th { font-weight: 600; color: var(--muted-foreground); }
+.md tbody tr:last-child td { border-bottom: 0; }

@@ -9,9 +9,21 @@
 .filters .sc-select-trigger { max-width: 16rem; min-width: 9rem; }
 .filters .sc-select-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Корзинка в строке: без рамки, цветом отказа — удаление необратимо. */
-.sc-button.runs-delete { color: var(--status-failed); }
-.sc-button.runs-delete:hover:not(:disabled) { color: var(--status-failed); border-color: var(--status-failed); }
+/* Корзинка в строке: приглушённая, цвет отказа — только под указателем.
+   Красная корзинка в каждой строке спорила бы с бейджами состояний; там,
+   где указателя нет (сенсорный экран), она просто тихая. */
+.sc-button.runs-delete,
+.sc-button.runs-cancel { color: var(--muted-foreground); }
+.sc-button.runs-delete:hover:not(:disabled),
+.sc-button.runs-cancel:hover:not(:disabled) { color: var(--status-failed); }
+@media (hover: hover) {
+  table.runs .sc-button.runs-delete,
+  table.runs .sc-button.runs-cancel { opacity: 0; }
+  table.runs tr:hover .sc-button.runs-delete,
+  table.runs tr:hover .sc-button.runs-cancel,
+  table.runs .sc-button.runs-delete:focus-visible,
+  table.runs .sc-button.runs-cancel:focus-visible { opacity: 1; }
+}
 
 /* Отказ запроса в строке или полосе отметки: полоса сообщения ужимается
    до содержимого, а не растягивается на всю ширину ячейки. */
@@ -27,7 +39,137 @@ table.runs [hidden] { display: none; }
 .run-publication { min-width: 12rem; max-width: 24rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .run-publication a { text-decoration: underline; }
 .run-columns { position: relative; align-self: center; }
-.run-columns summary { cursor: pointer; padding: .4rem .65rem; border: 1px solid var(--border); border-radius: .35rem; }
-.run-columns-menu { position: absolute; top: 100%; left: 0; z-index: 20; min-width: 11rem; margin: .4rem 0 0; padding: .75rem; background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: .35rem; box-shadow: 0 .25rem 1rem #0003; }
+/* Кнопка «Columns» — того же роста и с той же рамкой, что соседние списки; родной треугольник убран. */
+.run-columns summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 .7rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-size: var(--text-base);
+  cursor: pointer;
+  list-style: none;
+}
+.run-columns summary::-webkit-details-marker { display: none; }
+.run-columns summary:hover { border-color: var(--primary); }
+.run-columns-menu { position: absolute; top: 100%; left: 0; z-index: 20; min-width: 11rem; margin: .4rem 0 0; padding: .75rem; background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: .35rem; box-shadow: var(--shadow-2); }
 .run-columns-menu label { display: flex; align-items: center; gap: .5rem; padding: .25rem 0; cursor: pointer; }
 .run-columns-menu input { accent-color: var(--primary); }
+
+/* Быстрые виды: «всё», «ждут тебя», «идут», «отказали» — кнопки с числом, одна нажата. */
+.runs-views { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.runs-view {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: var(--control-height);
+  padding: 0 .7rem;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: var(--text-base);
+  font-weight: 500;
+  cursor: pointer;
+}
+.runs-view:hover:not(:disabled) { border-color: var(--input); color: var(--foreground); }
+.runs-view.selected { border-color: var(--primary); background: var(--accent); color: var(--accent-foreground); font-weight: 600; }
+.runs-view-count { font-family: var(--mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; opacity: .8; }
+/* Ненулевое «ждут тебя» — янтарём: единственный цвет экрана, который зовёт человека. */
+.runs-view.attention:not(.selected) {
+  border-color: color-mix(in srgb, var(--status-waiting) 55%, transparent);
+  background: var(--status-waiting-bg);
+  color: var(--status-waiting);
+}
+.runs-view .sc-status-icon { color: currentcolor; }
+
+/* Поле поиска со значком внутри. */
+.runs-search { position: relative; display: inline-flex; align-items: center; flex: 1 1 16rem; max-width: 24rem; }
+.runs-search > .sc-icon { position: absolute; left: .6rem; color: var(--muted-foreground); pointer-events: none; }
+.runs-search .sc-input { width: 100%; min-width: 0; padding-left: 1.9rem; }
+.filters-summary { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+/* Порядок списком нужен только там, где нет шапки таблицы. */
+.filters .sc-select-trigger.runs-sort { display: none; }
+
+/* Полоса отмеченного — заметной плашкой: действие над несколькими прогонами не должно теряться над таблицей. */
+.selected-bar:not(.sc-card) {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.selected-count { font-weight: 600; font-size: var(--text-base); margin-right: var(--space-2); }
+
+/* Строка открывает прогон целиком. */
+table.runs tbody tr.clickable { cursor: pointer; }
+table.runs tbody tr.selected { background: var(--accent); }
+/* Прогон, который ждёт человека, отмечен янтарной чертой слева — её видно и при прокрутке длинного списка. */
+table.runs tbody tr.needs-you > td:first-child { box-shadow: inset 3px 0 0 var(--status-waiting-solid); }
+.run-where { margin-top: .2rem; color: var(--muted-foreground); font-size: var(--text-xs); font-family: var(--mono); overflow-wrap: anywhere; }
+table.runs .sort-button { display: inline-flex; align-items: center; gap: .25rem; }
+table.runs th.num .sort-button { justify-content: flex-end; }
+table.runs time { white-space: nowrap; }
+
+/*
+ * Ширина телефона: девять колонок в 390px не помещаются, а прокрутка вбок
+ * прячет состояние и расход. Строка складывается в карточку: флажок, имя и
+ * корзина первой линией, состояние второй, числа — подписанными парами.
+ */
+@media (max-width: 48rem) {
+  .filters .sc-select-trigger { flex: 1 1 9rem; max-width: none; }
+  .filters .sc-select-trigger.runs-sort { display: inline-flex; }
+  .runs-search { flex-basis: 100%; max-width: none; }
+  .run-columns { display: none; }
+}
+
+/*
+ * Карточки — по ширине самой таблицы, а не окна: на планшете рядом с меню
+ * таблице остаётся около 560px, и девять колонок уезжали за край так же, как
+ * на телефоне.
+ */
+.sc-table-scroll:has(> table.runs) { container: runs-table / inline-size; }
+@container runs-table (max-width: 42rem) {
+  table.sc-table.runs,
+  table.sc-table.runs tbody { display: block; }
+  table.sc-table.runs thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  /* Флажок стоит в поле слева, остальное выровнено по имени. */
+  table.sc-table.runs tbody tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .3rem .9rem;
+    padding: .75rem .25rem .75rem 2.3rem;
+    border-bottom: 1px solid var(--border);
+  }
+  table.sc-table.runs td,
+  table.sc-table.runs td.sc-table-cell { display: block; flex: 0 0 100%; min-width: 0; padding: 0; border: 0; text-align: left; order: 4; }
+  table.sc-table.runs td[hidden],
+  table.sc-table.runs td.wide-cell.empty { display: none; }
+  table.sc-table.runs td.check-cell { position: absolute; left: .5rem; top: .85rem; flex: none; width: auto; padding: 0; }
+  table.sc-table.runs td.name-cell { order: 1; flex: 1 1 0; }
+  table.sc-table.runs td.actions-cell { order: 2; flex: none; }
+  table.sc-table.runs td.project { order: 3; }
+  table.sc-table.runs td.project .clip { max-width: none; }
+  table.sc-table.runs td.wide-cell { order: 5; }
+  /* Числа — подписанными парами в одну строку с переносом. */
+  table.sc-table.runs td.meta-cell { order: 6; flex: 0 0 auto; display: inline-flex; gap: .35rem; align-items: baseline; }
+  table.sc-table.runs td.meta-cell::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+  }
+  table.sc-table.runs tbody tr.needs-you > td:first-child { box-shadow: none; }
+  table.sc-table.runs tbody tr.needs-you { box-shadow: inset 3px 0 0 var(--status-waiting-solid); }
+  .breakdown { text-align: left; }
+  .run-publication { min-width: 0; max-width: none; }
+}

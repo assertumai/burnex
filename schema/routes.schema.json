@@ -148,6 +148,9 @@
           },
           "order": {
             "type": "number"
+          },
+          "collapsed": {
+            "type": "boolean"
           }
         },
         "required": [

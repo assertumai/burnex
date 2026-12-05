@@ -9,7 +9,7 @@
   margin: 0 0 .8rem;
 }
 .sc-alert--destructive { border-color: var(--status-failed); color: var(--status-failed); }
-.sc-alert--warning { border-color: var(--status-running); color: var(--status-running); }
+.sc-alert--warning { border-color: var(--status-waiting); color: var(--status-waiting); }
 .sc-alert-title { font-weight: 600; margin-bottom: .15rem; }
 .sc-alert-description { color: inherit; opacity: .9; overflow-wrap: anywhere; }
 .sc-alert-description code, .sc-alert code { font-family: var(--mono); }

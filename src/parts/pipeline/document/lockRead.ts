@@ -165,12 +165,24 @@ export interface LockJob {
   readonly display?: Readonly<Record<string, string>>;
   /** Дорожка, объявленная на месте подключения работы. */
   readonly lane?: string;
+  /** Экземпляр матрицы: имя матрицы и значения осей. */
+  readonly matrix?: { readonly of: string; readonly values: Readonly<Record<string, string>> };
   /** Группа сессий, объявленная на месте подключения работы. */
   readonly sessionGroup?: string;
   /** Попытки работы; поле есть в замке только при `max > 1`. */
   readonly attempts?: { readonly max: number };
   readonly context: readonly string[];
   readonly steps: readonly LockStep[];
+}
+
+/** Отметка экземпляра матрицы; неполная запись читается как её отсутствие. */
+function matrixOf(value: unknown): LockJob['matrix'] {
+  const record = asRecord(value);
+  const of = asString(record?.of);
+  const values = asRecord(record?.values);
+  if (of === undefined || values === undefined) return undefined;
+  const strings = Object.entries(values).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  return { of, values: Object.fromEntries(strings) };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -336,6 +348,7 @@ function toJob(value: unknown): LockJob | undefined {
   const on = asString(record.on);
   const display = displayMap(record.display);
   const lane = asString(record.lane);
+  const matrix = matrixOf(record.matrix);
   const sessionGroup = asString(record.session_group);
   const attemptsMax = asRecord(record.attempts)?.max;
 
@@ -348,6 +361,7 @@ function toJob(value: unknown): LockJob | undefined {
     publishesOutput: asRecord(record.output) !== undefined,
     ...(display === undefined ? {} : { display }),
     ...(lane === undefined ? {} : { lane }),
+    ...(matrix === undefined ? {} : { matrix }),
     ...(sessionGroup === undefined ? {} : { sessionGroup }),
     ...(typeof attemptsMax === 'number' && attemptsMax > 1 ? { attempts: { max: attemptsMax } } : {}),
     context: contextLabels(record.context),

@@ -61,6 +61,10 @@ describe('resume-from-dashboard-button: страница прогона', () => 
   it('у прогона без каталога кнопки нет', () => {
     assert.doesNotMatch(render(snapshot({ filesGone: true })), /Resume from this job/);
   });
+
+  it('у уже продолженного прогона кнопки нет', () => {
+    assert.doesNotMatch(render(snapshot({ continuedIn: '2026-08-02T00-00-00Z-bbb' })), /Resume from this job/);
+  });
 });
 
 describe('resume-from-dashboard-button: нажатие', () => {

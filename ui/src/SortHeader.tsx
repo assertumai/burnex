@@ -1,5 +1,7 @@
 import type { JSX } from 'react';
 
+import { Icon } from '@burnex/ui';
+
 /**
  * Заголовок сортируемой колонки: первое нажатие — порядок по ней, повторное —
  * обратный. Текущая колонка и направление видны не только цветом — знаком и
@@ -32,13 +34,13 @@ export function SortHeader({
 }): JSX.Element {
   const active = order.metric === metric;
   const ariaSort = active ? (order.direction === 'asc' ? 'ascending' : 'descending') : 'none';
-  const arrow = active ? (order.direction === 'asc' ? '▲' : '▼') : '';
   const classes = ['sortable', active ? 'active' : '', className ?? ''].filter((value) => value !== '').join(' ');
   return (
     <th className={classes} aria-sort={ariaSort}>
       <button type="button" className="plain sort-button" onClick={() => onSort(metric)}>
         {label}
-        {arrow === '' ? '' : ` ${arrow}`}
+        {/* Направление — значком; программе чтения его называет `aria-sort` заголовка. */}
+        {active ? <Icon name={order.direction === 'asc' ? 'arrow-up' : 'arrow-down'} size={12} className="sort-arrow" /> : null}
       </button>
     </th>
   );

@@ -170,6 +170,8 @@ export const row = commandRow(
         onto: { kind: 'string', description: 'свести на текущую вершину этой ветки под merge lock’ом, а не на стартовый коммит прогона' },
         'keep-claim': { kind: 'boolean', description: 'с --onto: несведённый пункт остаётся in_progress за прогоном, а не получает failed' },
       },
+      group: 'plumbing',
+      requiredPositional: 0,
     },
     run: (args, io, env) => runMergeLanesCommand(args, io.out, env.cwd),
   },

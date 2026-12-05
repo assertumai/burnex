@@ -70,10 +70,46 @@ describe('язык выражений', () => {
 
   it('отклоняет то, чего нет в грамматике', () => {
     assert.throws(() => parseExpression('inputs.count + 1'), BurnexError);
-    assert.throws(() => parseExpression('len(inputs.name)'), BurnexError);
+    assert.throws(() => parseExpression('size(inputs.name)'), /Неизвестная функция size: доступны len, contains/);
+    assert.throws(() => parseExpression('len(inputs.a, inputs.b)'), /Функция len принимает один аргумент, передано 2/);
+    assert.throws(() => parseExpression('contains(inputs.a)'), /Функция contains принимает 2 аргумента, передано 1/);
+    assert.throws(() => parseExpression('len(inputs.a'), BurnexError);
     assert.throws(() => parseExpression('inputs.count === 3'), BurnexError);
     assert.throws(() => parseExpression('(inputs.a'), BurnexError);
     assert.throws(() => parseExpression('inputs.a inputs.b'), BurnexError);
     assert.throws(() => parseExpression('"незакрытая'), BurnexError);
+  });
+
+  it('in и contains: элемент списка и подстрока строки', () => {
+    const langs = { inputs: { langs: 'en,ru', list: ['en', 'ru'], n: 3 } };
+    const yes = (source: string, extra: Record<string, unknown> = langs): boolean => evaluate(parseExpression(source), extra);
+    assert.equal(yes("'ru' in inputs.langs"), true);
+    assert.equal(yes("'de' in inputs.langs"), false);
+    assert.equal(yes("'ru' in inputs.list"), true);
+    assert.equal(yes("'r' in inputs.list"), false, 'в списке — элемент целиком, не подстрока');
+    assert.equal(yes("contains(inputs.list, 'en')"), true);
+    assert.equal(yes("contains(inputs.langs, 'de')"), false);
+    assert.equal(yes("'x' in inputs.n"), false, 'у числа принадлежности нет');
+    assert.equal(yes("'x' in inputs.missing"), false);
+    assert.equal(yes("not ('ru' in inputs.langs)"), false);
+    assert.equal(yes("'ru' in inputs.langs and len(inputs.list) == 2"), true);
+  });
+
+  it('len: длина строки, списка и объекта; у прочего длины нет', () => {
+    const scope = { inputs: { name: 'foo', list: [1, 2, 3], n: 3 }, jobs: { plan: { output: { a: 1, b: 2 } } } };
+    const yes = (source: string): boolean => evaluate(parseExpression(source), scope);
+    assert.equal(yes('len(inputs.name) == 3'), true);
+    assert.equal(yes('len(inputs.list) > 2'), true);
+    assert.equal(yes('len(jobs.plan.output) == 2'), true);
+    assert.equal(yes('len(inputs.n) == 0'), false, 'длина числа неопределена, сравнение не выполняется');
+    assert.equal(yes('len(inputs.missing) >= 0'), false);
+  });
+
+  it('собирает обращения к полям внутри вызовов и in', () => {
+    const paths = references(parseExpression("contains(jobs.a.output.tags, 'x') or inputs.b in jobs.c.output.list or len(inputs.d) > 0"));
+    assert.deepEqual(
+      paths.map((path) => path.join('.')).sort(),
+      ['inputs.b', 'inputs.d', 'jobs.a.output.tags', 'jobs.c.output.list'],
+    );
   });
 });

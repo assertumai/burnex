@@ -1,10 +1,10 @@
 import { useMemo, useState, type JSX } from 'react';
 
 import type { BacklogFailure, BacklogItemView, BacklogLockView, BacklogOverview } from '../api';
-import { fmtTime } from '../format';
 import { BacklogLockNotice } from '../components/BacklogLockNotice';
 import { BacklogOwner } from '../components/BacklogOwner';
-import { SortHeader } from '../SortHeader';
+import { BacklogStatusBadge, NewItemDialog, backlogStatusLabel } from '../components/BacklogNewItem';
+import { RelativeTime } from '../components/RelativeTime';
 import {
   viewBacklog,
   DEFAULT_ORDER,
@@ -17,10 +17,13 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
   EmptyState,
+  Icon,
+  LoadingState,
+  Page,
   PageHeader,
+  Section,
   Select,
   SelectContent,
   SelectItem,
@@ -32,7 +35,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  statusBadgeVariant,
+  Truncate,
 } from '@burnex/ui';
 import './backlog.css';
 
@@ -48,10 +51,6 @@ import './backlog.css';
  * что у списка прогонов (`Runs.tsx`).
  */
 
-// Единственная сортируемая величина очереди (design.md, Решение 2): имя
-// метрики нужно только затем, что `SortHeader` — общий с прогонами компонент.
-const PLAN_METRIC = 'plan';
-
 /**
  * Значение «все» у меню Radix: пустая строка там запрещена (она значит
  * «ничего не выбрано»), поэтому «все статусы» и «все проекты» несут своё
@@ -63,7 +62,7 @@ const ALL = '__all__';
 const FREE: BacklogLockView = { state: 'free' };
 
 /** Последний сегмент пути проекта — короткое имя для меню и заголовка; полный путь остаётся подсказкой. */
-function projectName(path: string): string {
+export function projectName(path: string): string {
   const segments = path.split('/').filter((segment) => segment !== '');
   return segments[segments.length - 1] ?? path;
 }
@@ -79,12 +78,12 @@ function BacklogFailures({ failures }: { readonly failures: readonly BacklogFail
     <>
       {failures.map((failure) => (
         <Alert variant="destructive" key={failure.sourceFile}>
-          <AlertTitle>{failure.error}</AlertTitle>
+          <AlertTitle>{failure.sourceFile} does not parse</AlertTitle>
           <AlertDescription>
-            at <span className="mono">{failure.sourceFile}</span>
+            {failure.error}
             {failure.errorAt === undefined ? null : (
               <>
-                {' · '}
+                {' · at '}
                 <span className="mono">{failure.errorAt}</span>
               </>
             )}
@@ -96,17 +95,24 @@ function BacklogFailures({ failures }: { readonly failures: readonly BacklogFail
 }
 
 /**
- * Заголовок — сворачиваемая подробность: `why` и `done_when` — абзацы текста,
- * которые список из многих пунктов сделали бы нечитаемым, будь они колонкой
- * (design.md изменения ui-backlog-view, Решение 3). Раскрытие держится в самой
- * ячейке заголовка, а не отдельной строкой списка.
+ * Заголовок и слаг — первая ячейка; `why` и `done_when` — сворачиваемая
+ * подробность под заголовком: абзацы текста, которые список из многих пунктов
+ * сделали бы нечитаемым, будь они колонкой (design.md изменения
+ * ui-backlog-view, Решение 3).
  */
 function TitleCell({ item }: { readonly item: BacklogItemView }): JSX.Element {
   return (
     <details className="backlog-title">
-      <summary>{item.title}</summary>
-      <p className="note">{item.why}</p>
-      <p className="note dim">done when: {item.doneWhen}</p>
+      <summary>
+        <Icon name="chevron-right" size={14} className="backlog-chevron" />
+        <span className="backlog-title-text">{item.title}</span>
+      </summary>
+      <dl className="backlog-title-body">
+        <dt>Why</dt>
+        <dd>{item.why}</dd>
+        <dt>Done when</dt>
+        <dd>{item.doneWhen}</dd>
+      </dl>
     </details>
   );
 }
@@ -123,21 +129,30 @@ function OutcomeCell({
 }): JSX.Element | null {
   if (item.status === 'in_progress' && item.startedAt !== undefined) {
     return (
-      <>
-        <span className="small dim">picked up {fmtTime(item.startedAt)}</span>
-        <BacklogOwner
-          projectKey={projectKey}
-          claimedBy={item.claimedBy}
-          ownerRunId={item.ownerRunId}
-          navigate={navigate}
-        />
-      </>
+      <span className="backlog-outcome">
+        <span>
+          picked up <RelativeTime value={item.startedAt} />
+        </span>
+        <BacklogOwner projectKey={projectKey} claimedBy={item.claimedBy} ownerRunId={item.ownerRunId} navigate={navigate} />
+      </span>
     );
   }
   if (item.status === 'failed' && item.reason !== undefined) {
-    return <span className="small dim">{item.reason}</span>;
+    return <span className="backlog-outcome backlog-reason">{item.reason}</span>;
   }
   return null;
+}
+
+/** Заголовок планового номера: щелчок переворачивает порядок; направление — значком и `aria-sort`. */
+function PlanHeader({ order, onSort }: { readonly order: BacklogOrderDirection; readonly onSort: () => void }): JSX.Element {
+  return (
+    <TableHead numeric className="backlog-plan" aria-sort={order === 'asc' ? 'ascending' : 'descending'}>
+      <button type="button" className="backlog-sort" onClick={onSort} aria-label="Plan order, click to reverse">
+        #
+        <Icon name={order === 'asc' ? 'arrow-up' : 'arrow-down'} size={12} />
+      </button>
+    </TableHead>
+  );
 }
 
 function ProjectSection({
@@ -146,20 +161,25 @@ function ProjectSection({
   order,
   onSort,
   navigate,
+  onNewItem,
 }: {
   readonly section: BacklogSectionView<BacklogItemView, BacklogFailure>;
   readonly lock: BacklogLockView;
   readonly navigate: (href: string) => void;
   readonly order: BacklogOrderDirection;
   readonly onSort: () => void;
+  readonly onNewItem: () => void;
 }): JSX.Element {
+  // Колонка файла нужна, только когда в разделе есть пункты архива: иначе
+  // она повторяла бы `backlog.md` в каждой строке.
+  const showFile = section.items.some(({ item }) => item.sourceFile === 'archived.md');
   return (
-    <section className="backlog-section">
-      <header className="backlog-section-head">
-        <h2 className="backlog-section-title">{projectName(section.projectPath)}</h2>
-        <span className="mono small dim backlog-section-path">{section.projectPath}</span>
-      </header>
-
+    <Section
+      className="backlog-section"
+      title={projectName(section.projectPath)}
+      count={section.items.length}
+      description={<Truncate text={section.projectPath} mono className="backlog-section-path" />}
+    >
       <BacklogLockNotice lock={lock} />
 
       {section.failures.length > 0 ? <BacklogFailures failures={section.failures} /> : null}
@@ -169,43 +189,54 @@ function ProjectSection({
         // в архив. Раздел с отказом уже объяснил себя выше и второго сообщения
         // не получает — «пусто» верно только когда ни один файл не отказал.
         section.failures.length === 0 ? (
-          <EmptyState title="Queue is empty" description="The backlog file has no items." />
+          <EmptyState
+            size="compact"
+            icon="list-todo"
+            title="The queue is empty"
+            description="Every item is done or archived."
+            action={
+              <Button variant="secondary" size="sm" onClick={onNewItem}>
+                <Icon name="plus" size={14} />
+                New item
+              </Button>
+            }
+          />
         ) : null
       ) : (
-        <Table className="runs backlog-table">
+        <Table sticky stack className="backlog-table">
           <TableHeader>
             <TableRow>
-              <SortHeader
-                label="Plan"
-                metric={PLAN_METRIC}
-                order={{ metric: PLAN_METRIC, direction: order }}
-                onSort={onSort}
-                className="sc-table-head num plan-no"
-              />
-              <TableHead>Slug</TableHead>
-              <TableHead>File</TableHead>
+              <PlanHeader order={order} onSort={onSort} />
+              <TableHead>Item</TableHead>
               <TableHead>Status</TableHead>
-              <TableHead>Title</TableHead>
-              <TableHead>Group</TableHead>
-              <TableHead>Track</TableHead>
-              <TableHead>Picked up / owner / reason</TableHead>
+              <TableHead>Group · track</TableHead>
+              {showFile ? <TableHead>File</TableHead> : null}
+              <TableHead>Progress</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {section.items.map(({ planNumber, item }) => (
-              <TableRow key={item.slug}>
-                <TableCell className="num mono small plan-no">{planNumber}</TableCell>
-                <TableCell className="mono small">{item.slug}</TableCell>
-                <TableCell className="mono small dim">{item.sourceFile}</TableCell>
-                <TableCell>
-                  <Badge variant={statusBadgeVariant(item.status)}>{item.status}</Badge>
+              <TableRow key={`${item.sourceFile}:${item.slug}`}>
+                <TableCell numeric className="backlog-plan" data-label="#">
+                  {planNumber}
                 </TableCell>
-                <TableCell>
+                <TableCell className="backlog-item-cell">
                   <TitleCell item={item} />
+                  <span className="backlog-slug">{item.slug}</span>
                 </TableCell>
-                <TableCell className="mono small dim">{item.group}</TableCell>
-                <TableCell className="mono small dim">{item.track}</TableCell>
-                <TableCell>
+                <TableCell data-label="Status">
+                  <BacklogStatusBadge status={item.status} size="sm" />
+                </TableCell>
+                <TableCell className="backlog-quiet" data-label="Group">
+                  {item.group === item.slug ? null : <span>{item.group}</span>}
+                  {item.track === '' ? null : <span className="backlog-track">{item.track}</span>}
+                </TableCell>
+                {showFile ? (
+                  <TableCell className="backlog-quiet mono" data-label="File">
+                    {item.sourceFile}
+                  </TableCell>
+                ) : null}
+                <TableCell className="backlog-quiet" data-label="Progress">
                   <OutcomeCell item={item} projectKey={section.projectKey} navigate={navigate} />
                 </TableCell>
               </TableRow>
@@ -213,7 +244,7 @@ function ProjectSection({
           </TableBody>
         </Table>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -235,6 +266,9 @@ function setProjectFilter(filters: BacklogFilters, value: string): BacklogFilter
   return { ...filters, project: value };
 }
 
+const TITLE = 'Backlog';
+const DESCRIPTION = 'Improvement queue of every project, in plan order.';
+
 export function Backlog({
   backlog,
   navigate,
@@ -244,39 +278,53 @@ export function Backlog({
 }): JSX.Element {
   const [filters, setFilters] = useState<BacklogFilters>(EMPTY_BACKLOG_FILTERS);
   const [order, setOrder] = useState<BacklogOrderDirection>(DEFAULT_ORDER);
+  const [creating, setCreating] = useState<string | undefined>(undefined);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const projects = backlog?.projects ?? [];
   const view = useMemo(() => viewBacklog(projects, filters, order), [projects, filters, order]);
+  const projectChoices = projects.map((project) => ({ key: project.projectKey, name: projectName(project.projectPath) }));
 
-  const header = (
-    <PageHeader
-      title="Backlog"
-      description="Improvement queue of every project the daemon sees, in file order; filter by status or project and click the Plan column to flip the order."
-    />
+  const openNewItem = (projectKey?: string): void => {
+    setCreating(projectKey ?? filters.project ?? projects[0]?.projectKey);
+    setDialogOpen(true);
+  };
+
+  const newItemButton = (
+    <Button variant="primary" onClick={() => openNewItem()}>
+      <Icon name="plus" />
+      New item
+    </Button>
+  );
+
+  const dialog = (
+    <NewItemDialog open={dialogOpen} projects={projectChoices} defaultProject={creating} onClose={() => setDialogOpen(false)} />
   );
 
   if (backlog === undefined) {
     return (
-      <>
-        {header}
-        <EmptyState title="Loading…" />
-      </>
+      <Page width="wide">
+        <PageHeader title={TITLE} description={DESCRIPTION} />
+        <LoadingState label="Loading…" />
+      </Page>
     );
   }
 
   if (backlog.projects.length === 0) {
     return (
-      <>
-        {header}
+      <Page width="wide">
+        <PageHeader title={TITLE} description={DESCRIPTION} />
         <EmptyState
-          title="No queues found"
+          icon="list-todo"
+          title="No backlog yet"
           description={
             <>
-              The daemon looks for a <code>backlog.md</code> file in the root of every project whose runs it sees.
+              The daemon reads <code>backlog.md</code> in the root of every project. Start one with{' '}
+              <code>burnex backlog add &lt;slug&gt; --title … --why … --done-when …</code>
             </>
           }
         />
-      </>
+      </Page>
     );
   }
 
@@ -291,65 +339,64 @@ export function Backlog({
   const onSort = (): void => setOrder((current) => (current === 'asc' ? 'desc' : 'asc'));
 
   return (
-    <>
-      {header}
+    <Page width="wide">
+      <PageHeader title={TITLE} description={DESCRIPTION} actions={newItemButton} />
 
-      <div className="filters backlog-filters">
-        <Select
-          value={filters.status ?? ALL}
-          onValueChange={(value) => setFilters((current) => setStatusFilter(current, value))}
-        >
+      <div className="backlog-toolbar" role="group" aria-label="Filters">
+        <Select value={filters.status ?? ALL} onValueChange={(value) => setFilters((current) => setStatusFilter(current, value))}>
           <SelectTrigger aria-label="Status" className="backlog-filter">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>all statuses</SelectItem>
+            <SelectItem value={ALL}>All statuses</SelectItem>
             {view.statusCounts.map((entry) => (
               <SelectItem key={entry.status} value={entry.status}>
-                {entry.status} ({entry.count})
+                {backlogStatusLabel(entry.status)} ({entry.count})
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <Select
-          value={filters.project ?? ALL}
-          onValueChange={(value) => setFilters((current) => setProjectFilter(current, value))}
-        >
-          <SelectTrigger aria-label="Project" className="backlog-filter">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>all projects</SelectItem>
-            {view.projectOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value} title={option.label}>
-                {projectName(option.label)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {view.projectOptions.length > 1 || filters.project !== undefined ? (
+          <Select value={filters.project ?? ALL} onValueChange={(value) => setFilters((current) => setProjectFilter(current, value))}>
+            <SelectTrigger aria-label="Project" className="backlog-filter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All projects</SelectItem>
+              {view.projectOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {projectName(option.label)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
         {isDefaultView ? null : (
-          <>
+          <span className="backlog-toolbar-summary">
             {/* Сброс стоит, пока вид не умолчание; числа — пока список и вправду
                 сужен: «показано 73 из 73» при одном лишь обратном порядке не
                 сообщает ничего (design.md, Решение 6). */}
             {view.shown === view.total ? null : (
-              <span className="small dim">
-                showing {view.shown} of {view.total}
+              <span role="status">
+                Showing {view.shown} of {view.total}
               </span>
             )}
-            <Button variant="ghost" size="sm" onClick={resetView} title="Clear filters and restore file order">
-              reset
+            <Button variant="ghost" size="sm" onClick={resetView}>
+              <Icon name="rotate-ccw" size={14} />
+              Reset view
             </Button>
-          </>
+          </span>
         )}
       </div>
 
       {view.sections.length === 0 ? (
         <EmptyState
-          title="No items match the filters"
+          icon="search"
+          title="No items match these filters"
+          description="Clear the filters to see the whole queue."
           action={
-            <Button variant="outline" size="sm" onClick={resetView}>
-              Reset filters
+            <Button variant="secondary" size="sm" onClick={resetView}>
+              Clear filters
             </Button>
           }
         />
@@ -362,9 +409,11 @@ export function Backlog({
             order={order}
             onSort={onSort}
             navigate={navigate}
+            onNewItem={() => openNewItem(section.projectKey)}
           />
         ))
       )}
-    </>
+      {dialog}
+    </Page>
   );
 }

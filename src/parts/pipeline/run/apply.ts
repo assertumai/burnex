@@ -9,6 +9,8 @@ import { readManifest, readStatus } from './journal/reader.js';
 import type { RunPaths } from './journal/paths.js';
 import type { JobRecord, RunManifest } from './journal/schema.js';
 import { readLaneMerge } from '../domain/lanes/mergeRecord.js';
+import { readLockJobs } from '../document/lockRead.js';
+import { MERGE_TREES, mergeSourcesOf, resolveMergeNames } from '../steps/mergeTrees/fields.js';
 
 /**
  * Возврат результата изолированного прогона в текущее дерево.
@@ -74,9 +76,13 @@ const CONFLICT_PATTERNS: readonly RegExp[] = [
   /^error: (.+): does not match index$/,
   /^error: (.+): does not exist in index$/,
   /^error: (.+): No such file or directory$/,
+  // Трёхстороннее слияние, не сошедшееся по содержимому: git оставляет
+  // маркеры конфликта и называет файл этими двумя формами.
+  /^Applied patch to '(.+)' with conflicts\.$/,
+  /^U (.+)$/,
 ];
 
-function conflictingPaths(output: string): string[] {
+export function conflictingPaths(output: string): string[] {
   const paths = new Set<string>();
 
   for (const line of output.split('\n')) {
@@ -225,7 +231,14 @@ function isolatedJobs(paths: RunPaths, only: string | undefined): JobRecord[] {
   // работающее по уже отчитавшимся работам — в отказ целиком. Названная
   // поимённо работа (`--job`) этого послабления не получает: спросили про
   // неё — и ответ про её якоря честнее молчания.
-  if (only === undefined) return jobs.filter((job) => job.status !== 'running' && job.status !== 'pending');
+  //
+  // Работа, чьё дерево уже слито внутри прогона шагом `merge_trees`, тоже не
+  // накладывается отдельно: её вклад едет в диффе работы-приёмника, и второе
+  // наложение того же файла столкнулось бы с его позднейшей правкой.
+  if (only === undefined) {
+    const merged = mergedInRun(paths, status.jobs);
+    return jobs.filter((job) => job.status !== 'running' && job.status !== 'pending' && !merged.has(job.id));
+  }
 
   const found = jobs.find((job) => job.id === only);
   if (found === undefined) {
@@ -235,6 +248,21 @@ function isolatedJobs(paths: RunPaths, only: string | undefined): JobRecord[] {
     });
   }
   return [found];
+}
+
+/** Работы, слитые успешно исполненным шагом `merge_trees` этого прогона. */
+function mergedInRun(paths: RunPaths, records: readonly JobRecord[]): ReadonlySet<string> {
+  const lockJobs = readLockJobs(paths.lock);
+  const merged = new Set<string>();
+  for (const job of lockJobs) {
+    for (const step of job.steps) {
+      if (step.pluginKindName !== MERGE_TREES) continue;
+      const record = records.find((entry) => entry.id === job.id)?.steps.find((entry) => entry.id === step.id);
+      if (record?.status !== 'success') continue;
+      for (const id of resolveMergeNames(lockJobs, mergeSourcesOf(step.pluginFields) ?? []).ids) merged.add(id);
+    }
+  }
+  return merged;
 }
 
 /** Изолированные работы дорожки, в порядке графа (уже — порядок `status.jobs`). */
@@ -267,6 +295,17 @@ export function laneAnchorRange(paths: RunPaths, lane: string): LaneAnchorRange 
   if (from === undefined || to === undefined) return undefined;
 
   return { from, to };
+}
+
+/**
+ * Пара состояний, между которыми лежит вклад одной работы: `tree_before`
+ * первого шага и последний непустой `tree_id`. Её же накладывает `--job` и
+ * сливает в дерево прогона шаг `merge_trees` (`run/treeMerge.ts`).
+ */
+export function jobAnchorRange(job: JobRecord): LaneAnchorRange | undefined {
+  const from = job.steps[0]?.tree_before;
+  const to = [...job.steps].reverse().find((step) => step.tree_id !== undefined)?.tree_id;
+  return from === undefined || to === undefined ? undefined : { from, to };
 }
 
 /**
@@ -403,11 +442,9 @@ export function applyRun(options: ApplyOptions): ApplyOutcome {
 
     try {
       for (const job of jobs) {
-        const steps = job.steps;
-        const from = steps[0]?.tree_before;
-        const to = [...steps].reverse().find((step) => step.tree_id !== undefined)?.tree_id;
+        const range = jobAnchorRange(job);
 
-        if (from === undefined || to === undefined) {
+        if (range === undefined) {
           throw new BurnexError(`У работы ${job.id} нет якорей состояния`, {
             hint: 'Прогон снят до введения якоря либо фиксация не удалась — см. events.ndjson',
           });
@@ -419,8 +456,8 @@ export function applyRun(options: ApplyOptions): ApplyOutcome {
           cwd,
           kind: anchorKind,
           nestedRepos,
-          from,
-          to,
+          from: range.from,
+          to: range.to,
           stateDir,
           patchLabel: job.id,
           subject: `работы ${job.id}`,

@@ -663,6 +663,53 @@ export interface Until {
 
 export type NeedsAll = 'all';
 
+/**
+ * Проба готовности сервиса работы — ровно одна на сервис. `target` у `http` —
+ * адрес, у `tcp` — порт либо `хост:порт`, у `log` — регулярное выражение по
+ * строкам вывода; у `delay` его нет, есть `delayMs`. Значения `target` могут
+ * держать `${service.*}` и `${services.*}`: порт известен только в прогоне.
+ */
+export interface ServiceReady {
+  readonly kind: 'http' | 'tcp' | 'log' | 'delay';
+  readonly target?: string;
+  readonly delayMs?: number;
+  /** Сколько ждать готовности, прежде чем объявить отказ работы. */
+  readonly timeoutMs: number;
+}
+
+/**
+ * Фоновый процесс работы (`services:`): поднимается до первого шага в её
+ * рабочем дереве и снимается вместе с работой, чем бы она ни кончилась.
+ */
+export interface Service {
+  readonly name: string;
+  /** Список argv исполняется без оболочки, строка — через оболочку, как у `run`. */
+  readonly command: readonly string[] | string;
+  /** Действующая оболочка строковой команды — та же, что у шагов `run` работы. */
+  readonly shell?: readonly string[];
+  /** Порт сервиса: объявленный либо выделяемый движком (`auto`). */
+  readonly port?: number | 'auto';
+  readonly ready: ServiceReady;
+  readonly env: Readonly<Record<string, string>>;
+  /** Каталог запуска относительно рабочего дерева работы. */
+  readonly cwd?: string;
+  /** Выход такого сервиса посреди работы её не роняет. */
+  readonly optional?: true;
+}
+
+/**
+ * Экземпляр матрицы: работа, размноженная разбором документа по значениям
+ * осей `matrix`. Планировщик, замок и возобновление видят в нём обычную
+ * работу; отметка нужна тем, кто показывает экземпляры группой (витрина,
+ * `burnex status`) и объясняет ссылки на имя матрицы (линт).
+ */
+export interface JobMatrix {
+  /** Имя работы, объявившей `matrix`, — ключ в `jobs:` документа. */
+  readonly of: string;
+  /** Значения осей этого экземпляра, строками, в порядке объявления осей. */
+  readonly values: Readonly<Record<string, string>>;
+}
+
 export interface Job {
   readonly id: string;
   readonly description?: string;
@@ -673,6 +720,8 @@ export interface Job {
   readonly if?: string;
   /** Метка обвязки, объявленная на месте подключения работы. Не влияет на порядок исполнения графа. */
   readonly lane?: string;
+  /** Экземпляр матрицы: чья и с какими значениями осей. Нет у обычной работы. */
+  readonly matrix?: JobMatrix;
   /**
    * Подпись работы в витрине: имена в шаблоны. Хранится нераскрытой — эти
    * поля не потребляет ни один шаг, их читает витрина, и раскрываются они в
@@ -739,6 +788,12 @@ export interface Job {
    * а не то, что до него дошло раскрытием.
    */
   readonly mcp?: McpServers;
+  /**
+   * Сервисы работы в порядке объявления. Поле отсутствует, а не пусто, у
+   * работы без сервисов: хеш работы считается по её определению целиком, и
+   * пустой список сменил бы ключи шагов всех прежних прогонов.
+   */
+  readonly services?: readonly Service[];
   readonly steps: readonly Step[];
 }
 

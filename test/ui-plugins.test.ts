@@ -15,7 +15,7 @@ import { buildHomePlugins, directoryFingerprint, pluginDirPath } from '../src/pa
 import { createWidgetCompiler, type EsbuildTransformApi, type WidgetCompiler } from '../src/parts/ui/widgets.js';
 import { pluginModuleHref } from '../src/parts/ui/routes.js';
 import { SHARED_MODULE_LIST } from '../src/parts/ui/daemon/sharedModules.js';
-import { makeJournalBed } from './helpers.js';
+import { makeJournalBed, waitFor } from './helpers.js';
 import { tempDir } from './tmp.js';
 
 /**
@@ -376,13 +376,28 @@ function openStream(t: TestContext, server: UiServer, path: string): Stream {
       }
     });
   });
+  // Сервер закрывается раньше потока и рвёт соединение: обрыв при снятии —
+  // ожидаемый конец потока, а не необработанное исключение после теста.
+  req.on('error', () => {});
   req.end();
   t.after(() => req.destroy());
 
   return { events, close: () => req.destroy() };
 }
 
-const settle = (ms = 80): Promise<void> => new Promise((done) => setTimeout(done, ms));
+/**
+ * Дождаться, пока поток принесёт `count`-е событие `name`, и вернуть все
+ * события этого имени. События `plugins` и `screens` сервер шлёт после
+ * обращения к ядру демона, а первое обращение к свежему серверу ждёт его
+ * сборки: фиксированная пауза после первого события под нагрузкой их не
+ * застаёт.
+ */
+function nextEvents(stream: Stream, name: string, count = 1): Promise<Array<{ event: string; data: unknown }>> {
+  return waitFor(() => {
+    const found = stream.events.filter((event) => event.event === name);
+    return found.length >= count ? found : undefined;
+  }, `${count}-е событие ${name} потока`);
+}
 
 function pick(value: unknown, ...path: readonly (string | number)[]): unknown {
   let current: unknown = value;
@@ -535,7 +550,7 @@ describe('ui-plugins: событие plugins потока /api/events', () => {
     const server = await startServer(t, { runsRoot, home, watcher, dashboardFile: join(runsRoot, 'нет', 'index.html') });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
+    await nextEvents(stream, 'screens');
 
     assert.deepEqual(
       stream.events.map((event) => event.event),
@@ -552,21 +567,14 @@ describe('ui-plugins: событие plugins потока /api/events', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
-    const firstVersion = pick(
-      stream.events.filter((event) => event.event === 'plugins').at(-1)?.data,
-      'plugins',
-      0,
-      'version',
-    );
+    const firstVersion = pick((await nextEvents(stream, 'plugins')).at(-1)?.data, 'plugins', 0, 'version');
 
     const bumped = new Date(Date.now() + 5_000);
     writeFileSync(join(dir, 'index.tsx'), `${SIMPLE_HALF}// v2\n`);
     utimesSync(join(dir, 'index.tsx'), bumped, bumped);
     watcher.poll();
-    await settle();
 
-    const events = stream.events.filter((event) => event.event === 'plugins');
+    const events = await nextEvents(stream, 'plugins', 2);
     assert.equal(events.length, 2);
     const secondVersion = pick(events.at(-1)?.data, 'plugins', 0, 'version');
     assert.notEqual(secondVersion, firstVersion);
@@ -579,15 +587,23 @@ describe('ui-plugins: событие plugins потока /api/events', () => {
     t.after(() => watcher.dispose());
     const server = await startServer(t, { runsRoot, home, watcher });
 
+    const dir = pluginDirPath(home, 'demo');
     const stream = openStream(t, server, '/api/events');
-    await settle();
-    const before = stream.events.filter((event) => event.event === 'plugins').length;
+    const before = (await nextEvents(stream, 'plugins')).length;
 
+    // Отсутствие события ждать нечем, поэтому за тактом без изменений идёт
+    // такт с правкой: отправки состава идут строго по очереди, и когда пришло
+    // событие правки, решение по первому такту уже принято. Шли бы оба такта
+    // каждый своё событие — их было бы на два больше, а не на одно.
     watcher.poll();
-    await settle();
+    const bumped = new Date(Date.now() + 5_000);
+    writeFileSync(join(dir, 'index.tsx'), `${SIMPLE_HALF}// v2\n`);
+    utimesSync(join(dir, 'index.tsx'), bumped, bumped);
+    watcher.poll();
+    await nextEvents(stream, 'plugins', before + 1);
 
     const after = stream.events.filter((event) => event.event === 'plugins').length;
-    assert.equal(after, before);
+    assert.equal(after, before + 1);
   });
 
   it('отключённая патчем строка в поток не попадает — то же членство, что и у адреса', async (t) => {
@@ -603,9 +619,7 @@ describe('ui-plugins: событие plugins потока /api/events', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
-
-    const last = stream.events.filter((event) => event.event === 'plugins').at(-1);
+    const last = (await nextEvents(stream, 'plugins')).at(-1);
     const ids = (pick(last?.data, 'plugins') as readonly { readonly id: string }[]).map((row) => row.id);
     // Наблюдатель видит на диске оба каталога — патч знает только ядро демона.
     assert.deepEqual(buildHomePlugins(home).plugins.map((row) => row.id), ['demo', 'kept']);
@@ -623,14 +637,12 @@ describe('ui-plugins: событие plugins потока /api/events', () => {
     const server = await startServer(t, { runsRoot, home, watcher });
 
     const stream = openStream(t, server, '/api/events');
-    await settle();
-    assert.equal(pick(stream.events.filter((e) => e.event === 'plugins').at(-1)?.data, 'plugins', 0, 'id'), 'demo');
+    assert.equal(pick((await nextEvents(stream, 'plugins')).at(-1)?.data, 'plugins', 0, 'id'), 'demo');
 
     rmSync(pluginDirPath(home, 'demo'), { recursive: true, force: true });
     watcher.poll();
-    await settle();
 
-    const last = stream.events.filter((e) => e.event === 'plugins').at(-1);
+    const last = (await nextEvents(stream, 'plugins', 2)).at(-1);
     assert.deepEqual(pick(last?.data, 'plugins'), []);
   });
 });

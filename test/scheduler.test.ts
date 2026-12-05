@@ -1070,6 +1070,37 @@ jobs:
     assert.equal(run.result.loops[0]?.iterations, 2);
   });
 
+  it('участнику — loop его прохода в области исполнения и if, работе вне цикла — нет', async () => {
+    const pipeline = pipelineOf(
+      CHECK_FIX(
+        '',
+        `  merge:
+    needs: [fix]
+    on: always
+    steps: [${STEP}]
+`,
+      ).replace('    on: failure\n', '    on: always\n    if: "loop.iteration > 1"\n'),
+    );
+    const seen: string[] = [];
+    await schedule({
+      pipeline,
+      execute: async (job, scope) => {
+        seen.push(`${job.id}:${JSON.stringify(scope.loop ?? null)}`);
+        return job.id === 'check' && seen.length < 4 ? FAIL : OK;
+      },
+    });
+
+    // fix в первом проходе отсечён своим if по loop.iteration.
+    assert.deepEqual(seen, [
+      'check:{"id":"fix-loop","iteration":1,"max_iterations":3}',
+      'check:{"id":"fix-loop","iteration":2,"max_iterations":3}',
+      'fix:{"id":"fix-loop","iteration":2,"max_iterations":3}',
+      'check:{"id":"fix-loop","iteration":3,"max_iterations":3}',
+      'fix:{"id":"fix-loop","iteration":3,"max_iterations":3}',
+      'merge:null',
+    ]);
+  });
+
   it('отмена в первом проходе: вердикт canceled, итог canceled', async () => {
     const controller = new AbortController();
     controller.abort();

@@ -119,6 +119,83 @@ export const AwaitingOutcomeSchema = z
   .strict();
 
 /**
+ * Материал ожидания (`decision.show`), разрешённый в момент его начала: путь
+ * копии — относительно каталога прогона, и только по нему витрина отдаёт файл
+ * (`GET /api/run/raw`). Тип содержимого выводится из расширения одной
+ * таблицей (`kernel/fs/mediaType.ts`) — той же, что у отдающего маршрута.
+ */
+export const EvidenceItemSchema = z
+  .object({
+    kind: z.enum(['image', 'file', 'link', 'diff']),
+    title: z.string().optional(),
+    /** Имя относительно рабочего дерева работы — подпись для человека. */
+    name: z.string().optional(),
+    /** Копия внутри каталога прогона, относительным путём. */
+    path: z.string().optional(),
+    media_type: z.string().optional(),
+    bytes: z.number().optional(),
+    url: z.string().optional(),
+    problem: z.enum(['not_found', 'too_large', 'over_limit', 'unavailable']).optional(),
+    skipped: z.number().optional(),
+    files: z.number().optional(),
+    added: z.number().optional(),
+    removed: z.number().optional(),
+  })
+  .strict();
+
+export type EvidenceItem = z.infer<typeof EvidenceItemSchema>;
+
+/** Решение прошлого круга того же шага (шаг решения внутри цикла) — для истории на карточке. */
+export const DecisionRoundSchema = z
+  .object({
+    outcome: z.string(),
+    effect: DecisionEffectSchema,
+    by: z.enum(['user', 'deadline']),
+    reason: z.string().optional(),
+    /** Выбранный вариант (`decision.choices`), если ожидание их предлагало. */
+    choice: z.string().optional(),
+    /** Момент применения решения. */
+    at: z.string(),
+  })
+  .strict();
+
+export type DecisionRound = z.infer<typeof DecisionRoundSchema>;
+
+/**
+ * Точка перезапуска, предложенная ожиданием (`run/restartPoint.ts`): только
+ * те, с которых возобновление действительно встанет. `scope` говорит, что
+ * повторится: шаг и всё после него, работа целиком или цикл с первого
+ * прохода; `why` у работы, предложенной только целиком, называет причину.
+ * `label` — подпись для витрины (английская).
+ */
+export const RestartTargetSchema = z
+  .object({
+    from: z.string(),
+    scope: z.enum(['step', 'job', 'loop']),
+    label: z.string(),
+    why: z.enum(['shared_session', 'attempts', 'loop']).optional(),
+  })
+  .strict();
+
+export type RestartTarget = z.infer<typeof RestartTargetSchema>;
+
+/**
+ * Вариант выбора, предложенный ожиданием (`decision.choices`), — разрешённый
+ * в момент его начала: тот же перечень видят витрина и `burnex decide`, и
+ * только его `id` принимается решением. Прочие поля элемента списка выше по
+ * графу сюда не входят — их получает выход шага (`choice_item`).
+ */
+export const DecisionChoiceSchema = z
+  .object({
+    id: z.string(),
+    label: z.string().optional(),
+    description: z.string().optional(),
+  })
+  .strict();
+
+export type DecisionChoice = z.infer<typeof DecisionChoiceSchema>;
+
+/**
  * Запись ожидания решения в состоянии прогона (`RunStatusSchema.awaiting`,
  * design.md решение 2): ожиданий может быть несколько одновременно — работы
  * идут параллельно, — и перечень, а не одно поле, отличает их так же, как
@@ -137,6 +214,23 @@ export const AwaitingDecisionSchema = z
     deadline: z.string().optional(),
     /** Исход по истечении срока — из outcomes, не bывает restart (design.md, решение 7). */
     on_expire: z.string().optional(),
+    /** Материалы для человека (`decision.show`), разрешённые в момент начала ожидания. */
+    evidence: z.array(EvidenceItemSchema).optional(),
+    /** Решения прошлых кругов того же шага в этом прогоне, старшее первым. */
+    history: z.array(DecisionRoundSchema).optional(),
+    /**
+     * Точки перезапуска, которые можно выбрать, — только у ожидания с исходом
+     * `restart`. Решение с точкой вне перечня отвергается, и ожидание
+     * остаётся открытым: выбор человека не оборачивается отменой прогона.
+     */
+    restart_targets: z.array(RestartTargetSchema).optional(),
+    /**
+     * Варианты, из которых человек выбирает один (`decision.choices`): исход
+     * с эффектом `continue` принимается только вместе с одним из их `id`.
+     */
+    choices: z.array(DecisionChoiceSchema).optional(),
+    /** Вариант, который применит истёкший срок вместе с `on_expire`. */
+    default_choice: z.string().optional(),
   })
   .strict();
 
@@ -152,6 +246,8 @@ export const DecisionRecordSchema = z
     reason: z.string().optional(),
     /** Адрес шага перезапуска — только у эффекта restart. */
     restart_from: z.string().optional(),
+    /** Выбранный вариант (`decision.choices`). */
+    choice: z.string().optional(),
   })
   .strict();
 
@@ -170,6 +266,7 @@ export const DecisionRequestFileSchema = z
     outcome: z.string(),
     reason: z.string().optional(),
     restart_from: z.string().optional(),
+    choice: z.string().optional(),
   })
   .strict();
 
@@ -275,6 +372,8 @@ export const HaltCauseSchema = z.enum([
   'canceled',
   'backend_rate_limited',
   'backend_unauthenticated',
+  'backend_unavailable',
+  'backend_rejected',
 ]);
 
 export const StepRecordSchema = z
@@ -593,6 +692,16 @@ export const RunManifestSchema = z
      */
     pid: z.number().optional(),
     /**
+     * Отметка запуска процесса `pid` (`ownProcessStart` в `kernel/process.ts`) —
+     * вместе с `pid` это запись о владельце прогона. Номер процесса ОС
+     * переиспользует, момент запуска — нет: процесс с тем же `pid`, но другим
+     * моментом запуска — посторонний, и владелец мёртв. Строку читает только
+     * `isProcessAlive`. Ключа нет у манифеста прежней формы и
+     * на платформе, где отметку узнать нечем: живость тогда судится по одному
+     * `pid`.
+     */
+    process_start: z.string().optional(),
+    /**
      * Версия формата журнала (`JOURNAL_FORMAT` в `./format.ts`), действующая
      * на момент записи манифеста. Проставляет её писатель журнала сам —
      * поле, которое можно забыть передать, забудут. Отсутствие поля значит
@@ -718,6 +827,27 @@ export const RunStatusSchema = z
      * только у прогона, законченного этим исходом.
      */
     restart_from: z.string().optional(),
+    /**
+     * Прогон оборван: процесс-владелец исчез, не записав исхода, и
+     * терминальное состояние записал наблюдатель (`journal/recover.ts`) —
+     * момент этой записи. Статус такого прогона `failed`, а поле отличает
+     * обрыв от отказа пайплайна. Ключа нет у прогона, завершённого своим
+     * процессом.
+     */
+    interrupted_at: z.string().optional(),
+    /**
+     * Исключение движка вне работы, оборвавшее прогон (событие
+     * `run.errored`): отказ, у которого нет ни работы, ни шага, иначе остался
+     * бы статусом `failed` без причины. Ключа нет у прогона без такого отказа.
+     */
+    error: z.string().optional(),
+    /**
+     * Прогон завершился успехом, не исполнив ни одной работы: все работы
+     * пропущены условиями. Код выхода тот же, что у успеха, а поле позволяет
+     * сказать «ничего не сделано» вместо простого зелёного исхода. Ключа нет
+     * у прогона, исполнившего хоть одну работу.
+     */
+    all_skipped: z.literal(true).optional(),
     updated_at: z.string(),
   })
   .strict();
@@ -921,22 +1051,56 @@ export const EventSchema = z.discriminatedUnion('kind', [
   // пишется, если движок правимым не распознан: обычной установке объявлять
   // нечего.
   z.object({ ...eventBase, kind: z.literal('engine.pinned'), root: z.string(), path: z.string() }).strict(),
-  // Runner, запущенный демоном витрины, завершился, не успев записать
-  // терминальный исход. Отдельное событие сохраняет наблюдённые демоном код
-  // и сигнал: один `run.finished: failed` не объяснил бы, что отказал не
-  // пайплайн, а ведущий его процесс.
+  // Процесс, ведущий прогон, исчез, не успев записать терминальный исход.
+  // Отдельное событие сохраняет наблюдённые код и сигнал (их знает демон,
+  // запустивший runner, и сам процесс на аварийном выходе; читатель,
+  // заставший лишь мёртвый pid, пишет `null`): один `run.finished: failed` не
+  // объяснил бы, что отказал не пайплайн, а ведущий его процесс. `pid` нет
+  // только у прогона прежней формы, чей манифест его не нёс.
   z.object({
     ...eventBase,
     kind: z.literal('run.interrupted'),
-    pid: z.number().int().positive(),
+    pid: z.number().int().positive().optional(),
     exit_code: z.number().nullable(),
     signal: z.string().nullable(),
     detail: z.string(),
   }).strict(),
+  // Исключение движка вне работы — в планировании, записи состояния,
+  // проверках перед первой работой: прогон завершён отказом, а причина
+  // названа здесь. Отказ внутри работы пишется `job.errored`.
+  z.object({ ...eventBase, kind: z.literal('run.errored'), detail: z.string() }).strict(),
   z.object({ ...eventBase, kind: z.literal('run.finished'), status: StatusValueSchema, exit_code: z.number() }).strict(),
   z.object({ ...eventBase, kind: z.literal('job.started'), job: z.string() }).strict(),
   z.object({ ...eventBase, kind: z.literal('job.errored'), job: z.string(), detail: z.string() }).strict(),
   z.object({ ...eventBase, kind: z.literal('job.finished'), job: z.string(), status: StatusValueSchema, reason: z.string().optional() }).strict(),
+  // Сервисы работы (`services:`): запуск, готовность и выход. `log` — каталог
+  // логов сервиса относительно каталога прогона; `expected` отличает снятие
+  // движком от выхода самого сервиса посреди работы.
+  z.object({
+    ...eventBase,
+    kind: z.literal('service.started'),
+    job: z.string(),
+    service: z.string(),
+    pid: z.number().int().positive().optional(),
+    // Отметка запуска процесса сервиса (`childProcessStart`): по ней сверка
+    // оборванного прогона отличает свой осиротевший сервис от постороннего
+    // процесса, которому ОС отдала тот же pid.
+    process_start: z.string().optional(),
+    port: z.number().int().positive().optional(),
+    url: z.string().optional(),
+    log: z.string(),
+  }).strict(),
+  z.object({ ...eventBase, kind: z.literal('service.ready'), job: z.string(), service: z.string(), waited_ms: z.number().nonnegative() }).strict(),
+  z.object({
+    ...eventBase,
+    kind: z.literal('service.exited'),
+    job: z.string(),
+    service: z.string(),
+    exit_code: z.number().nullable(),
+    signal: z.string().nullable(),
+    expected: z.boolean(),
+    detail: z.string().optional(),
+  }).strict(),
   z.object({ ...eventBase, kind: z.literal('step.started'), job: z.string(), step: z.string(), attempt: z.number().int().positive() }).strict(),
   z.object({ ...eventBase, kind: z.literal('step.finished'), job: z.string(), step: z.string(), attempt: z.number().int().positive(), status: StatusValueSchema, reason: z.string().optional() }).strict(),
   z.object({ ...eventBase, kind: z.literal('step.stalled'), job: z.string(), step: z.string(), silent_ms: z.number() }).strict(),
@@ -1091,11 +1255,28 @@ export const EventSchema = z.discriminatedUnion('kind', [
     job: z.string(),
     step: z.string(),
     attempt: z.number().int().positive(),
-    class: z.enum(['rate_limit', 'unauthenticated']),
+    class: z.enum(['rate_limit', 'unauthenticated', 'transient', 'context_overflow', 'invalid_request']),
     status_code: z.number().optional(),
     message: z.string(),
     resets_at: z.number().optional(),
   }).strict(),
+  // Пауза перед повтором шага после отказа бэкенда, у которого нет известного
+  // момента сброса: временный сбой (`transient`) либо упор в окно лимита без
+  // сообщённого сброса (`rate_limit`). `retry` из `max_retries` — которая это
+  // пауза подряд, `until` — когда шаг будет переисполнен (мс эпохи). В отличие
+  // от `budget.waiting`, эта пауза из `wallclock` не вычитается.
+  z.object({
+    ...eventBase,
+    kind: z.literal('backend.waiting'),
+    job: z.string(),
+    step: z.string(),
+    class: z.enum(['rate_limit', 'transient']),
+    retry: z.number().int().positive(),
+    max_retries: z.number().int().positive(),
+    wait_ms: z.number(),
+    until: z.number(),
+  }).strict(),
+  z.object({ ...eventBase, kind: z.literal('backend.resumed'), job: z.string(), step: z.string(), actual_ms: z.number() }).strict(),
   // Первая завершившаяся попытка без цены при объявленном денежном потолке:
   // молча довести прогон до конца значило бы соврать, что потолок применялся.
   z.object({ ...eventBase, kind: z.literal('budget.cost_unreported'), job: z.string(), step: z.string(), attempt: z.number().int().positive() }).strict(),
@@ -1217,6 +1398,14 @@ export const EventSchema = z.discriminatedUnion('kind', [
     by: z.enum(['user', 'deadline']),
     reason: z.string().optional(),
     restart_from: z.string().optional(),
+    /**
+     * Адрес, названный человеком, когда точка перезапуска шире него (шаг
+     * работы с общим диалогом агента — её начало), и причина расширения.
+     */
+    restart_requested: z.string().optional(),
+    restart_note: z.string().optional(),
+    /** Выбранный вариант (`decision.choices`). */
+    choice: z.string().optional(),
   }).strict(),
   // Срок истёк — сообщается отдельно от применения (`decision.applied` с
   // `by: 'deadline'` следует сразу за ним): читатель, разбирающий, почему
@@ -1256,6 +1445,7 @@ export const EventSchema = z.discriminatedUnion('kind', [
     outcome: z.string(),
     reason: z.string().optional(),
     restart_from: z.string().optional(),
+    choice: z.string().optional(),
   }).strict(),
 ]);
 

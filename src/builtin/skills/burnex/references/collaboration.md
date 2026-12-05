@@ -161,7 +161,20 @@ source, decisions }]`, `risks[]`, `open_questions`. Render it with
       redo: { effect: restart, label: Redo }
     deadline: 4h            # optional; counted from the start of waiting
     on_expire: deny         # required with deadline; must not be a restart outcome
+    show:                   # optional evidence shown above the outcomes
+      - image: shots/*.png  # path or glob in the job's working tree
+      - file: design/concept.md   # markdown/text/JSON rendered inline, .html as a live preview
+      - link: ${jobs.preview.output.url}
+        title: Open the build
+      - diff: true          # files and +/- lines changed in the tree against HEAD
 ```
+
+`show` is resolved when the gate opens: globs are expanded and files are
+copied into the run, so the human approves exactly what they saw. A missing
+file is listed as "not found" instead of failing the step. Limits: 12 entries,
+24 files, 10 MB per file, 32 MB per gate. Paths must stay inside the working
+tree (no absolute paths, no `..`). Make the jobs before the gate produce the
+evidence (screenshots, a concept document, a self-contained HTML build).
 
 Effects are a closed set:
 
@@ -171,10 +184,63 @@ Effects are a closed set:
 | `reject` | the run stops as canceled with the given reason |
 | `restart` | the run stops and continues as a new run from the point given to `decide --from` |
 
+### Picking one of several candidates (`choices`)
+
+When agents upstream produced several candidates (concepts, visual directions,
+level designs), let the human pick the one the run continues with:
+
+```yaml
+jobs:
+  ideas:
+    output: { from: draft }
+    steps:
+      - id: draft
+        agent: claude
+        prompt: Propose three game concepts
+        output_schema: schemas/concepts.json   # { concepts: [{ id, label, description, pitch }] }
+  pick:
+    needs: [ideas]
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: Which concept do we build?
+          choices: ${jobs.ideas.output.concepts}   # or a static list right here
+          outcomes:
+            build: continue
+            stop: { effect: reject }
+  build:
+    needs: [pick]
+    steps:
+      - id: make
+        agent: claude
+        prompt: "Build ${jobs.pick.output.choice_item.label}: ${jobs.pick.output.choice_item.pitch}"
+```
+
+- `choices` is a static list or a whole `${jobs.<job>.output.<field>}` /
+  `${steps.<step>.output.<field>}` reference to a list. An item is a string
+  (its own id) or an object with `id` (string or integer, required), optional
+  `label` and `description`; other fields are kept for the output. At most 24.
+- The reference is resolved when the gate opens and the offered list is
+  recorded in the waiting state; an empty list, duplicate ids or a non-list
+  fail the step before asking.
+- A `continue` outcome is accepted only with one of the offered ids:
+  `burnex decide <run> build --choice <id>`. `reject` and `restart` need none.
+- The output gains `choice` (the id) and `choice_item` (the whole item).
+- `on_expire` naming a `continue` outcome needs `default_choice`; lint rejects
+  it otherwise. Lint also rejects empty lists, duplicate ids, a
+  `default_choice` outside a static list and a reference to a field the
+  producer's schema types as something other than an array.
+
 The step's output carries `outcome`, `effect`, `by` (`user` or `deadline`),
-`reason`, `restart_from`. With `output: { from: gate }` on the job it is
+`reason`, `restart_from`, `choice`, `choice_item`. With `output: { from: gate }` on the job it is
 readable downstream as `${jobs.<job>.output.outcome}` — useful when several
-outcomes continue and later jobs branch on which one was chosen.
+outcomes continue and later jobs branch on which one was chosen. Without the
+job's `output` key nothing is published and lint rejects the reference.
+
+`reason` is free text from `burnex decide … --reason`, accepted for every
+outcome. A decision as the entry point of a `loops` group turns it into a
+human feedback loop — see recipe 9 in [patterns.md](patterns.md).
 
 Rules that keep a gate meaningful:
 
@@ -187,7 +253,9 @@ Rules that keep a gate meaningful:
   else proceeds.
 - Inside `until` the gate asks again on every iteration.
 
-Answering: `burnex decide <run> <outcome> [--reason "…"] [--from job[/step]]
-[--step job/step]`, or the dashboard's `/decisions` screen. The outcome is the
+Answering: `burnex decide <run>` prints the question, outcomes and evidence
+paths; `burnex decide <run> <outcome> [--reason "…"] [--from job[/step]]
+[--choice <id>] [--step job/step]` answers, or the dashboard's `/decisions` screen and the run
+page, which show the evidence and accept a comment with every outcome. The outcome is the
 user's to choose — show them the prompt and outcomes rather than answering on
 their behalf.

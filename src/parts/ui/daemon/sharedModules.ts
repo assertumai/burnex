@@ -161,6 +161,7 @@ export const SHARED_MODULES: Readonly<Record<SharedModuleSpecifier, SharedModule
       'ROUTE_TARGET',
       'ROUTES_LISTING_KEY',
       'elementSlotComponent',
+      'NAV_BADGE',
     ],
   },
   '@burnex/ui': {
@@ -218,6 +219,32 @@ export const SHARED_MODULES: Readonly<Record<SharedModuleSpecifier, SharedModule
       'TEXT_ICON_PREFIX',
       'iconGlyphs',
       'isIconName',
+      'StatusBadge',
+      'StatusIcon',
+      'STATUS_KINDS',
+      'STATUS_LABEL',
+      'statusKind',
+      'statusLabel',
+      'Toaster',
+      'toast',
+      'dismissToast',
+      'ConfirmDialog',
+      'Tooltip',
+      'Kbd',
+      'CountBadge',
+      'ErrorState',
+      'Truncate',
+      'Page',
+      'Section',
+      'DescriptionList',
+      'Skeleton',
+      'LoadingState',
+      'Field',
+      'Textarea',
+      'Checkbox',
+      'SaveBar',
+      'SelectGroup',
+      'SelectLabel',
     ],
   },
 };
@@ -229,7 +256,7 @@ export const SHARED_MODULES: Readonly<Record<SharedModuleSpecifier, SharedModule
  * этим числом: правка имён без поднятой версии красит проверку раньше, чем
  * расхождение уедет виджету пользователя карточкой «неразрешённый импорт».
  */
-export const SHARED_MODULE_TABLE_VERSION = 4;
+export const SHARED_MODULE_TABLE_VERSION = 6;
 
 export type SharedModuleChangeKind = 'removed' | 'renamed' | 'replaced';
 

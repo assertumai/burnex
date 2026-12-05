@@ -1,5 +1,6 @@
 import type { Context } from 'cordis';
 
+import type { ConfigProblem } from '../../../src/parts/ui/configProblemShape.ts';
 import type { ScreenListing } from '../../../src/parts/ui/screens/declaration.ts';
 import { BUILTIN_SCREENS } from '../screens/index';
 
@@ -24,6 +25,7 @@ import { BUILTIN_SCREENS } from '../screens/index';
 interface ScreensResponse {
   readonly screens: readonly ScreenListing[];
   readonly buildError?: string;
+  readonly buildProblem?: ConfigProblem;
 }
 
 async function fetchScreens(): Promise<ScreensResponse> {
@@ -51,7 +53,11 @@ export default function screens(ctx: Context): void {
   const applied = new Set<string>();
 
   const apply = (response: ScreensResponse): void => {
-    ctx.screens.set(new Map(response.screens.map((declaration) => [declaration.id, declaration])), response.buildError);
+    ctx.screens.set(
+      new Map(response.screens.map((declaration) => [declaration.id, declaration])),
+      response.buildError,
+      response.buildProblem,
+    );
 
     for (const declaration of response.screens) {
       if (applied.has(declaration.id)) continue;
@@ -61,6 +67,8 @@ export default function screens(ctx: Context): void {
       ctx.plugin(plugin);
     }
   };
+
+  ctx.screens.setRefresher(() => fetchScreens().then(apply));
 
   void fetchScreens()
     .then(apply)

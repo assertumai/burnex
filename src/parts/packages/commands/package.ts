@@ -159,6 +159,11 @@ export const PACKAGE_COMMAND_SPEC = {
     json: { kind: 'boolean', description: 'list: печатать перечень машинным JSON' },
     home: { kind: 'boolean', description: 'new: завести пакет в слое home, а не проекта' },
   },
+  group: 'project',
+  order: 5,
+  summary: 'пакеты пользователя: перечень со статусом и заготовка нового',
+  requiredPositional: 1,
+  examples: ['burnex package list', 'burnex package new review-kit'],
 } as const;
 
 export const row = commandRow<PipelineCommandEnv>({

@@ -10,8 +10,9 @@ or a plugin contribution — confirm with `burnex schema` and
 - [Files and path resolution](#files-and-path-resolution)
 - [Pipeline top level](#pipeline-top-level)
 - [Job body](#job-body)
-- [Job wiring](#job-wiring-keys-on-the-jobsid-entry)
-- [Steps](#steps): [agent](#agent-step), [run](#run-step), [script](#script-step), [uses](#reusable-step-uses), [review / discuss / decision](#review-discuss-decision)
+- [Job wiring](#job-wiring-keys-on-the-jobsid-entry): [matrix](#matrix)
+- [Job services](#job-services)
+- [Steps](#steps): [agent](#agent-step), [run](#run-step), [script](#script-step), [uses](#reusable-step-uses), [merge_trees](#merge_trees-step), [review / discuss / decision](#review-discuss-decision)
 - [expect predicates](#expect-predicates)
 - [attempts, until, loops](#attempts-until-loops)
 - [Passing values between jobs](#passing-values-between-jobs)
@@ -59,9 +60,14 @@ version: 1
 kind: pipeline
 name: implement-change
 
-inputs:                       # CLI: --input change=foo
-  change: { type: string, required: true }
+inputs:                       # CLI: --input change=foo; list them: burnex run <file> --inputs
+  change: { type: string, required: true, description: OpenSpec change name }
+  brief: { type: text, required: true, example: "A cozy puzzle game" }  # multi-line; CLI: --input brief=@brief.md
+  lang: { type: string, enum: [en, ru], default: en }   # enum only on string
+  passes: { type: int, min: 1, max: 5, default: 2 }     # min/max only on int
   skip_review: { type: bool, default: false }
+  notes: { type: text }       # optional, no default: expands to "" when not passed; `if: inputs.notes` is false
+  # optional bool without default is false; give an optional int a default — it stays undefined otherwise
 
 workspace: { mode: cwd }      # cwd | worktree | copy — see Workspace
 env: { NODE_ENV: test }
@@ -86,8 +92,23 @@ jobs: { ... }
 loops: { ... }                # see attempts, until, loops
 ```
 
-`triggers.schedule` is only a declaration shown in the dashboard; no service
-fires it yet. Start scheduled runs with an external scheduler.
+Inputs (`inputs`, and the same keys in a job's `params`): `type` is `string`,
+`text` (multi-line string), `bool` or `int`. Give every input a one-line
+`description` and, where useful, an `example`: the web launch form shows them
+as help and placeholder, and `burnex run` prints them in its inputs table.
+`enum` (strings only) and `min`/`max` (ints only) are validated at launch; a
+`default` must satisfy them or lint fails. A missing or invalid input makes
+`burnex run` list every problem at once, the inputs table and a ready command.
+`--input name=@file` reads a `text` input from a file (`@@` = literal `@`).
+
+`triggers.schedule` fires only while the dashboard daemon runs (`burnex up`)
+and its trigger service is on (`burnex schedule enable`; off by default).
+One run per moment; a moment missed while the machine slept is caught up once
+within `ui.triggers.max_catchup_hours` (default 2); a moment is skipped while a
+run of the same pipeline is alive. `burnex schedule` lists next/last fires and
+pauses an entry (`burnex schedule pause <pipeline>#<N>`). Without the daemon,
+an external scheduler can call
+`burnex run … --scheduled <ISO moment> --schedule-entry <N>`.
 
 ## Job body
 
@@ -116,6 +137,7 @@ attempts: { max: 2 }          # retry the whole job on a rolled-back tree
 until: { max_iterations: 4, check: [{ cmd: npm test }] }
 permissions: { ... }          # default for the job's agent steps
 env: { ... }
+services: { ... }             # background processes for the job, see Job services
 steps: [ ... ]
 ```
 
@@ -123,6 +145,57 @@ A job file may read `${params.*}`, `${project.*}` and `${job.lane}` but not
 `${inputs.*}` — pass pipeline inputs through `with:` so the job stays reusable.
 
 Job statuses: `success | failed | skipped | canceled | budget_exceeded`.
+
+## Job services
+
+`services:` in the job body starts background processes (a dev or preview
+server, a test database) in the job's working tree before its first step,
+waits until each is ready, and stops them when the job ends for any reason.
+
+```yaml
+jobs:
+  e2e:
+    services:
+      web:
+        run: [npm, run, preview, --, --port, "${service.port}"]   # argv list or a shell string
+        port: auto                       # or a number; without port there is no url
+        ready:                           # exactly one probe
+          http: "${service.url}/"        # 2xx-4xx answer (or /health with port); or tcp: <port>|<host>:<port>|[::1]:<port>, log: <regex>, delay: 2s
+          timeout: 60s                   # default 60s
+        env: { NODE_ENV: production }
+        cwd: app                         # relative to the job's tree
+        optional: false                  # true: the service exiting does not fail the job
+    steps:
+      - id: test
+        run: [npx, playwright, test]
+        env: { BASE_URL: "${services.web.url}" }
+      - id: look
+        decision:
+          prompt: "Open ${services.web.url} and decide"
+          outcomes: { ship: continue, stop: { effect: reject } }
+```
+
+- `${services.<name>.url|port|host}` anywhere in the job; `${service.*}` inside
+  the service's own declaration. Every step also gets
+  `BURNEX_SERVICE_<NAME>_URL` and `BURNEX_SERVICE_<NAME>_PORT` (`api-v2` →
+  `BURNEX_SERVICE_API_V2_URL`).
+- A service that is not ready in time fails the job before its first step;
+  the reason quotes the service's last output lines. A required service that
+  exits mid-job interrupts the running step and fails the job with its exit code.
+- Services stay up through `attempts`, `until` iterations and a `decision`
+  wait (the human opens the preview); a `loops` participant restarts them
+  every pass. They are stopped (SIGTERM to the process group, SIGKILL after
+  5s) on success, failure, cancel and engine errors. If the runner itself was
+  killed, the next `status`/`resume`/`gc` stops the orphaned services.
+- A numeric `port` already taken by another process fails the job before the
+  service starts (the probe would otherwise answer from the wrong server).
+- Logs: `burnex logs <run> <job>/services/<name>`; each log file is capped at
+  10 MB (the older part moves to `stdout.log.1`). Changing a service
+  invalidates the job's steps on resume.
+- Lint rejects references to undeclared services, `url`/`port` of a service
+  without `port`, `${service.*}` outside a service, and two services of a job
+  on the same port; it warns about services in a `workspace: cwd` job with
+  agent steps (files the server writes end up in the agent's diff).
 
 ## Job wiring (keys on the `jobs.<id>` entry)
 
@@ -140,6 +213,7 @@ job file.
 | `session_group: build` | several jobs continue one agent dialog |
 | `budget_exempt: true` | keep running after the run budget stopped the graph (only with `on: always\|failure`, needs own `budget` if it calls a model) |
 | `display: { title: "${jobs.x.data.title}" }` | label shown in the dashboard |
+| `matrix: { lang: [en, ru] }` | expand the job into one instance per value combination at parse time — see [Matrix](#matrix) |
 | `workspace`, `env`, `budget`, `context`, `shell`, `skip_exit_code` | override the job body's values |
 
 `on` is about dependency outcomes, `if` is about data; both must hold.
@@ -147,9 +221,84 @@ Skipped dependencies do not block `on: success`, but a job whose dependencies
 were *all* skipped is skipped too — except with `on: always`. Triage pattern:
 `needs: all` + `on: failure`. Summary pattern: `needs: all` + `on: always`.
 
+Skips cascade, and a run where everything below an optional job was skipped
+still ends `success`. The one correct spelling for "run after the optional
+job, but also without it" is to list a job that always runs next to it:
+
+```yaml
+gate:  { needs: [plan], if: "not inputs.skip_gate", steps: [...] }
+build: { needs: [plan, gate], steps: [...] }     # not needs: [gate]
+```
+
+`plan` is transitive here, yet lint does not call it redundant: the
+"transitive dependency listed explicitly" warning fires only when the direct
+dependency cannot be skipped. With `needs: [gate]` lint warns that a false
+`if` ends the run green with nothing below it executed. If the skip *is*
+intended, say so with the same `if` on the first job below.
+
 Jobs without mutual dependencies run in parallel up to `concurrency`. With
 `fail_fast: true` the first failure stops new jobs from starting; running ones
 finish, then `on: failure` and `needs: all` jobs run.
+
+### Matrix
+
+```yaml
+inputs:
+  langs: { type: string, default: "en,ru,es" }
+workspace: { mode: worktree }        # `tree: own` needs an isolated workspace
+jobs:
+  translate:
+    matrix:
+      lang: ${inputs.langs}          # or a list: [en, ru, es]
+    workspace: { tree: own }         # own tree per instance -> instances run in parallel
+    steps:
+      - id: tr
+        agent: claude
+        prompt: Translate the game strings to ${matrix.lang}.
+        output_schema: schemas/strings.json
+  package:
+    needs: [translate]               # waits for every instance
+    steps:
+      - id: collect
+        merge_trees: { from: [translate] }   # fold the instances' files into this tree
+      - id: zip
+        run: [./pack.sh]
+```
+
+- The job is expanded **at parse time** into plain jobs `translate-en`,
+  `translate-ru`, `translate-es` (job name + axis values joined by `-`). Status,
+  resume (`--from translate-ru`), `apply --job`, the lock and the dashboard see
+  instances as ordinary jobs; the dashboard graph frames them as one group.
+  `--from translate` (the matrix name) re-runs every instance.
+- Several axes give the cartesian product, last axis fastest:
+  `{ lang: [en, ru], size: [375, 768] }` → `build-en-375`, `build-en-768`, ….
+  No `include` / `exclude`; skip a combination with the instance's `if`.
+- An axis is a list or a string split on commas — usually
+  `${inputs.<name>}`, so `--input langs=en,de` changes the instance set. A list
+  computed by a job (`${jobs.*}`) is rejected: the instance set must be known
+  before the run.
+- Values must be slugs (`en`, `level-2`, `375`); `en-US` or `1.5` is a parse
+  error. Keep a short key on the axis and look up the long text in the step.
+  At most 64 instances per matrix; duplicates and id collisions are errors.
+- `${matrix.<axis>}` works in the wiring (`needs`, `if`, `lane`, `display`),
+  in `with`, and anywhere in a job described in place. A job file attached
+  with `uses:` does not see it — pass it: `with: { lang: "${matrix.lang}" }`.
+- `needs`, `context_upstream` and `loops.<id>.jobs` may name the matrix:
+  that means every instance. Outputs, status and data exist only per
+  instance: `${jobs.translate-ru.output.x}`; `${jobs.translate.output.x}` is
+  a lint error that lists the instances. Pairwise wiring between two
+  matrices with the same axis: `needs: ["translate-${matrix.lang}"]` (quoted:
+  `{` is YAML syntax in a flow list).
+- In `if`, put the axis in as text, quoted: `if: "'${matrix.lang}' != 'ru'"`.
+- **Trees decide parallelism.** By default instances share the job's tree and
+  run one after another, each on top of the previous one's edits, whatever
+  `concurrency` says; lint warns once per matrix when `concurrency > 1`. For
+  parallel instances use `workspace: { tree: own }` on the matrix job (or
+  `scope: job`) in `worktree` / `copy` mode. Trees do not merge by
+  themselves: the next job gets the instances' outputs, and their files only
+  through a `merge_trees` step — see [merge_trees](#merge_trees-step).
+- `session_group` on a matrix and `workspace.inherit: <matrix>` are errors.
+- Add `lane: ${matrix.lang}` if the instances are lanes for `merge-lanes`.
 
 ## Steps
 
@@ -222,13 +371,19 @@ Under `enforce: strict` a server's tools still need an `allow` entry
 ```
 
 - A string `run:` goes through `sh -c` (or the nearest `shell:` prefix).
-  `${jobs.*.output.*}` is rejected in string form — model-produced data belongs
-  in argv, not in a command line.
+  `${jobs.*.output.*}` and `${steps.*.output.*}` are rejected in string form —
+  model-produced data belongs in argv, not in a command line. The same rule
+  covers an argv that itself starts a shell with a command flag
+  (`[sh, -c, '…']`, `[bash, -lc, '…']`, `env zsh -ec`, the configured
+  `shell`), service `run`, and `cmd` predicates. Pass the value as a positional
+  argument after the script — `[sh, -c, 'deploy "$1"', _, "${jobs.plan.output.target}"]`
+  — or through `env` or a file.
 - With `output_schema` the step's whole stdout must be one JSON document; it
   becomes the step's structured output (usable by `schema`, `output.from`,
   `${jobs.<id>.output.*}`).
-- `on_fail.analyze` does not fix or retry: it writes `analysis.md` and the step
-  still fails.
+- `on_fail` is accepted but **not executed** by this engine version: no agent
+  is called and no `analysis.md` is written; lint warns. For failure analysis
+  use a triage job (`needs: all`, `on: failure`) with an agent step.
 - `skip_exit_code: 78` (step, job, wiring or pipeline root; nearest wins;
   1..255) turns that exit code into "nothing to do": the step and the job
   become `skipped`, remaining steps do not run, and `fail_fast` is not
@@ -278,6 +433,26 @@ output_schema: ./output.schema.json
 
 `script`, `args`, `runner`, `input`, `output_schema` are not allowed next to
 `uses`; the manifest owns them. Lint checks `with` against `params`.
+
+### merge_trees step
+
+```yaml
+- id: merge
+  merge_trees: { from: [translate, visual] }   # job ids or matrix names
+```
+
+Folds the files of finished jobs that ran in their own trees (`tree: own`,
+another named tree) into the tree of this job, in `from` order; a matrix name
+means all its instances. Each job's contribution is the diff between its
+anchors (what `burnex apply --job` applies), applied with `git apply --3way`
+through a private index, so the job's index is untouched. All or nothing: on a
+conflict the step fails naming the files and both trees, the tree is rolled
+back, and `burnex resume` continues after you fix the cause (usually: one file
+per instance). Skipped or failed sources are listed, not merged. Output:
+`{ merged, unchanged, skipped, files }`; `burnex status` prints a merge line.
+Works in `worktree` and `copy` modes; lint rejects it in `cwd`, for unknown
+names, for jobs not upstream (add them to `needs`) and for jobs in the same
+tree. Whole-run `burnex apply` skips jobs already merged this way.
 
 ### review, discuss, decision
 
@@ -373,6 +548,19 @@ loops:
 
 - `while` may read only `jobs.<member>.{status,output,data}` and
   `loop.{id,iteration,max_iterations}`.
+- Members can use the same values in any job field resolved at run time
+  (prompt, `run` argv, `env`, `with`/`input`, `expect`) as
+  `${loop.id}`, `${loop.iteration}` (from 1) and `${loop.max_iterations}`,
+  re-resolved every pass, and as `loop.*` in the member's own `if`
+  (`if: "loop.iteration > 1"`). Referencing `${loop.*}` from a non-member, a
+  pipeline-level field or `display` is a lint error.
+- On pass N > 1 every `agent` step of every member automatically receives a
+  note about pass N − 1 (like the failed-`check` note of `until`): why another
+  pass was needed (the `while` expression, or "a member failed") and, per
+  member, its status, the failing step with its reason and failed `expect`
+  predicates, or its published output and `data`. Capped by
+  `context.note_max_tokens`; empty on pass 1. There is no substitution for
+  the previous pass's output — `run` steps read it from the tree or `data`.
 - Jobs outside the loop that depend on a member wait for the verdict and run
   once, seeing the last pass. A loop that did not end with `done` counts as a
   failed dependency (`loop_exhausted`).
@@ -393,12 +581,17 @@ loops:
 | Files | — | the shared working tree | code, large artifacts |
 
 - Declare `output: { from: <step> }` explicitly on every job whose output is
-  read downstream. Only the last *agent* step is picked up by default; the
-  result of a `run` (with `output_schema`), `script`, `uses`, `review`,
-  `discuss` or `decision` step is not published unless named, and lint does
-  not catch the omission — the reading job fails at run time.
-- A reference to a missing key or to a job that failed is a failure with an
-  explanation, never an empty string.
+  read downstream. A job without the `output` key publishes nothing — also
+  when its last step is a `decision`, `review` or schema'd agent step — and
+  lint rejects a reference to it ("работа … выхода не объявляет").
+- Lint checks every `jobs.<id>.output.<field>` — in substitutions, `if` and a
+  loop's `while` — against the producer's schema (`output.schema`, the step's
+  `output_schema`, or the schema a step kind such as `decision` declares). A
+  field missing from a closed schema (`additionalProperties: false`) is an
+  error, from an open one a warning; both name the closest declared field.
+  Close your output schemas so typos are caught before the run.
+- At run time a reference to a missing key or to a job that failed or was
+  skipped is a failure with an explanation, never an empty string.
 - `data` keys are fail-closed: an undeclared key is rejected on write and
   fails the job if written around the command.
 - `NEEDS_BUILD_sha`: job id upper-cased with non-alphanumerics replaced by
@@ -420,6 +613,9 @@ loops:
 | `jobs.<id>.status`, `jobs.<id>.output.*`, `jobs.<id>.data.*` | jobs downstream of `<id>` | before the job runs |
 | `run.id`, `run.dir`, `run.workspace`, `run.scratch` | everywhere | before the job runs |
 | `env.<NAME>` | declared `env` of the job (not secrets) | before the job runs |
+| `services.<name>.url\|port\|host`, `service.*` | the job declaring the service | before the job runs |
+| `matrix.<axis>` | wiring and in-place body of a matrix job | at parse |
+| `steps.<id>.output.*` | fields of later steps of the same job | right before the reading step runs |
 
 - `${project.tools}` and `${project.edit_paths}` are lists: inside a list
   element they expand to one element per value
@@ -428,9 +624,19 @@ loops:
 - Numeric fields (`concurrency`, `max_iterations`, `attempts.max`,
   `rate_limit_pct`, `skip_exit_code`, `exit_code`) accept only `${inputs.*}` /
   `${params.*}`, and no `k`/`M`/`h` suffixes.
+- `${steps.<id>.output.<field>}` reads the validated structured output of an
+  earlier step of the same job (`agent` / `run` with `output_schema`,
+  `script`, `review`, `discuss`). Lint checks that the step exists, comes
+  earlier, produces output and declares the field. It is allowed only in step
+  fields (`prompt`, `run` as a list, step `env`, `input`, `with`, `expect`),
+  not in job-level fields. On resume a reused step carries its output over.
 - Expressions (`if`, `while`): comparisons, `and`, `or`, `not`, field access
-  over `inputs`, `params`, `run`, `env`, `jobs.<id>.status|output|data`.
-  Anything more complex belongs in a `run` step.
+  over `inputs`, `params`, `run`, `env`, `jobs.<id>.status|output|data`,
+  plus `x in y` / `contains(y, x)` (list element or substring) and `len(x)`
+  (string, list or object size). `'ru' in inputs.langs` is a substring test on
+  a comma-separated input. `len` / `in` over a number or bool known before the
+  run is a lint error. Write "not in" as `not (x in y)`. Anything more complex
+  belongs in a `run` step.
 
 ## Workspace
 
@@ -457,7 +663,10 @@ workspace:
   otherwise.
 - Only one job runs in a tree at a time. Trees never merge by themselves: a
   job depending on a job in another tree gets its outputs, not its files.
-  Bring code together with `burnex apply`, `burnex merge-lanes` or a step.
+  Inside the run bring files into a job's tree with a
+  [`merge_trees`](#merge_trees-step) step; into the checkout after the run
+  with `burnex apply` or `burnex merge-lanes`. Lint warns about an own tree
+  that dependent jobs need but nobody merges.
 - A job may override `mode` (for example a final `cwd` job in a `worktree`
   pipeline to touch the real checkout).
 - `worktree` extras: `source: commit` pins `HEAD` once for all later

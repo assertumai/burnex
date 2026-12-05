@@ -48,7 +48,7 @@ TBD - created by archiving change backend-cursor-adapter. Update Purpose after a
 
 ### Requirement: Разбор потока Cursor
 
-Адаптер SHALL переводить записи `stream-json` в события движка: `system`/`init` — в `init` с `sessionId` из `session_id`; `assistant` — в `result` с текстом сообщения; завершённый `tool_call` — в `tool_use` с именем вида вызова и его аргументами без результата; `result` — в итоговый `result`, а при `is_error: true` — с `failed: true`. Отказ MUST классифицироваться закрытым перечнем формулировок (`rate_limit`, `unauthenticated`) и иначе оставаться без класса. Начатый `tool_call`, `user` и незнакомые записи MUST давать `ignored`, строка не JSON — `unparsed`. Структурированный вывод адаптер MUST NOT извлекать. Расход MUST отдаваться событием `usage`, только если запись потока его несёт, и MUST NOT подставляться нулями.
+Адаптер SHALL переводить записи `stream-json` в события движка: `system`/`init` — в `init` с `sessionId` из `session_id`; `assistant` — в `result` с текстом сообщения; завершённый `tool_call` — в `tool_use` с именем вида вызова и его аргументами без результата; `result` — в итоговый `result`, а при `is_error: true` — с `failed: true`. Отказ MUST классифицироваться закрытым перечнем формулировок (`rate_limit`, `unauthenticated`, а также общие для адаптеров `transient` и `context_overflow`) и иначе оставаться без класса. Начатый `tool_call`, `user` и незнакомые записи MUST давать `ignored`, строка не JSON — `unparsed`. Структурированный вывод адаптер MUST NOT извлекать. Расход MUST отдаваться событием `usage`, только если запись потока его несёт, и MUST NOT подставляться нулями.
 
 #### Scenario: Сессия из init
 

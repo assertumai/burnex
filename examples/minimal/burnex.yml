@@ -12,7 +12,11 @@ kind: pipeline
 name: minimal
 
 inputs:
-  topic: { type: string, required: true }
+  topic:
+    type: string
+    required: true
+    description: Тема заметки
+    example: кеширование ответов API
 
 workspace:
   mode: cwd

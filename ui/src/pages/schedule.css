@@ -1,18 +1,125 @@
 /*
- * Экран «Schedule»: по проекту — одна таблица записей расписания. Цвета —
- * бейджи и предупреждения библиотеки, здесь только раскладка.
+ * Экран «Schedule»: строка сервиса — фокус, ниже по проекту одна таблица
+ * записей. Цвета — токены темы; выражение, пояс и точные моменты приглушены.
  */
-.schedule-project { margin-bottom: 1.6rem; }
-.schedule-service { margin-bottom: 1.4rem; }
-.schedule-subhead { margin: 0 0 .5rem; font-size: .9rem; }
-.schedule-flags { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: 0; }
-.schedule-flags dd { margin: 0; }
-.schedule-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-.schedule-table th,
-.schedule-table td { text-align: left; vertical-align: top; padding: .4rem .6rem; border-bottom: 1px solid var(--border); }
-.schedule-table th { font-weight: 600; color: var(--muted-foreground); font-size: .76rem; }
-.schedule-error { color: var(--destructive); overflow-wrap: anywhere; }
-.schedule-pipeline-error { margin-top: .8rem; }
-@media (max-width: 720px) {
-  .schedule-table { display: block; overflow-x: auto; }
+.schedule-service {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  border-left: 3px solid var(--status-neutral);
 }
+.schedule-service--on { border-left-color: var(--status-success); }
+.schedule-service--off { border-left-color: var(--status-waiting-solid); }
+.schedule-service-text { min-width: 0; }
+.schedule-service-title { margin: 0; font-size: var(--text-md); font-weight: 600; }
+.schedule-service-detail { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--muted-foreground); }
+.schedule-service-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.schedule-project { margin-bottom: var(--space-5); }
+.schedule-project-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.schedule-project-name { flex: none; }
+.schedule-project-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--muted-foreground);
+  font-family: var(--mono);
+}
+
+.schedule-table { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
+.schedule-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.schedule-cell { padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--border); vertical-align: top; }
+.schedule-cell--name { width: 34%; }
+.schedule-row--paused .schedule-pipeline { color: var(--muted-foreground); }
+
+.schedule-name { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.schedule-pipeline { font-weight: 600; overflow-wrap: anywhere; }
+.schedule-meta { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--muted-foreground); }
+.schedule-last .schedule-meta { display: inline; margin: 0 0 0 var(--space-2); }
+.schedule-next--off { color: var(--muted-foreground); }
+.schedule-never { color: var(--muted-foreground); font-size: var(--text-sm); }
+.schedule-error { color: var(--destructive); overflow-wrap: anywhere; font-size: var(--text-sm); }
+.schedule-pipeline-error { margin-top: var(--space-3); }
+
+/* Колонка действий: кнопки не переносятся и не растягивают строку. */
+.schedule-actions { white-space: nowrap; text-align: right; }
+.schedule-actions .sc-button + .sc-button { margin-left: var(--space-1); }
+.schedule-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.schedule-activity { margin-top: var(--space-5); font-size: var(--text-sm); color: var(--muted-foreground); }
+.schedule-activity summary { cursor: pointer; width: max-content; }
+.schedule-activity ul { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
+.schedule-activity li {
+  display: flex;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--border);
+}
+.schedule-activity time { min-width: 5.5rem; }
+.schedule-activity-pipeline { color: var(--foreground); }
+
+/* Узкий экран: строка записи — карточкой, заголовок таблицы не нужен. */
+@media (max-width: 720px) {
+  .schedule-service { flex-direction: column; align-items: stretch; }
+  .schedule-service .sc-button { align-self: flex-start; }
+  .schedule-table thead { display: none; }
+  .schedule-table,
+  .schedule-table tbody,
+  .schedule-row { display: block; width: 100%; }
+  .schedule-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .schedule-cell { display: block; padding: 0; border: 0; width: auto; }
+  .schedule-cell--name,
+  .schedule-actions { grid-column: 1 / -1; }
+  .schedule-actions { text-align: left; }
+  .schedule-cell[data-label]:not(.schedule-cell--name)::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+  }
+  .schedule-last .schedule-meta { display: block; margin: 2px 0 0; }
+}
+
+/* Проекты без расписаний — одной тихой строкой под таблицами, а не пустыми разделами. */
+.schedule-quiet { margin: 0 0 var(--space-5); font-size: var(--text-sm); color: var(--muted-foreground); }
+.schedule-file { overflow-wrap: anywhere; }
+.schedule-broken { margin-bottom: var(--space-5); }
+.schedule-broken-details { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--text-xs); }

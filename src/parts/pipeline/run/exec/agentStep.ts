@@ -6,10 +6,13 @@ import type { BackendAdapter, BackendRefusal } from '../../backend/types.js';
 import type { BackendSlots } from '../../backend/slots.js';
 import {
   BACKEND_REFUSAL_PREDICATE,
+  BACKEND_UNAVAILABLE_PREDICATE,
   callSchemaMode,
   describeRefusal,
+  describeSpawnFailure,
   emptyUsage,
   extractRefusal,
+  hasBackendUnavailable,
   mergeUsage,
   messagePrefix,
   sumUsage,
@@ -22,7 +25,8 @@ import type { Masker } from '../journal/mask.js';
 import type { AttemptRecord, PredicateResult, StatusValue, Usage } from '../journal/schema.js';
 import { priceUsage, type PriceCatalog } from '../budget/priceCatalog.js';
 import { runAttempts, type AttemptPlan } from './attempts.js';
-import { runProcess, type ProcessResult } from './process.js';
+import { createLineBuffer, describeTruncatedLine } from './lines.js';
+import { canceledBeforeStart, runProcess, type ProcessResult } from './process.js';
 
 /**
  * Исполнение агентского шага.
@@ -129,6 +133,12 @@ export interface AgentStepOptions {
    */
   readonly credentials?: Readonly<Record<string, string>> | undefined;
   readonly stallTimeoutMs?: number;
+  /**
+   * Что делать с молчащим CLI (`defaults.stall_action`): `kill` завершает
+   * попытку отказом `stalled`, и шаг идёт на следующую попытку на общих
+   * основаниях. Без значения — только сообщение через `onStall`.
+   */
+  readonly stallAction?: 'notify' | 'kill';
   readonly graceMs?: number;
   readonly signal?: AbortSignal;
   readonly onStall?: (silentMs: number) => void;
@@ -199,6 +209,9 @@ const READING_TOOLS = new Set(['Read', 'Grep', 'Glob', 'NotebookRead']);
 
 /** Имя предиката, которым отказ из-за неподнявшегося MCP-сервера попадает в результаты. */
 export const MCP_SERVER_UNAVAILABLE_PREDICATE = 'mcp_server_unavailable';
+
+/** Имя предиката попытки, завершённой движком за молчание (`stall_action: kill`). */
+export const STALLED_PREDICATE = 'stalled';
 
 /**
  * Объявленные серверы, о которых бэкенд сообщил, что они не подключены.
@@ -303,20 +316,22 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
       let backendInit: Record<string, unknown> | undefined;
       let mcpServerStatus: readonly McpServerStatus[] | undefined;
       let failedByBackend = false;
+      // Текст последней записи, которой бэкенд сообщил об ошибке: по нему
+      // адаптер классифицирует отказ, не оставивший класса в самом потоке.
+      let failureMessage: string | undefined;
       let refusal: BackendRefusal | undefined;
       let permissionDenials = 0;
       const observedInputs = new Set<string>();
-      let carry = '';
 
-      const consume = (chunk: string): void => {
-        carry += chunk;
-        const lines = carry.split('\n');
-        carry = lines.pop() ?? '';
-        for (const line of lines) handleLine(line);
-      };
-
-      const handleLine = (line: string): void => {
+      const handleLine = (line: string, dropped: number): void => {
         const event = adapter.parseLine(line, invocation);
+        // Строка длиннее предела дошла хвостом: разбор ей всё равно даётся
+        // (текстовому CLI хвост — законный кусок ответа), но в журнал вместо
+        // неразобранных мегабайт уходит её конец.
+        if (dropped > 0 && event.kind === 'unparsed') {
+          options.onUnparsed?.(describeTruncatedLine(line, dropped));
+          return;
+        }
         switch (event.kind) {
           case 'init':
             backendInit = event.data;
@@ -349,7 +364,10 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
               usage = priceUsage(mergeUsage(usage, callCost(event.usage)), options.priceCatalog);
               options.onUsage?.(usage, plan.attempt);
             }
-            if (event.failed === true) failedByBackend = true;
+            if (event.failed === true) {
+              failedByBackend = true;
+              if (event.text !== undefined) failureMessage = event.text;
+            }
             if (event.refusal !== undefined) refusal = event.refusal;
             for (const denial of event.permissionDenials ?? []) {
               permissionDenials += 1;
@@ -370,6 +388,7 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
             break;
         }
       };
+      const lines = createLineBuffer(handleLine);
 
       // Сессия до вызова стоила: новая — ноль, продолжение — последнюю
       // известную цену этой сессии, форк — исходной (`withCallCost`).
@@ -411,20 +430,40 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
           stdin: launch.stdin,
           timeoutMs: step.timeoutMs,
           ...(options.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: options.stallTimeoutMs }),
+          ...(options.stallAction === undefined ? {} : { stallAction: options.stallAction }),
           ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
           ...(options.signal === undefined ? {} : { signal: options.signal }),
           ...(options.onStall === undefined ? {} : { onStall: options.onStall }),
+          // Агентскому CLI первым идёт SIGINT: по нему он заканчивает ход и
+          // сохраняет сессию, которую следующий прогон сможет продолжить.
+          interrupt: true,
           stdoutPath: join(options.stepDir, `stdout${suffix}.log`),
           stderrPath: join(options.stepDir, `stderr${suffix}.log`),
-          onStdout: consume,
+          onStdout: lines.push,
           ...(options.masker === undefined ? {} : { masker: options.masker }),
         });
       };
+      // Ожидание места отменяемо: отмена прогона снимает вызов с очереди, не
+      // заводя процесса, который пришлось бы тут же убивать.
       const process_ = options.backendSlots === undefined
         ? await runBackendProcess()
-        : await options.backendSlots.run(adapter.name, runBackendProcess);
+        : await options.backendSlots.run(adapter.name, runBackendProcess, {
+            signal: options.signal,
+            canceled: canceledBeforeStart,
+          });
 
-      if (carry.trim() !== '') handleLine(carry);
+      lines.flush();
+      // Отказ, не оставивший класса в потоке: CLI упал раньше конверта
+      // результата либо назвал причину только в stderr. Спрашивается лишь у
+      // процесса, который сам вышел с ошибкой, — у прерванного движком
+      // причина уже известна.
+      if (refusal === undefined && process_.outcome === 'exited' && process_.exitCode !== 0) {
+        refusal = adapter.classifyFailure?.({
+          exitCode: process_.exitCode,
+          stderr: process_.stderr,
+          ...(failureMessage === undefined ? {} : { message: failureMessage }),
+        });
+      }
       if (text === undefined) {
         // Пустые куски по краям — отступы вывода CLI, а не часть ответа:
         // отсекаются с обеих сторон, внутренние (между абзацами) остаются.
@@ -478,17 +517,7 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
 
       const results =
         process_.outcome !== 'exited'
-          ? [
-              {
-                predicate: process_.outcome === 'timeout' ? 'timeout' : 'canceled',
-                passed: false,
-                hard: true,
-                detail:
-                  process_.outcome === 'timeout'
-                    ? `Шаг не завершился за ${step.timeoutMs} мс`
-                    : 'Прогон отменён',
-              } satisfies PredicateResult,
-            ]
+          ? [interruptedResult(process_, step, adapter.name, launch.command[0] ?? '', options.stallTimeoutMs)]
           : missingMcpServers.length > 0
             ? // Объявленный сервер не поднялся — попытка отказывает этим одним,
               // не доходя до `evaluate`: агент, оставшийся без обещанного
@@ -541,7 +570,13 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
       };
       records.push(record);
 
-      return { passed, value: record, terminal: effectiveRefusal !== undefined };
+      // CLI, который не запустился, не запустится и со второй попытки: это
+      // состояние окружения, а не исход работы агента. То же — CLI судьи.
+      return {
+        passed,
+        value: record,
+        terminal: effectiveRefusal !== undefined || hasBackendUnavailable(results),
+      };
     },
   });
 
@@ -557,6 +592,41 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
     sessionId,
     last,
   } satisfies AgentStepResult;
+}
+
+/**
+ * Результат попытки, чей процесс не вышел сам: таймаут, отмена, молчание,
+ * оборванное движком, либо CLI, который не удалось запустить. Каждому исходу
+ * своё имя предиката — по нему раннер выводит причину остановки.
+ */
+function interruptedResult(
+  process_: ProcessResult,
+  step: AgentStep,
+  backend: string,
+  binary: string,
+  stallTimeoutMs: number | undefined,
+): PredicateResult {
+  switch (process_.outcome) {
+    case 'timeout':
+      return { predicate: 'timeout', passed: false, hard: true, detail: `Шаг не завершился за ${step.timeoutMs} мс` };
+    case 'stalled':
+      return {
+        predicate: STALLED_PREDICATE,
+        passed: false,
+        hard: true,
+        detail: `Бэкенд ${backend} молчал ${stallTimeoutMs ?? 0} мс, и попытка остановлена (stall_action: kill)`,
+      };
+    case 'spawn_failed':
+      return {
+        predicate: BACKEND_UNAVAILABLE_PREDICATE,
+        passed: false,
+        hard: true,
+        detail: describeSpawnFailure(backend, binary, process_.spawnError),
+        actual: { backend, binary },
+      };
+    default:
+      return { predicate: 'canceled', passed: false, hard: true, detail: 'Прогон отменён' };
+  }
 }
 
 function writePrompt(stepDir: string, suffix: string, prompt: string, masker?: Masker): void {

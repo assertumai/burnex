@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "url": { "type": "string" },
+    "browser": { "type": "string" },
+    "skipped": { "type": "boolean" },
+    "combinations": { "type": "integer" },
+    "failures": { "type": "integer" },
+    "warnings": { "type": "integer" },
+    "screenshots": { "type": "array", "items": { "type": "string" } },
+    "results": { "type": "array", "items": { "type": "object" } },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "level": { "enum": ["error", "warning"] },
+          "check": { "type": "string" },
+          "message": { "type": "string" },
+          "viewport": { "type": "string" },
+          "lang": { "type": "string" }
+        },
+        "required": ["level", "check", "message"]
+      }
+    }
+  },
+  "required": ["skipped", "combinations", "failures", "warnings", "screenshots", "results", "problems"]
+}

@@ -1,16 +1,17 @@
 import { useState, type JSX } from 'react';
 
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
+  Badge,
   Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   EmptyState,
+  ErrorState,
+  LoadingState,
+  Section,
+  Tooltip,
+  Truncate,
+  toast,
 } from '@burnex/ui';
+import { configSourceLabel } from '../format';
 import { lastPathSegment, unknownPathLabel } from '../../../src/parts/ui/runsView';
 import {
   savePipelineAgent,
@@ -29,8 +30,6 @@ import {
   entryMarkLabel,
   modelOriginLabel,
 } from './PipelineAgents';
-// Заголовок проекта, путь, селектор и пометка записи — те же классы, что на «Pipelines».
-import './pipelines.css';
 
 /**
  * Вкладка Policy экрана «Agents» (`ui-agents-settings-merge`, design.md
@@ -40,6 +39,15 @@ import './pipelines.css';
  * (`./PipelineAgents.tsx`): здесь другая компоновка — все пайплайны и все
  * агентские шаги плоско, без графа и без командных шагов, — а не другая логика.
  */
+
+/**
+ * Источник политики словами витрины. Встроенное умолчание демон называет
+ * русским словом своего журнала конфигурации — браузер говорит по-английски.
+ */
+export function policySourceLabel(file: string | undefined): string | undefined {
+  if (file === undefined) return undefined;
+  return configSourceLabel(file);
+}
 
 /** Агентский шаг с работой, в чьей записи `step_agents` он живёт. */
 export interface AgentStepRow {
@@ -84,25 +92,28 @@ function StepRow({
   readonly onApply: (target: PipelineAgentTarget, selection: PipelineAgentSelection | null) => void;
 }): JSX.Element {
   const { job, step } = row;
+  const origins = [
+    step.agentOrigin === undefined ? undefined : agentOriginLabel(step.agentOrigin),
+    step.modelOrigin === undefined ? undefined : modelOriginLabel(step.modelOrigin),
+    step.effortOrigin === undefined ? undefined : effortOriginLabel(step.effortOrigin),
+  ].filter((part): part is string => part !== undefined);
   return (
-    <div className="policy-step">
-      <div className="step-head">
-        <span className="job-name">
+    <li className="policy-step">
+      <div className="policy-step-head">
+        <span className="policy-step-name">
           {job.id}/{step.id}
         </span>
         {step.agent === undefined ? null : (
-          <span className="kind">
+          <span className="policy-step-current">
             {step.agent}
             {step.model === undefined ? '' : ` · ${step.model}`}
             {step.effort === undefined ? '' : ` · effort ${step.effort}`}
           </span>
         )}
-        {step.agentOrigin === undefined ? null : <span className="kind dim">{agentOriginLabel(step.agentOrigin)}</span>}
-        {step.modelOrigin === undefined ? null : <span className="kind dim">{modelOriginLabel(step.modelOrigin)}</span>}
-        {step.effortOrigin === undefined ? null : <span className="kind dim">{effortOriginLabel(step.effortOrigin)}</span>}
       </div>
+      {origins.length === 0 ? null : <div className="policy-origin">{origins.join(' · ')}</div>}
       {step.agentEntry?.mark === undefined ? null : (
-        <div className="ctx dim entry-mark">{entryMarkLabel(step.agentEntry.mark, pipeline.agentPolicy)}</div>
+        <div className="policy-mark">{entryMarkLabel(step.agentEntry.mark, pipeline.agentPolicy)}</div>
       )}
       {choices === undefined || pipeline.agentEntryName === undefined ? null : (
         <AgentSelector
@@ -114,7 +125,7 @@ function StepRow({
           onApply={onApply}
         />
       )}
-    </div>
+    </li>
   );
 }
 
@@ -129,57 +140,71 @@ function PolicyCard({
   readonly busy: boolean;
   readonly onApply: (target: PipelineAgentTarget, selection: PipelineAgentSelection | null) => void;
 }): JSX.Element {
+  const head = (
+    <div className="policy-card-head">
+      <h3 className="policy-card-title">{pipeline.name}</h3>
+      <Truncate text={pipeline.file} mono className="policy-card-file" />
+    </div>
+  );
   if (pipeline.error !== undefined) {
     return (
       <Card className="policy-card">
-        <CardHeader>
-          <CardTitle>{pipeline.name}</CardTitle>
-          <CardDescription className="mono">{pipeline.file}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {/* Неразобранный пайплайн не выпадает молча: политики и шагов у него нет, причина названа. */}
-          <div className="ctx dim">could not be parsed — no policy or steps to show: {pipeline.error}</div>
-        </CardContent>
+        {head}
+        {/* Неразобранный пайплайн не выпадает молча: политики и шагов у него нет, причина названа. */}
+        <div className="policy-mark policy-mark--error">Could not be parsed — no policy or steps to show: {pipeline.error}</div>
       </Card>
     );
   }
 
   const steps = agentSteps(pipeline);
+  const source = policySourceLabel(pipeline.agentPolicyFile);
+
+  // Без агентских шагов выбирать нечего: четыре пустых поля и бейдж политики
+  // на каждой такой карточке были шумом. Сохранённую запись всё же видно —
+  // её можно снять.
+  if (steps.length === 0 && pipeline.agentEntry === undefined) {
+    return (
+      <Card className="policy-card policy-card--quiet">
+        <div className="policy-card-top">
+          {head}
+          <span className="policy-empty-steps">No agent steps</span>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <Card className="policy-card">
-      <CardHeader>
-        <CardTitle>{pipeline.name}</CardTitle>
-        <CardDescription className="mono">{pipeline.file}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="small dim">
-          agent_policy <b>{pipeline.agentPolicy ?? 'force'}</b>
-          {pipeline.agentPolicyFile === undefined ? '' : ` (${pipeline.agentPolicyFile})`}
-        </div>
-        {pipeline.agentEntry?.mark === undefined ? null : (
-          <div className="ctx dim entry-mark">{entryMarkLabel(pipeline.agentEntry.mark, pipeline.agentPolicy)}</div>
-        )}
-        {/* Без `name` документ записей выбора не читает — как и на «Pipelines». */}
-        {pipeline.agentEntryName !== undefined ? null : (
-          <div className="ctx dim entry-mark">
-            this pipeline has no name — add name: to the document to choose its agents here
-          </div>
-        )}
-        {choices === undefined || pipeline.agentEntryName === undefined ? null : (
-          <AgentSelector
-            key={JSON.stringify(pipeline.agentEntry ?? null)}
-            target={{ pipeline: pipeline.agentEntryName }}
-            entry={pipeline.agentEntry}
-            choices={choices}
-            busy={busy}
-            onApply={onApply}
-          />
-        )}
-        {steps.length === 0 ? (
-          <div className="ctx dim">no agent steps</div>
-        ) : (
-          steps.map((row) => (
+      <div className="policy-card-top">
+        {head}
+        <Tooltip content={source === undefined ? 'agent_policy of this pipeline' : `agent_policy from ${source}`}>
+          <Badge variant="secondary" className="policy-badge" tabIndex={0}>
+            policy: {pipeline.agentPolicy ?? 'force'}
+          </Badge>
+        </Tooltip>
+      </div>
+      {pipeline.agentEntry?.mark === undefined ? null : (
+        <div className="policy-mark">{entryMarkLabel(pipeline.agentEntry.mark, pipeline.agentPolicy)}</div>
+      )}
+      {/* Без `name` документ записей выбора не читает — как и на «Pipelines». */}
+      {pipeline.agentEntryName !== undefined ? null : (
+        <div className="policy-mark">This pipeline has no name — add name: to the document to choose its agents here.</div>
+      )}
+      {choices === undefined || pipeline.agentEntryName === undefined ? null : (
+        <AgentSelector
+          key={JSON.stringify(pipeline.agentEntry ?? null)}
+          target={{ pipeline: pipeline.agentEntryName }}
+          entry={pipeline.agentEntry}
+          choices={choices}
+          busy={busy}
+          onApply={onApply}
+        />
+      )}
+      {steps.length === 0 ? (
+        <div className="policy-empty-steps">No agent steps — command steps do not choose an agent.</div>
+      ) : (
+        <ul className="policy-steps" aria-label={`Agent steps of ${pipeline.name}`}>
+          {steps.map((row) => (
             <StepRow
               key={`${row.job.id}/${row.step.id}`}
               pipeline={pipeline}
@@ -188,9 +213,9 @@ function PolicyCard({
               busy={busy}
               onApply={onApply}
             />
-          ))
-        )}
-      </CardContent>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }
@@ -200,6 +225,7 @@ export function AgentsPolicy({
   pipelines,
   error,
   onPipelines,
+  onRetry,
 }: {
   readonly settings: Settings;
   /** `undefined` — ответ `/api/pipelines` ещё не пришёл. */
@@ -207,33 +233,43 @@ export function AgentsPolicy({
   readonly error: string | undefined;
   /** Ответ записи — заново раскрытые пайплайны: запись могла проиграть документу. */
   readonly onPipelines: (pipelines: readonly PipelineView[]) => void;
+  /** Повторить запрос пайплайнов после отказа. */
+  readonly onRetry?: () => void;
 }): JSX.Element {
   const [busy, setBusy] = useState(false);
-  const [saveError, setSaveError] = useState<string | undefined>(undefined);
 
   const apply = (target: PipelineAgentTarget, selection: PipelineAgentSelection | null): void => {
     setBusy(true);
-    setSaveError(undefined);
     savePipelineAgent(target, selection)
-      .then((data) => onPipelines(data.pipelines))
-      .catch((failure: Error) => setSaveError(failure.message))
+      .then((data) => {
+        onPipelines(data.pipelines);
+        toast({ title: selection === null ? 'Agent selection cleared' : 'Agent selection saved', variant: 'success' });
+      })
+      .catch((failure: Error) => toast({ title: 'Could not save the selection', description: failure.message, variant: 'error' }))
       .finally(() => setBusy(false));
   };
 
   if (error !== undefined) {
     return (
-      <Alert variant="destructive">
-        <AlertTitle>Could not load pipelines</AlertTitle>
-        <AlertDescription>{error}</AlertDescription>
-      </Alert>
+      <ErrorState
+        title="Couldn't load pipelines"
+        description={error}
+        {...(onRetry === undefined ? {} : { onRetry })}
+      />
     );
   }
-  if (pipelines === undefined) return <EmptyState title="Loading…" />;
+  if (pipelines === undefined) return <LoadingState variant="cards" rows={2} label="Loading pipelines…" />;
   if (pipelines.length === 0) {
     return (
       <EmptyState
-        title="No pipelines found"
-        description="Agent selection applies to pipelines the daemon can see; there are none yet."
+        icon="workflow"
+        title="No pipelines yet"
+        description={
+          <>
+            Agent selection applies to pipelines the daemon can see. Add a project or create a pipeline with{' '}
+            <code>burnex init</code>.
+          </>
+        }
       />
     );
   }
@@ -242,34 +278,38 @@ export function AgentsPolicy({
 
   return (
     <div className="agents-policy">
-      <p className="small dim agent-note">
-        <code>agent_policy</code> says whether the pipeline document or these entries win: under <code>force</code>{" "}
-        an entry only fills what the document left unset, under <code>fallback</code> it overrides the document.
-        Entries are written to <span className="mono">{settings.file}</span>; the same selectors sit on each step
-        card of the Pipelines screen.
+      <p className="agents-intro">
+        Choose the agent per pipeline or step. Entries are saved to your global config.
       </p>
-      {saveError === undefined ? null : (
-        <Alert variant="destructive">
-          <AlertTitle>Could not save the selection</AlertTitle>
-          <AlertDescription>{saveError}</AlertDescription>
-        </Alert>
-      )}
+      <details className="learn-more">
+        <summary>Learn more</summary>
+        <p>
+          <code>agent_policy</code> says whether the pipeline document or these entries win: under <code>force</code> an
+          entry only fills what the document left unset, under <code>fallback</code> it overrides the document. Entries
+          are written to <code>{settings.file}</code>; the same selectors sit on each step card of the Pipelines screen.
+        </p>
+      </details>
       {groupByProject(pipelines).map((group) => (
-        <section key={group.projectKey} className="pipelines-project">
-          <h2 className="pipelines-project-title">{lastPathSegment(group.projectPath) || group.projectKey}</h2>
-          <div className="pipelines-project-path" title={group.projectPath}>
-            {group.projectPath === '' ? unknownPathLabel(group.projectKey) : group.projectPath}
+        <Section
+          key={group.projectKey}
+          title={lastPathSegment(group.projectPath) || group.projectKey}
+          count={group.pipelines.length}
+          description={
+            group.projectPath === '' ? unknownPathLabel(group.projectKey) : <Truncate text={group.projectPath} mono />
+          }
+        >
+          <div className="policy-cards">
+            {group.pipelines.map((pipeline) => (
+              <PolicyCard
+                key={`${pipeline.projectKey}/${pipeline.file}`}
+                pipeline={pipeline}
+                choices={choices}
+                busy={busy}
+                onApply={apply}
+              />
+            ))}
           </div>
-          {group.pipelines.map((pipeline) => (
-            <PolicyCard
-              key={`${pipeline.projectKey}/${pipeline.file}`}
-              pipeline={pipeline}
-              choices={choices}
-              busy={busy}
-              onApply={apply}
-            />
-          ))}
-        </section>
+        </Section>
       ))}
     </div>
   );

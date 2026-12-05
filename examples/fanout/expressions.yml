@@ -1,0 +1,33 @@
+# Выражения условий: принадлежность in, функции contains и len.
+# `'ru' in inputs.langs` — проверка подстроки во входе через запятую;
+# len() считает длину строки, списка или число ключей объекта.
+#
+#   burnex run examples/fanout/expressions.yml --input langs=en,ru
+version: 1
+kind: pipeline
+name: fanout-expressions
+inputs:
+  langs: { type: string, default: "en" }
+budget: { wallclock: 10m }
+jobs:
+  count:
+    output: { from: s }
+    steps:
+      - id: s
+        run: [sh, -c, 'echo "{\"lang\":\"ru\",\"words\":3}"']
+        output_schema: schemas/count.json
+        timeout: 1m
+  russian:
+    needs: [count]
+    if: "'ru' in inputs.langs and len(jobs.count.output.lang) == 2"
+    steps:
+      - id: s
+        run: [echo, "русский перевод запрошен"]
+        timeout: 1m
+  many:
+    needs: [count]
+    if: "contains(inputs.langs, ',') or jobs.count.output.words > 2"
+    steps:
+      - id: s
+        run: [echo, "больше одного языка или длинный текст"]
+        timeout: 1m

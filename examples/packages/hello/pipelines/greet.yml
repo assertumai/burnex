@@ -1,6 +1,7 @@
 version: 1
 kind: pipeline
 name: hello-greet
+budget: { wallclock: 5m }
 
 # Запуск: burnex run hello:greet — адрес <пакет>:<имя>. Шаг `greet` лежит в
 # этом же пакете, но пайплайн называет его голым именем: порядок поиска найдёт

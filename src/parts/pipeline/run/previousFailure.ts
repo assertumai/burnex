@@ -79,12 +79,18 @@ export function buildInterruptedNote(): string {
   ].join('\n');
 }
 
-function failedPredicates(
+/**
+ * Непройденные жёсткие проверки последней попытки шага. Экспортировано для
+ * выдержки о прошлом проходе цикла (`runner.ts`): проход называется явно —
+ * к её сборке последним может оказаться не он.
+ */
+export function failedPredicates(
   paths: RunPaths,
   jobId: string,
   step: StepRecord,
+  loopPass?: number,
 ): { predicate: string; detail: string }[] {
-  const reports = readExpectReports(paths, jobId, step.id);
+  const reports = readExpectReports(paths, jobId, step.id, loopPass);
   const last = reports.at(-1);
   if (last === undefined) return [];
 

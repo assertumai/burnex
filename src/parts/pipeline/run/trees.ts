@@ -2,6 +2,7 @@ import { restorable, type Anchor } from '../domain/anchor/index.js';
 import type { Graph } from '../domain/graph.js';
 import type { Diagnostic } from '../domain/lint.js';
 import { DEFAULT_TREE, OWN_TREE, type ExpandedPipeline, type Job, type Pipeline } from '../document/model.js';
+import { MERGE_TREES, mergeSourcesOf, resolveMergeNames } from '../steps/mergeTrees/fields.js';
 
 /**
  * Раскладка рабочих деревьев прогона (`named-workspace-trees`).
@@ -264,6 +265,9 @@ export function treeDiagnostics(pipeline: ExpandedPipeline['pipeline'], graph: G
         const ordered =
           graph.upstream.get(job.id)?.has(other.id) === true || graph.upstream.get(other.id)?.has(job.id) === true;
         if (ordered) continue;
+        // Экземпляры одной матрицы в общем дереве линт называет одним
+        // замечанием на матрицу, а не замечанием на каждую пару.
+        if (job.matrix !== undefined && job.matrix.of === other.matrix?.of) continue;
         push({
           severity: 'warning',
           message: `Работы ${job.id} и ${other.id} делят дерево ${name}, но не связаны зависимостями: исполняются по очереди, ${job.id} раньше ${other.id} по порядку объявления`,
@@ -273,6 +277,140 @@ export function treeDiagnostics(pipeline: ExpandedPipeline['pipeline'], graph: G
         });
       }
     }
+  }
+
+  for (const diagnostic of mergeDiagnostics(pipeline, graph)) push(diagnostic);
+
+  return diagnostics;
+}
+
+/** Шаг `merge_trees` работы: адрес и перечень источников, если он записан статически. */
+interface MergeSite {
+  readonly job: Job;
+  readonly at: string;
+  readonly from: readonly string[];
+}
+
+function mergeSites(pipeline: Pipeline): MergeSite[] {
+  const sites: MergeSite[] = [];
+  for (const job of pipeline.jobs) {
+    for (const step of job.steps) {
+      if (step.kind !== 'plugin' || step.name !== MERGE_TREES) continue;
+      const from = mergeSourcesOf(step.fields);
+      if (from === undefined) continue;
+      sites.push({ job, at: `jobs.${job.id}.steps.${step.index - 1}.${MERGE_TREES}.from`, from });
+    }
+  }
+  return sites;
+}
+
+/**
+ * Команда шага, приносящая файлы работ мимо `merge_trees`: `burnex apply` или
+ * `merge-lanes`, в том числе через `$BURNEX_BIN`. Её наличие снимает
+ * предупреждение о несливаемом дереве — автор сводит деревья сам.
+ */
+const MANUAL_MERGE = /\b(?:apply|merge-lanes)\b/;
+
+function mergesByHand(pipeline: Pipeline): boolean {
+  return pipeline.jobs.some((job) =>
+    job.steps.some((step) => {
+      if (step.kind !== 'run') return false;
+      const command = typeof step.command === 'string' ? step.command : step.command.join(' ');
+      return /burnex|BURNEX_BIN/.test(command) && MANUAL_MERGE.test(command);
+    }),
+  );
+}
+
+/**
+ * Слияние деревьев внутри прогона (`merge_trees`) и деревья, которые никто не
+ * сливает.
+ *
+ * Ошибки — то, что не может сработать: режим без деревьев, неизвестное имя,
+ * источник, не предшествующий приёмнику по графу (его дерево ещё не готово),
+ * и источник в том же дереве. Предупреждение — личное дерево, от которого
+ * зависят работы ниже, но чьи файлы до них не дойдут: его никто не сливает и
+ * никто от него не отпочковывается. Конечная работа без зависящих не
+ * предупреждается: её дерево — итог для `burnex apply`.
+ */
+function mergeDiagnostics(pipeline: Pipeline, graph: Graph): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const merged = new Set<string>();
+
+  for (const site of mergeSites(pipeline)) {
+    const { job, at } = site;
+    if (job.workspace.mode === 'cwd') {
+      diagnostics.push({
+        severity: 'error',
+        message: `Шаг ${MERGE_TREES} работы ${job.id} требует отдельных деревьев, а работа идёт в режиме cwd`,
+        file: job.source,
+        at,
+        hint: 'В режиме cwd все работы правят один каталог — сливать нечего. Уберите шаг либо объявите workspace: { mode: worktree }',
+      });
+      continue;
+    }
+    for (const name of site.from) {
+      const { ids: sources } = resolveMergeNames(pipeline.jobs, [name]);
+      if (sources.length === 0) {
+        const matrices = pipeline.jobs.flatMap((candidate) => (candidate.matrix === undefined ? [] : [candidate.matrix.of]));
+        diagnostics.push({
+          severity: 'error',
+          message: `Шаг ${MERGE_TREES} работы ${job.id} называет ${name}: такой работы или матрицы нет`,
+          file: job.source,
+          at,
+          hint: `Известны: ${[...new Set([...matrices, ...graph.byId.keys()])].sort().join(', ')}`,
+        });
+        continue;
+      }
+      for (const id of sources) {
+        merged.add(id);
+        const source = graph.byId.get(id) as Job;
+        if (id === job.id || graph.upstream.get(job.id)?.has(id) !== true) {
+          diagnostics.push({
+            severity: 'error',
+            message: `Шаг ${MERGE_TREES} работы ${job.id} сливает дерево ${id}, а ${id} не предшествует ${job.id} по графу`,
+            file: job.source,
+            at,
+            hint: `Слить можно только завершённую работу: добавьте ${name} в needs работы ${job.id}`,
+          });
+        } else if (jobTree(source).kind === 'cwd' || treeKey(source) === treeKey(job)) {
+          diagnostics.push({
+            severity: 'error',
+            message: `Шаг ${MERGE_TREES} работы ${job.id} сливает ${id}, а ${id} идёт в том же дереве: её файлы уже здесь`,
+            file: job.source,
+            at,
+            hint: `Сливаются работы со своим деревом: дайте ${name} workspace: { tree: own } либо уберите её из from`,
+          });
+        }
+      }
+    }
+  }
+
+  if (pipeline.workspace.scope === 'job' || mergesByHand(pipeline)) return diagnostics;
+
+  const heads = treeHeads(pipeline, graph);
+  const warned = new Set<string>();
+  for (const job of pipeline.jobs) {
+    if (jobTree(job).kind !== 'own' || merged.has(job.id)) continue;
+    // Зависящая работа в режиме cwd только отчитывается: файлов чужих
+    // деревьев она не ждёт по устройству.
+    const dependents = (graph.dependents.get(job.id) ?? []).filter((id) => graph.byId.get(id)?.workspace.mode !== 'cwd');
+    if (dependents.length === 0) continue;
+    // Работа, отпочковавшая каталог от этой, её файлы видит.
+    const seeded = dependents.some((id) => {
+      const dependent = graph.byId.get(id) as Job;
+      return opensTree(dependent, heads) && chosenSourceId(graph, dependent) === job.id;
+    });
+    if (seeded) continue;
+    const name = job.matrix?.of ?? job.id;
+    if (warned.has(name)) continue;
+    warned.add(name);
+    diagnostics.push({
+      severity: 'warning',
+      message: `Личное дерево ${job.matrix === undefined ? `работы ${name}` : `экземпляров матрицы ${name}`} никто не сливает: зависящие ${dependents.join(', ')} его файлов не увидят`,
+      file: job.source,
+      at: `jobs.${name}.workspace.tree`,
+      hint: `Слейте его шагом в зависящей работе — { id: merge, ${MERGE_TREES}: { from: [${name}] } } — либо уберите tree: own. Если зависящим нужны только выходы, а файлы — итог для burnex apply, замечание можно оставить`,
+    });
   }
 
   return diagnostics;

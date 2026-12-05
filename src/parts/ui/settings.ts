@@ -151,16 +151,19 @@ export async function readSettings(home: string = homedir(), kernelCache?: Kerne
   // Единая точка получения действующего ядра демона (`src/parts/ui/daemon/kernel.ts`,
   // design.md Решение 6): ключ кеша `home:<home>`, строки поставки витрины —
   // тот же вызов, что использует диспетчер маршрутов.
-  const { resolved, registry, fallback, buildError } = await currentDaemonKernel(kernelCache, home);
+  const { resolved, registry, fallback, buildProblem } = await currentDaemonKernel(kernelCache, home);
   // Запасной встроенный состав держит витрину открытой, чтобы та назвала
   // причину отказа (`ui-screens`, «Отказ сборки состава не гасит витрину»), но
   // конфигурации пользователя в нём нет: ни домашнего слоя, ни проектного.
   // Отдать его значения за настройки значило бы показать правдоподобные и
   // неверные — и на них же проверить правку, которая пишется в настоящий файл.
   if (fallback) {
-    throw new BurnexError(`Settings cannot be read: ${buildError ?? 'the configuration does not build'}`, {
-      file: globalConfigPath(home),
-      hint: 'Fix the files the plugin composition is built from — the dashboard shows the same reason in the bar above the screen',
+    // Текст движка здесь не повторяется: его, с файлом и местом, один раз
+    // показывает уведомление каркаса — экран лишь говорит, почему он пуст.
+    throw new BurnexError('Settings cannot be read until your burnex config is fixed', {
+      file: buildProblem?.file ?? globalConfigPath(home),
+      ...(buildProblem?.at === undefined ? {} : { at: buildProblem.at }),
+      hint: 'The notice at the top of the dashboard names the problem',
     });
   }
   const { config } = resolved;

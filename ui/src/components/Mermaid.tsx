@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type JSX } from 'react';
 import type { Mermaid } from 'mermaid';
 
 import { repairMermaidLabels } from '../../../src/parts/pipeline/render/mermaidRepair.ts';
+import { resolvedColorScheme } from '../theme';
 
 /**
  * Диаграмма Mermaid в витрине (`render-design`, design.md, решение 8).
@@ -35,7 +36,8 @@ function loadMermaid(): Promise<Mermaid> {
     document.head.append(script);
   }).then(
     (mermaid) => {
-      const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches === true;
+      // Тему выбирает человек в настройках витрины; системная — лишь значение по умолчанию.
+      const dark = resolvedColorScheme() === 'dark';
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
       return mermaid;
     },

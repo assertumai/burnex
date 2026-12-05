@@ -1,0 +1,75 @@
+# Выбор одного варианта из нескольких (decision.choices): работа ideas
+# предлагает три концепции игры, человек выбирает одну, и работа build
+# получает выбор подстановкой. Модель не вызывается — концепции печатает
+# командный шаг со схемой выхода; в настоящем пайплайне на его месте агент
+# с тем же output_schema.
+#
+#   burnex lint examples/decision/choices.yml
+#   burnex run  examples/decision/choices.yml
+#
+# Прогон останавливается на работе pick. Варианты видны на странице прогона и
+# на экране «Решения» витрины, а в терминале — с их id:
+#
+#   burnex decide <run>                            # вопрос, варианты и исходы
+#   burnex decide <run> build --choice garden      # строить «Moss Garden»
+#   burnex decide <run> stop --reason "ни одна"     # отклонить, прогон отменён
+
+version: 1
+kind: pipeline
+name: decision-choices
+
+budget: { wallclock: 10m }
+
+workspace:
+  mode: cwd
+
+jobs:
+  ideas:
+    description: Предложить концепции
+    output: { from: draft }
+    steps:
+      - id: draft
+        run:
+          - sh
+          - -c
+          - |
+            cat <<'JSON'
+            {"concepts": [
+              {"id": "neon", "label": "Neon Drift", "description": "Arcade racing through a city of neon signs; one-button drifting.", "palette": "magenta, cyan"},
+              {"id": "garden", "label": "Moss Garden", "description": "A calm puzzle about growing moss bridges between stones.", "palette": "sage, stone"},
+              {"id": "orbit", "label": "Tiny Orbit", "description": "Keep a little moon in orbit by tapping at the right moment.", "palette": "navy, amber"}
+            ]}
+            JSON
+        output_schema: schemas/concepts.json
+        expect: [{ exit_code: 0 }]
+
+  pick:
+    description: Выбрать концепцию
+    needs: [ideas]
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: Какую концепцию строим?
+          # Ссылка на список выше по графу: варианты разрешаются в момент
+          # открытия ожидания. Элемент — { id, label?, description? }, прочие
+          # поля (palette) уходят в выход шага полем choice_item.
+          choices: ${jobs.ideas.output.concepts}
+          outcomes:
+            build: { effect: continue, label: Строить }
+            stop: { effect: reject, label: Отклонить }
+
+  build:
+    description: Построить выбранную концепцию
+    needs: [pick]
+    steps:
+      - id: make
+        run:
+          - sh
+          - -c
+          - 'echo "строим $1 ($2), палитра: $3"'
+          - _
+          - ${jobs.pick.output.choice_item.label}
+          - ${jobs.pick.output.choice}
+          - ${jobs.pick.output.choice_item.palette}
+        expect: [{ exit_code: 0 }]

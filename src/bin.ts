@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { colorEnabled } from './kernel/cli/color.js';
 import { run } from './parts/cli/main.js';
 
 /**
@@ -17,9 +18,29 @@ function readStdin(): Promise<string> {
   });
 }
 
+/**
+ * Писатель в поток, переживающий закрытый читателем конвейер (`burnex status
+ * | head -2`). Без обработчика `EPIPE` всплывает необработанным событием
+ * `error` и роняет процесс трассировкой. Завершать процесс на нём нельзя:
+ * `burnex run … | head` оборвал бы прогон без уборки — сервисов, деревьев,
+ * записи исхода. Поэтому вывод в закрытый поток просто прекращается, а команда
+ * доходит до конца со своим кодом возврата.
+ */
+function pipeSafeWriter(stream: NodeJS.WriteStream): (line: string) => void {
+  let closed = false;
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+    closed = true;
+  });
+  return (line) => {
+    if (!closed) stream.write(`${line}\n`);
+  };
+}
+
 process.exitCode = await run(process.argv.slice(2), {
-  out: (line) => process.stdout.write(`${line}\n`),
-  err: (line) => process.stderr.write(`${line}\n`),
+  out: pipeSafeWriter(process.stdout),
+  err: pipeSafeWriter(process.stderr),
   cwd: process.cwd(),
+  color: { out: colorEnabled(process.stdout), err: colorEnabled(process.stderr) },
   readStdin,
 });

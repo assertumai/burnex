@@ -220,6 +220,32 @@ describe('step-execution: процесс', () => {
     assert.equal(result.stdout.trim(), 'a b $HOME', 'подстановка оболочки не выполняется');
   });
 
+  it('лог с пределом переносит переросшую часть в .1 и хранит хвост вывода', async () => {
+    const dir = tempDir('exec-');
+    const stdoutPath = join(dir, 'stdout.log');
+    // Строки уходят отдельными записями с паузой: так кусков в канале несколько.
+    const script =
+      "const fs = require('fs'); let i = 0; const tick = () => { fs.writeSync(1, String(i).padStart(99, '.') + '\\n'); i += 1; if (i < 50) setTimeout(tick, 2); }; tick();";
+    const result = await runProcess({
+      command: [process.execPath, '-e', script],
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      stdoutPath,
+      maxFileBytes: 1_000,
+    });
+    assert.equal(result.exitCode, 0);
+    // Сколько кусков дойдёт из канала, решает ОС: перенос в `.1` случается,
+    // когда кусков несколько, а кусок больше предела сам урезается до хвоста.
+    const current = readFileSync(stdoutPath, 'utf8');
+    const previous = existsSync(`${stdoutPath}.1`) ? readFileSync(`${stdoutPath}.1`, 'utf8') : '';
+    assert.ok(Buffer.byteLength(current) <= 1_000, `файл лога в пределе: ${Buffer.byteLength(current)}`);
+    assert.ok(Buffer.byteLength(previous) <= 1_000);
+    if (previous !== '') assert.match(current, /^\[burnex: лог перерос 1000 байт, предыдущая часть — stdout\.log\.1\]/);
+    assert.match(current, /\.49\n$/, 'хвост вывода на месте');
+    assert.doesNotMatch(current + previous, /\.{97}0\n/, 'начало вывода отброшено');
+  });
+
   // Сценарий: «Форма строкой»
   it('исполняет строку через оболочку платформы', async () => {
     const result = await runProcess({
@@ -286,16 +312,24 @@ describe('step-execution: процесс', () => {
 
   // Сценарий: «Процесс не завершился по SIGTERM»
   it('добивает процесс, переживший мягкий сигнал', async () => {
+    // Ловушка на SIGTERM: процесс переживает мягкий сигнал и уходит только
+    // по SIGKILL — ровно тот случай, ради которого нужна отсрочка. Прерывание
+    // приходит, когда ловушка уже стоит (процесс сам говорит «готов»): по
+    // таймеру оно под нагрузкой опережало `trap`, и оболочка честно умирала
+    // от мягкого сигнала — добивать было некого.
+    const controller = new AbortController();
     const result = await runProcess({
-      // Ловушка на SIGTERM: процесс переживает мягкий сигнал и уходит только
-      // по SIGKILL — ровно тот случай, ради которого нужна отсрочка.
-      command: "trap '' TERM; sleep 5",
+      command: "trap '' TERM; echo готов; sleep 5",
       cwd: tempDir('exec-'),
       env: { PATH: process.env.PATH ?? '' },
-      timeoutMs: 100,
+      timeoutMs: 30_000,
       graceMs: 150,
+      signal: controller.signal,
+      onStdout: (chunk) => {
+        if (chunk.includes('готов')) controller.abort();
+      },
     });
-    assert.equal(result.outcome, 'timeout');
+    assert.equal(result.outcome, 'canceled');
     assert.equal(result.forceKilled, true);
   });
 
@@ -346,6 +380,161 @@ describe('step-execution: процесс', () => {
       signal: controller.signal,
     });
     assert.equal(result.outcome, 'canceled');
+  });
+
+  it('сигнал, взведённый до запуска, процесса не заводит', async () => {
+    const dir = tempDir('exec-');
+    const marker = join(dir, 'запущен');
+    const controller = new AbortController();
+    controller.abort();
+
+    const started = Date.now();
+    const result = await runProcess({
+      command: `echo x > ${marker}; sleep 5`,
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      signal: controller.signal,
+    });
+
+    assert.equal(result.outcome, 'canceled');
+    assert.equal(result.exitCode, null);
+    assert.ok(Date.now() - started < 1_000, 'отмена до запуска не ждёт ни процесса, ни его таймаута');
+    assert.equal(existsSync(marker), false, 'процесс не должен был стартовать');
+  });
+
+  it('добивает внука, пережившего мягкий сигнал, когда прямой потомок уже вышел', async () => {
+    const dir = tempDir('exec-');
+    const marker = join(dir, 'внук-жив');
+    const controller = new AbortController();
+    const result = await runProcess({
+      // Внук игнорирует SIGTERM и не держит труб движка: прямой потомок
+      // выходит по мягкому сигналу сразу, и без ожидания группы таймер
+      // добивания снимался бы вместе с ним — внук доживал бы своё.
+      // Игнорирование ставится до порождения внука и наследуется им, сам
+      // потомок затем возвращает умолчание; отмена приходит только после
+      // «готов» — иначе под нагрузкой сигнал застал бы оболочку раньше внука.
+      command: `trap '' TERM; (sleep 2; echo x > ${marker}) >/dev/null 2>&1 & trap - TERM; echo готов; sleep 5`,
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      graceMs: 200,
+      signal: controller.signal,
+      onStdout: (chunk) => {
+        if (chunk.includes('готов')) controller.abort();
+      },
+    });
+
+    assert.equal(result.outcome, 'canceled');
+    assert.equal(result.forceKilled, true, 'группу пришлось добивать из-за внука');
+    await new Promise((resolve) => setTimeout(resolve, 2300));
+    assert.equal(existsSync(marker), false, 'внук должен быть убит, а не дожить до записи');
+  });
+
+  it('interrupt: первым идёт SIGINT, и процесс успевает завершиться сам', async () => {
+    const script =
+      "process.on('SIGINT', () => { console.log('получен SIGINT'); process.exit(0); });" +
+      "process.on('SIGTERM', () => { console.log('получен SIGTERM'); process.exit(0); });" +
+      "console.log('готов'); setTimeout(() => {}, 10000);";
+    const controller = new AbortController();
+    const result = await runProcess({
+      command: [process.execPath, '-e', script],
+      cwd: tempDir('exec-'),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      graceMs: 5_000,
+      interrupt: true,
+      signal: controller.signal,
+      // Отмена — только когда обработчики уже стоят: иначе SIGINT застал бы
+      // процесс на старте и завершил его умолчательным действием.
+      onStdout: (chunk) => {
+        if (chunk.includes('готов')) controller.abort();
+      },
+    });
+
+    assert.equal(result.outcome, 'canceled');
+    assert.match(result.stdout, /получен SIGINT/);
+    assert.doesNotMatch(result.stdout, /получен SIGTERM/);
+    assert.equal(result.forceKilled, false);
+  });
+
+  it('interrupt: процесс, переживший SIGINT, получает SIGTERM, а затем SIGKILL', async () => {
+    const script =
+      "process.on('SIGINT', () => console.log('получен SIGINT'));" +
+      "process.on('SIGTERM', () => console.log('получен SIGTERM'));" +
+      "console.log('готов'); setTimeout(() => {}, 10000);";
+    const controller = new AbortController();
+    const result = await runProcess({
+      command: [process.execPath, '-e', script],
+      cwd: tempDir('exec-'),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      // Ступень SIGINT не длиннее отсрочки добивания: 150мс до SIGTERM и
+      // ещё 150мс до SIGKILL.
+      graceMs: 150,
+      interrupt: true,
+      signal: controller.signal,
+      onStdout: (chunk) => {
+        if (chunk.includes('готов')) controller.abort();
+      },
+    });
+
+    assert.equal(result.outcome, 'canceled');
+    assert.match(result.stdout, /получен SIGINT[\s\S]*получен SIGTERM/);
+    assert.equal(result.forceKilled, true);
+  });
+
+  it('stallAction: kill завершает молчащий процесс с исходом stalled', async () => {
+    const silences: number[] = [];
+    const started = Date.now();
+    const result = await runProcess({
+      command: 'echo начали; sleep 5; echo кончили',
+      cwd: tempDir('exec-'),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      graceMs: 200,
+      stallTimeoutMs: 150,
+      stallAction: 'kill',
+      onStall: (ms) => silences.push(ms),
+    });
+
+    assert.equal(result.outcome, 'stalled');
+    assert.deepEqual(silences, [150], 'о молчании сообщено один раз — перед завершением');
+    assert.doesNotMatch(result.stdout, /кончили/);
+    assert.ok(Date.now() - started < 4_000, 'процесс завершён, а не дождался собственного конца');
+  });
+
+  it('stallAction: kill не трогает процесс, который пишет вывод', async () => {
+    const result = await runProcess({
+      command: 'for i in 1 2 3 4 5; do echo $i; sleep 0.1; done',
+      cwd: tempDir('exec-'),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      stallTimeoutMs: 2_000,
+      stallAction: 'kill',
+    });
+
+    assert.equal(result.outcome, 'exited');
+    assert.equal(result.exitCode, 0);
+  });
+
+  it('вывод сверх предела памяти теряет середину, а не конец', async () => {
+    const script =
+      "console.log('НАЧАЛО'); for (let i = 0; i < 20000; i++) console.log('строка ' + i);" +
+      "console.log('ПРИЧИНА ОТКАЗА В КОНЦЕ');";
+    const result = await runProcess({
+      command: [process.execPath, '-e', script],
+      cwd: tempDir('exec-'),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10_000,
+      maxCapturedBytes: 200,
+    });
+
+    assert.equal(result.exitCode, 0);
+    assert.match(result.stdout, /^НАЧАЛО/);
+    assert.match(result.stdout, /\[вывод обрезан\]/);
+    assert.match(result.stdout, /ПРИЧИНА ОТКАЗА В КОНЦЕ\n$/);
+    assert.doesNotMatch(result.stdout, /строка 100\n/, 'середина вывода в память не попадает');
   });
 });
 

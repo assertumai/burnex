@@ -1,0 +1,57 @@
+/*
+ * Полоса экрана и разделы. Ширина — четыре ступени; отступ между разделами —
+ * один шаг шкалы (`--space-6`), внутри раздела — `--space-3`. Заголовок
+ * раздела того же вида, что у стартовой страницы: кегль `--text-md`, число
+ * тихой пилюлей.
+ */
+.sc-page { width: 100%; min-width: 0; }
+.sc-page--narrow { max-width: 48rem; }
+.sc-page--default { max-width: 68rem; }
+.sc-page--wide { max-width: 90rem; }
+
+.sc-section { min-width: 0; }
+.sc-section + .sc-section { margin-top: var(--space-6); }
+.sc-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+.sc-section-heading { min-width: 0; }
+.sc-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -.01em;
+}
+.sc-section-count {
+  min-width: 1.25rem;
+  padding: 0 .35rem;
+  border-radius: 99px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.sc-section-description { margin: .15rem 0 0; color: var(--muted-foreground); font-size: var(--text-sm); max-width: 48rem; }
+.sc-section-description code { font-family: var(--mono); font-size: .95em; }
+.sc-section-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+
+/* Пары «название — значение»: название узкой приглушённой колонкой, на телефоне — над значением. */
+.sc-dl { display: grid; gap: var(--space-2); margin: 0; font-size: var(--text-base); }
+.sc-dl-row { display: grid; grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr); gap: var(--space-3); align-items: baseline; }
+.sc-dl dt { color: var(--muted-foreground); font-size: var(--text-sm); }
+.sc-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sc-dl code { font-family: var(--mono); font-size: var(--text-sm); }
+@media (max-width: 48rem) {
+  .sc-dl-row { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
+}

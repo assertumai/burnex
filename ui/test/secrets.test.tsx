@@ -158,6 +158,20 @@ describe('Secrets: разметка по ответу API', () => {
     assert.ok(empty.includes('No projects'));
   });
 
+  it('проект без объявленных секретов — пустое состояние с ключом secrets: и ссылкой на формат', () => {
+    const html = renderToStaticMarkup(
+      <SecretsList overview={{ generatedAt: '', projects: [{ projectKey: 'b', projectPath: '/work/b', providers: [], secrets: [], credentials: [], pipelineErrors: [] }] }} />,
+    );
+    assert.ok(html.includes('No secrets declared'));
+    assert.ok(html.includes('<code>secrets:</code>'));
+    assert.ok(html.includes('docs/pipeline-format.md'));
+  });
+
+  it('статусы — общими бейджами состояния, встроенный владелец провайдера скрыт', () => {
+    assert.ok(html.includes('sc-status'));
+    assert.ok(!html.includes('встроенный'));
+  });
+
   it('экран зарегистрирован в таблице встроенных', () => {
     assert.equal(typeof BUILTIN_SCREENS['screen-secrets'], 'function');
   });

@@ -28,8 +28,11 @@ export interface WaitForDecisionOptions {
   readonly paths: RunPaths;
   readonly waitId: string;
   readonly awaiting: AwaitingDecision;
-  /** Адреса `job`/`job/step`, допустимые как точка перезапуска. */
-  readonly knownSteps: ReadonlySet<string>;
+  /**
+   * Адреса `job`/`job/step`, допустимые как точка перезапуска, — с их
+   * действующей точкой (`pipelineStepAddresses`) либо голым перечнем.
+   */
+  readonly knownSteps: ReadonlySet<string> | ReadonlyMap<string, string>;
   readonly signal?: AbortSignal;
   /** Негодная запись на диске: ожидание её отвергает и продолжает ждать. */
   readonly onRefused: (detail: string) => void;
@@ -103,11 +106,15 @@ export function waitForDecision(options: WaitForDecisionOptions): Promise<Decisi
       // и прогон останавливался бы текстом с висящим тире вместо причины.
       // Причину в этом случае называет сам срок: человека, который её назвал
       // бы, тут нет.
+      // Вариант по истечении — `default_choice` ожидания: исход `continue`
+      // у ожидания с вариантами без него проверку не пройдёт (линт этого не
+      // допускает), и ожидание продолжится, а не пойдёт дальше без выбора.
       const proposed: ProposedDecision = {
         outcome: outcomeName,
         ...(options.awaiting.outcomes[outcomeName]?.effect === 'reject'
           ? { reason: `срок ожидания истёк (${options.awaiting.deadline})` }
           : {}),
+        ...(options.awaiting.default_choice === undefined ? {} : { choice: options.awaiting.default_choice }),
       };
       let validated: ValidatedDecision;
       try {
@@ -218,6 +225,7 @@ function toProposed(record: DecisionRequestFile): ProposedDecision {
     outcome: record.outcome,
     ...(record.reason === undefined ? {} : { reason: record.reason }),
     ...(record.restart_from === undefined ? {} : { restartFrom: record.restart_from }),
+    ...(record.choice === undefined ? {} : { choice: record.choice }),
   };
 }
 

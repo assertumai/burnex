@@ -315,6 +315,9 @@ function collectRefusals(runsRoot: string): RefusalView[] {
         const parsed = EventSchema.safeParse(raw);
         if (!parsed.success || parsed.data.kind !== 'backend.refused') continue;
         const event = parsed.data;
+        // Страница показывает упоры в лимит и отказы аутентификации; прочие
+        // классы отказа (временный сбой, отклонённый запрос) сюда не идут.
+        if (event.class !== 'rate_limit' && event.class !== 'unauthenticated') continue;
 
         if (!usageRead) {
           usage = readUsageSoft(paths).summary;

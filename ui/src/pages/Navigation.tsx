@@ -36,20 +36,31 @@ import {
   Alert,
   Badge,
   Button,
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Field,
   ICON_NAMES,
   Icon,
   IconValue,
   Input,
-  Label,
+  Page,
   PageHeader,
+  SaveBar,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   TEXT_ICON_PREFIX,
+  Tooltip,
+  Truncate,
   iconGlyphs,
+  toast,
 } from '@burnex/ui';
 import './navigation.css';
 
@@ -61,8 +72,7 @@ import './navigation.css';
  */
 
 const PAGE_TITLE = 'Navigation';
-const PAGE_DESCRIPTION =
-  'Arrange the side menu: drag items between groups, rename, pick icons, hide what you do not use. Hidden screens still open by address.';
+const PAGE_DESCRIPTION = 'Drag items between groups, rename them, pick icons, hide what you do not use. Hidden screens still open by address.';
 
 type Layer = 'home' | 'project';
 
@@ -129,23 +139,22 @@ function IconPicker({
         </DialogHeader>
         <div className="nav-icon-grid" role="listbox" aria-label="Icon set">
           {ICON_NAMES.map((name) => (
-            <button
+            <Button
               key={name}
-              type="button"
+              variant="ghost"
+              size="icon"
               role="option"
               aria-selected={item.icon === name}
               className={item.icon === name ? 'nav-icon-option selected' : 'nav-icon-option'}
-              title={name}
               aria-label={name}
               onClick={() => onPick(name)}
             >
               <Icon name={name} size={18} />
-            </button>
+            </Button>
           ))}
         </div>
         <div className="nav-icon-custom">
-          <div className="nav-icon-field">
-            <Label htmlFor="nav-icon-text">Emoji or letters</Label>
+          <Field label="Emoji or letters" htmlFor="nav-icon-text" help="The first two characters are used.">
             <div className="nav-icon-row">
               <Input
                 id="nav-icon-text"
@@ -154,23 +163,21 @@ function IconPicker({
                 onChange={(event) => setText(event.target.value)}
               />
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
                 disabled={iconGlyphs(text) === ''}
                 onClick={() => onPick(`${TEXT_ICON_PREFIX}${iconGlyphs(text)}`)}
               >
                 Use
               </Button>
             </div>
-          </div>
-          <div className="nav-icon-field">
-            <Label htmlFor="nav-icon-file">Image</Label>
-            <input id="nav-icon-file" type="file" accept="image/*" onChange={onFile} />
-          </div>
+          </Field>
+          <Field label="Image" error={error} help="Scaled down to a small square and kept in the routes file.">
+            <Input type="file" accept="image/*" className="nav-icon-file" onChange={onFile} />
+          </Field>
         </div>
-        {error === undefined ? null : <Alert variant="destructive">{error}</Alert>}
         <DialogFooter>
-          <Button variant="outline" size="sm" onClick={() => onPick(undefined)}>
+          <Button variant="ghost" onClick={() => onPick(undefined)}>
+            <Icon name="x" />
             No icon
           </Button>
         </DialogFooter>
@@ -201,9 +208,11 @@ function ItemRowBody({
   return (
     <>
       {handle}
-      <button type="button" className="nav-edit-icon" aria-label={`Icon of ${label}`} title="Change icon" onClick={onPickIcon}>
-        <IconValue value={item.icon} label={label} />
-      </button>
+      <Tooltip content="Change icon" decorative>
+        <Button variant="ghost" size="icon" className="nav-edit-icon" aria-label={`Icon of ${label}`} onClick={onPickIcon}>
+          <IconValue value={item.icon} label={label} />
+        </Button>
+      </Tooltip>
       <Input
         className="nav-edit-title"
         aria-label={`Menu title of ${item.inheritedTitle}`}
@@ -211,32 +220,34 @@ function ItemRowBody({
         placeholder={item.inheritedTitle}
         onChange={(event) => onChange({ ...item, title: event.target.value })}
       />
-      <span className="nav-edit-path mono small dim">{item.path}</span>
-      {item.hidden ? <Badge variant="secondary">hidden</Badge> : null}
+      <Truncate text={item.path} mono className="nav-edit-path" />
+      {item.hidden ? <Badge variant="secondary">Hidden</Badge> : null}
       {/* Выбор группы — путь без перетаскивания: с клавиатуры и на сенсорном экране. */}
-      <select
-        className="nav-edit-group"
-        aria-label={`Group of ${label}`}
-        value={groupKey}
-        onChange={(event) => onMove(event.target.value)}
-      >
-        {groups.map((group) => (
-          <option key={group.id} value={group.id}>
-            {group.title}
-          </option>
-        ))}
-        <option value={UNGROUPED}>No group</option>
-      </select>
-      <button
-        type="button"
-        className="nav-edit-action"
-        aria-label={item.hidden ? `Show ${label} in the menu` : `Hide ${label} from the menu`}
-        aria-pressed={item.hidden}
-        title={item.hidden ? 'Show in the menu' : 'Hide from the menu'}
-        onClick={() => onChange({ ...item, hidden: !item.hidden })}
-      >
-        <Icon name={item.hidden ? 'eye-off' : 'eye'} size={16} />
-      </button>
+      <Select value={groupKey} onValueChange={onMove}>
+        <SelectTrigger className="nav-edit-group" aria-label={`Group of ${label}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {groups.map((group) => (
+            <SelectItem key={group.id} value={group.id}>
+              {group.title}
+            </SelectItem>
+          ))}
+          <SelectItem value={UNGROUPED}>No group</SelectItem>
+        </SelectContent>
+      </Select>
+      <Tooltip content={item.hidden ? 'Show in the menu' : 'Hide from the menu'} side="left" decorative>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="nav-edit-action"
+          aria-label={item.hidden ? `Show ${label} in the menu` : `Hide ${label} from the menu`}
+          aria-pressed={item.hidden}
+          onClick={() => onChange({ ...item, hidden: !item.hidden })}
+        >
+          <Icon name={item.hidden ? 'eye-off' : 'eye'} size={16} />
+        </Button>
+      </Tooltip>
     </>
   );
 }
@@ -252,9 +263,16 @@ function SortableItemRow(props: ItemRowProps): JSX.Element {
       <ItemRowBody
         {...props}
         handle={
-          <button type="button" className="nav-edit-handle" aria-label="Drag to reorder" {...attributes} {...listeners}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="nav-edit-handle"
+            aria-label={`Drag ${props.item.title === '' ? props.item.inheritedTitle : props.item.title} to reorder`}
+            {...attributes}
+            {...listeners}
+          >
             <Icon name="grip-vertical" size={16} />
-          </button>
+          </Button>
         }
       />
     </li>
@@ -275,7 +293,7 @@ function GroupItems({
   return (
     <SortableContext items={[...ids]} strategy={verticalListSortingStrategy}>
       <ul ref={setNodeRef} className={isOver ? 'nav-edit-items is-over' : 'nav-edit-items'}>
-        {ids.length === 0 ? <li className="nav-edit-empty small dim">Drop an item here</li> : children}
+        {ids.length === 0 ? <li className="nav-edit-empty">Drop an item here, or pick this group in an item’s menu.</li> : children}
       </ul>
     </SortableContext>
   );
@@ -409,26 +427,38 @@ export function Navigation(): JSX.Element {
       };
     });
 
-  const run = (action: () => Promise<void>): void => {
+  const run = (action: () => Promise<void>, done: string, failed: string): void => {
     setBusy(true);
     setError(undefined);
     action()
-      .catch((reason: Error) => setError(reason.message))
+      .then(() => toast({ title: done, description: `Written to ${LAYER_FILE[layer]}.`, variant: 'success' }))
+      .catch((reason: Error) => {
+        setError(reason.message);
+        toast({ title: failed, description: reason.message, variant: 'error' });
+      })
       .finally(() => setBusy(false));
   };
 
   const save = (): void =>
-    run(async () => {
-      await post('/api/nav', { layer, patch });
-      setSavedFrom(table);
-    });
+    run(
+      async () => {
+        await post('/api/nav', { layer, patch });
+        setSavedFrom(table);
+      },
+      'Menu saved',
+      'Could not save the menu',
+    );
 
   const reset = (): void =>
-    run(async () => {
-      await post('/api/nav/reset', { layer });
-      setConfirmReset(false);
-      setEdited(undefined);
-    });
+    run(
+      async () => {
+        await post('/api/nav/reset', { layer });
+        setConfirmReset(false);
+        setEdited(undefined);
+      },
+      'Menu settings reset',
+      'Could not reset the menu',
+    );
 
   const renderItems = (key: string): JSX.Element => {
     const ids = draft.layout[key] ?? [];
@@ -457,33 +487,41 @@ export function Navigation(): JSX.Element {
   const iconItem = iconFor === undefined ? undefined : draft.items[iconFor];
 
   return (
-    <div className="nav-edit">
+    <Page width="narrow" className="nav-edit">
       <PageHeader
         title={PAGE_TITLE}
         description={PAGE_DESCRIPTION}
         actions={
           <>
-            {dirty ? <Badge variant="running">unsaved changes</Badge> : null}
-            <select
-              className="nav-edit-layer"
-              aria-label="Layer file to write"
-              value={layer}
-              onChange={(event) => setLayer(event.target.value as Layer)}
-            >
-              <option value="home">Home — {LAYER_FILE.home}</option>
-              <option value="project">Project — {LAYER_FILE.project}</option>
-            </select>
-            <Button variant="outline" size="sm" disabled={busy || edited === undefined} onClick={() => setEdited(undefined)}>
-              Cancel
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirmReset(true)}>
+              <Icon name="rotate-ccw" />
+              Reset layer
             </Button>
-            <Button size="sm" disabled={busy || !dirty} onClick={save}>
-              Save
+            <Button variant="secondary" onClick={addGroup}>
+              <Icon name="plus" />
+              New group
             </Button>
           </>
         }
       />
 
-      {error === undefined ? null : <Alert variant="destructive">{error}</Alert>}
+      <div className="nav-edit-layer">
+        <Field
+          label="Save to"
+          htmlFor="nav-edit-layer"
+          help="Home applies to every project on this machine; Project is committed with the repository."
+        >
+          <Select value={layer} onValueChange={(value) => setLayer(value as Layer)}>
+            <SelectTrigger id="nav-edit-layer">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="home">Home — {LAYER_FILE.home}</SelectItem>
+              <SelectItem value="project">Project — {LAYER_FILE.project}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
 
       <DndContext
         sensors={sensors}
@@ -499,43 +537,45 @@ export function Navigation(): JSX.Element {
               <header className="nav-edit-group-head">
                 <Input
                   className="nav-edit-group-title"
-                  aria-label="Group name"
+                  aria-label={`Name of group ${group.title}`}
                   value={group.title}
                   onChange={(event) => changeGroup(group.id, event.target.value)}
                 />
-                {group.builtin ? <Badge variant="outline">bundled</Badge> : null}
-                {group.isNew ? <Badge variant="secondary">new</Badge> : null}
+                {group.isNew ? <Badge variant="secondary">New</Badge> : null}
                 <span className="nav-edit-group-actions">
-                  <button
-                    type="button"
-                    className="nav-edit-action"
-                    aria-label={`Move group ${group.title} up`}
-                    title="Move up"
-                    disabled={index === 0}
-                    onClick={() => shiftGroup(group.id, -1)}
-                  >
-                    <Icon name="chevron-down" size={16} className="nav-edit-up" />
-                  </button>
-                  <button
-                    type="button"
-                    className="nav-edit-action"
-                    aria-label={`Move group ${group.title} down`}
-                    title="Move down"
-                    disabled={index === draft.groups.length - 1}
-                    onClick={() => shiftGroup(group.id, 1)}
-                  >
-                    <Icon name="chevron-down" size={16} />
-                  </button>
-                  {group.builtin ? null : (
-                    <button
-                      type="button"
-                      className="nav-edit-action"
-                      aria-label={`Delete group ${group.title}`}
-                      title="Delete group; its items move to “No group”"
-                      onClick={() => removeGroup(group.id)}
+                  <Tooltip content="Move group up" decorative>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Move group ${group.title} up`}
+                      disabled={index === 0}
+                      onClick={() => shiftGroup(group.id, -1)}
                     >
-                      <Icon name="trash-2" size={16} />
-                    </button>
+                      <Icon name="chevron-up" size={16} />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content="Move group down" side="left" decorative>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Move group ${group.title} down`}
+                      disabled={index === draft.groups.length - 1}
+                      onClick={() => shiftGroup(group.id, 1)}
+                    >
+                      <Icon name="chevron-down" size={16} />
+                    </Button>
+                  </Tooltip>
+                  {group.builtin ? null : (
+                    <Tooltip content="Delete group; its items move to “No group”" side="left" decorative>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Delete group ${group.title}; its items move to No group`}
+                        onClick={() => removeGroup(group.id)}
+                      >
+                        <Icon name="trash-2" size={16} />
+                      </Button>
+                    </Tooltip>
                   )}
                 </span>
               </header>
@@ -546,7 +586,7 @@ export function Navigation(): JSX.Element {
           <section className="nav-edit-group-card" aria-label="Items without a group">
             <header className="nav-edit-group-head">
               <span className="nav-edit-group-static">No group</span>
-              <span className="small dim">shown after the groups, without a heading</span>
+              <span className="nav-edit-group-note">Shown after the groups, without a heading</span>
             </header>
             {renderItems(UNGROUPED)}
           </section>
@@ -562,28 +602,35 @@ export function Navigation(): JSX.Element {
         </DragOverlay>
       </DndContext>
 
-      <div className="nav-edit-footer">
-        <Button variant="outline" size="sm" onClick={addGroup}>
-          <Icon name="plus" size={14} /> New group
-        </Button>
-        <span className="nav-edit-reset">
-          {confirmReset ? (
-            <>
-              <span className="small dim">Remove all menu settings from {LAYER_FILE[layer]}?</span>
-              <Button variant="destructive" size="sm" disabled={busy} onClick={reset}>
-                Reset
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => setConfirmReset(false)}>
-                Keep
-              </Button>
-            </>
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setConfirmReset(true)}>
-              <Icon name="rotate-ccw" size={14} /> Reset layer
-            </Button>
-          )}
-        </span>
-      </div>
+      {error === undefined ? null : (
+        <Alert variant="destructive" className="nav-edit-error">
+          {error}
+        </Alert>
+      )}
+
+      <SaveBar
+        dirty={dirty}
+        busy={busy}
+        onSave={save}
+        onDiscard={() => setEdited(undefined)}
+        saveLabel="Save menu"
+        note={
+          <>
+            Changes are written to <code>{LAYER_FILE[layer]}</code>
+          </>
+        }
+      />
+
+      <ConfirmDialog
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        title="Reset menu settings?"
+        description={`Removes every menu title, order, group, icon and hidden mark from ${LAYER_FILE[layer]}. Paths and targets stay; the menu returns to what lower layers declare.`}
+        confirmLabel="Reset layer"
+        variant="danger"
+        busy={busy}
+        onConfirm={reset}
+      />
 
       {iconItem === undefined ? null : (
         <IconPicker
@@ -595,6 +642,6 @@ export function Navigation(): JSX.Element {
           }}
         />
       )}
-    </div>
+    </Page>
   );
 }

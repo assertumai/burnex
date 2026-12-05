@@ -1,41 +1,140 @@
+/*
+ * Экран «Agents»: пять вкладок под шапкой, разделы внутри вкладки, одна полоса
+ * сохранения на четыре вкладки глобального файла. Пояснения — строкой под
+ * заголовком раздела, подробности — под раскрытием «Learn more».
+ */
 .agent-settings { border: 0; padding: 0; margin: 0; min-width: 0; }
-.agent-note { margin: 0 0 1rem; max-width: 64rem; }
-.agent-note code { font-family: var(--mono); }
-.agent-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); gap: 1rem; }
-.agent-card { margin-bottom: 0; min-width: 0; }
-.agent-card-head { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-.tier-manager { margin-bottom: 1rem; }
-.tier-list { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
-.tier-chip { display: inline-flex; gap: .15rem; align-items: center; }
-.tier-chip .sc-button { min-height: 1.65rem; padding: 0 .35rem; }
-.tier-add { display: flex; gap: .5rem; align-items: center; max-width: 25rem; margin-top: .8rem; }
-.tier-add .sc-input { flex: 1; }
-.tier-error { display: block; color: var(--destructive); margin-top: .35rem; }
-.tier-config { border-top: 1px solid var(--border); margin-top: .8rem; padding-top: .2rem; }
-.agent-field { display: flex; gap: .6rem; align-items: flex-start; margin-top: .6rem; }
-.agent-field:first-child { margin-top: 0; }
-.agent-field-label { flex: 0 0 7.5rem; padding-top: .25rem; }
-.agent-field-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
-.agent-field-row { display: flex; gap: .5rem; align-items: center; min-width: 0; }
-.agent-field-row .sc-combobox { flex: 1; }
-.agent-select { min-width: 12rem; }
-.agent-actions { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; padding: 1rem 0; }
-@media (max-width: 44rem) {
-  .agent-field { flex-wrap: wrap; }
-  .agent-field-label { flex-basis: 100%; }
-  .tier-add { align-items: stretch; flex-direction: column; }
+.agent-settings > .sc-tabs-content { margin-top: var(--space-5); }
+.agents-policy { margin-top: var(--space-5); }
+
+/* Отметка несохранённой правки на вкладке. */
+.agents-tab-dot {
+  display: inline-block;
+  width: .4rem;
+  height: .4rem;
+  margin-left: .4rem;
+  border-radius: 99px;
+  background: var(--status-waiting-solid);
+  vertical-align: middle;
 }
 
-/* Вкладки экрана (`ui-agents-settings-merge`): предупреждение о глобальной модели
-   стоит под полем, которое его снимает; чекбокс подключения — в карточке бэкенда. */
-.agent-model-warning { margin-top: .8rem; margin-bottom: 0; }
-.agent-connect { margin-top: .6rem; flex-wrap: wrap; }
-.agent-cards .agent-card .ctx:first-child { margin-top: 0; }
+/* «Learn more» — тихое раскрытие подробностей. */
+.learn-more { margin: 0 0 var(--space-4); font-size: var(--text-sm); color: var(--muted-foreground); max-width: 48rem; }
+.learn-more summary { cursor: pointer; width: fit-content; font-weight: 500; }
+.learn-more summary:hover { color: var(--foreground); }
+.learn-more p { margin: var(--space-2) 0 0; line-height: 1.55; }
+.learn-more code, .agents-intro code { font-family: var(--mono); font-size: .95em; }
+.agents-intro { margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--muted-foreground); }
 
-/* Вкладка Policy: карточка на пайплайн, агентские шаги плоским списком. */
-.agents-policy .pipelines-project { margin: 1.2rem 0 .6rem; }
-.agents-policy .pipelines-project:first-of-type { margin-top: 0; }
-.policy-card { margin: .6rem 0 .8rem; }
-.policy-card .sc-card-header .mono { font-size: .8rem; }
-.policy-step { border-top: 1px solid var(--border); margin-top: .7rem; padding-top: .6rem; }
-.policy-step .step-head { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+/* Вкладка Default: поля одной колонкой. */
+.agents-form { display: grid; gap: var(--space-5); max-width: 36rem; }
+.agents-form .sc-field-help b { color: var(--foreground); font-weight: 600; }
+.agent-model-warning { margin: 0; }
+.agent-combo { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.agent-combo .sc-combobox { flex: 1; min-width: 0; }
+
+/* Вкладка Backends: компактные карточки сеткой. */
+.backend-list, .tier-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: var(--space-3); }
+.tier-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr)); }
+.backend-card, .tier-card { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-4); }
+.backend-card-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-1); }
+.backend-name { margin: 0; font-size: var(--text-md); font-weight: 650; }
+.backend-meta { font-size: var(--text-sm); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.backend-meta.mono { font-family: var(--mono); font-size: var(--text-xs); }
+.backend-connect { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); }
+
+/* Вкладка Tiers: уровни строкой, модели агента — таблицей «tier → модель, effort». */
+.tier-list { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--space-4); }
+.tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .1rem;
+  min-height: 1.75rem;
+  padding: 0 .6rem;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--card);
+  font-size: var(--text-sm);
+}
+.tier-chip:has(.tier-chip-remove) { padding-right: .15rem; }
+.sc-button.tier-chip-remove { width: 1.4rem; min-height: 1.4rem; }
+.tier-add { display: flex; gap: var(--space-2); align-items: flex-start; max-width: 32rem; }
+.tier-add .sc-field { flex: 1; }
+.tier-add > .sc-button { margin-top: 1.55rem; }
+.tier-table .sc-table-cell { vertical-align: middle; padding-top: .3rem; padding-bottom: .3rem; }
+.tier-table .sc-table-head:first-child { width: 5.5rem; }
+.tier-table .sc-combobox, .tier-table .sc-combobox-input { width: 100%; min-width: 0; }
+@media (min-width: 48.01rem) {
+  .sc-table.tier-table { table-layout: fixed; }
+}
+.tier-name { font-size: var(--text-sm); color: var(--muted-foreground); }
+.tier-na { color: var(--muted-foreground); }
+.tier-source { margin-top: .2rem; font-size: var(--text-xs); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.agents-more { margin-top: var(--space-4); }
+.agents-more > summary { cursor: pointer; width: fit-content; font-size: var(--text-sm); font-weight: 500; color: var(--muted-foreground); margin-bottom: var(--space-3); }
+.agents-more > summary:hover { color: var(--foreground); }
+
+/* Вкладка Profiles: карточка на профиль, поля сеткой в две колонки. */
+.profile-list { display: grid; gap: var(--space-3); }
+.profile-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); min-width: 0; }
+.profile-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.profile-card-title-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.profile-card-title { margin: 0; font-size: var(--text-md); font-weight: 650; font-family: var(--mono); overflow-wrap: anywhere; }
+.profile-usage, .profile-summary { font-size: var(--text-sm); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.profile-summary { color: var(--foreground); }
+.profile-usage.mono { font-family: var(--mono); font-size: var(--text-xs); }
+.profile-file { max-width: 28rem; }
+.profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-2); }
+.profile-model-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.profile-segmented { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); padding: 1px; }
+.profile-segment {
+  font: inherit;
+  font-size: var(--text-xs);
+  padding: .1rem .5rem;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.profile-segment:hover { color: var(--foreground); }
+.profile-segment.selected { background: var(--secondary); color: var(--foreground); font-weight: 600; }
+.profile-context { border: 0; padding: 0; margin: var(--space-2) 0 0; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.profile-context legend { padding: 0; margin-bottom: .35rem; }
+.profile-context-row { display: flex; gap: var(--space-2); align-items: flex-start; }
+.profile-context-row > .sc-input { flex: 1; min-width: 0; }
+.profile-context-actions { display: flex; gap: var(--space-1); }
+
+/* Вкладка Policy: карточка на пайплайн, агентские шаги списком под ней. */
+.agents-policy .sc-section { margin-top: var(--space-5); }
+.policy-cards { display: grid; gap: var(--space-3); }
+.policy-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); min-width: 0; }
+.policy-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.policy-card-head { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
+.policy-card-title { margin: 0; font-size: var(--text-md); font-weight: 650; }
+.policy-card-file { max-width: 24rem; font-size: var(--text-xs); color: var(--muted-foreground); }
+.policy-badge { cursor: default; }
+.policy-mark { font-size: var(--text-sm); color: var(--status-waiting); }
+.policy-mark--error { color: var(--status-failed); overflow-wrap: anywhere; }
+.policy-empty-steps { font-size: var(--text-sm); color: var(--muted-foreground); }
+/* Пайплайн без агентских шагов — одна тихая строка, без полей выбора. */
+.policy-card--quiet { padding: var(--space-3) var(--space-4); background: transparent; box-shadow: none; }
+.policy-card--quiet .policy-card-top { align-items: baseline; }
+.policy-card--quiet .policy-card-title { font-size: var(--text-base); font-weight: 600; }
+.policy-card--quiet .policy-empty-steps { flex: none; font-size: var(--text-xs); }
+.policy-steps { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
+.policy-step { padding: var(--space-3) 0 0; margin-top: var(--space-3); border-top: 1px solid var(--border); }
+.policy-step-head { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.policy-step-name { font-weight: 600; font-family: var(--mono); font-size: var(--text-sm); }
+.policy-step-current { font-size: var(--text-sm); }
+.policy-origin { font-size: var(--text-xs); color: var(--muted-foreground); overflow-wrap: anywhere; }
+
+.agents-save-error { margin: var(--space-5) 0 0; }
+.sc-truncate.agents-save-file { max-width: min(28rem, 55vw); vertical-align: bottom; }
+
+@media (max-width: 48rem) {
+  .profile-grid { grid-template-columns: minmax(0, 1fr); }
+  .tier-add { flex-direction: column; align-items: stretch; }
+  .tier-add > .sc-button { margin-top: 0; }
+  .policy-card-top { flex-direction: column; }
+}

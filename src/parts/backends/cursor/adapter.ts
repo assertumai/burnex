@@ -1,5 +1,5 @@
 import { BurnexError } from '../../../plugin/index.js';
-import { effectivePermissions } from '../../pipeline/surface.js';
+import { classifyFailureOutput, classifyFailureText, effectivePermissions } from '../../pipeline/surface.js';
 import type {
   AgentInvocation,
   BackendAdapter,
@@ -31,6 +31,7 @@ export const SANDBOX_MODES = ['enabled', 'disabled'] as const;
 export function createCursorAdapter(config: BackendConfig): BackendAdapter {
   return {
     name: 'cursor-agent',
+    binary: config.command,
     capabilities: {
       sessions: config.sessions,
       sessionIdSource: 'backend',
@@ -126,6 +127,9 @@ export function createCursorAdapter(config: BackendConfig): BackendAdapter {
           return { kind: 'ignored' };
       }
     },
+
+    // CLI, упавший до записи `result` (сеть, DNS), причину называет только в stderr.
+    classifyFailure: classifyFailureOutput,
   };
 }
 
@@ -213,7 +217,8 @@ function readRefusal(message: string): BackendRefusal | undefined {
 function classifyRefusal(text: string): BackendRefusalClass | undefined {
   if (/rate limit|usage limit/i.test(text)) return 'rate_limit';
   if (/unauthorized|not logged in|authentication/i.test(text)) return 'unauthenticated';
-  return undefined;
+  // Временный сбой и переполнение окна контекста — общим для адаптеров перечнем.
+  return classifyFailureText(text);
 }
 
 /**

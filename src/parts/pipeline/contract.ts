@@ -184,6 +184,52 @@ export interface StepKindDecisionRequest {
   readonly deadlineMs?: number;
   /** Исход по истечении срока — имя из `outcomes`, обязателен вместе с `deadlineMs`. */
   readonly onExpire?: string;
+  /**
+   * Материалы, которые человек видит до решения (`decision.show`), уже
+   * разрешённые вкладом в момент открытия ожидания: файлы скопированы в
+   * каталог шага, глобы раскрыты. Движок записывает перечень в ожидание как
+   * есть, приводя пути копий к каталогу прогона.
+   */
+  readonly evidence?: readonly StepKindEvidence[];
+  /**
+   * Варианты, из которых человек выбирает один (`decision.choices`), уже
+   * разрешённые вкладом: исход с эффектом `continue` принимается движком
+   * только вместе с `id` одного из них. Порядок — порядок показа.
+   */
+  readonly choices?: readonly StepKindDecisionChoice[];
+  /** Вариант, применяемый вместе с `onExpire` по истечении срока, — `id` из `choices`. */
+  readonly defaultChoice?: string;
+}
+
+/** Один вариант выбора ожидания: `id` — то, что называет решение, подпись и пояснение — для человека. */
+export interface StepKindDecisionChoice {
+  readonly id: string;
+  readonly label?: string;
+  readonly description?: string;
+}
+
+/** Почему материал ожидания не показан: файла нет, он велик, исчерпан предел, сводка недоступна. */
+export type StepKindEvidenceProblem = 'not_found' | 'too_large' | 'over_limit' | 'unavailable';
+
+/** Один материал ожидания решения — картинка, файл, ссылка или сводка изменений дерева. */
+export interface StepKindEvidence {
+  readonly kind: 'image' | 'file' | 'link' | 'diff';
+  /** Подпись автора пайплайна, если он её дал. */
+  readonly title?: string;
+  /** Имя файла относительно рабочего дерева работы — то, что видит человек. */
+  readonly name?: string;
+  /** Абсолютный путь замороженной копии внутри каталога шага. */
+  readonly path?: string;
+  readonly bytes?: number;
+  /** Адрес ссылки — только у `link`. */
+  readonly url?: string;
+  readonly problem?: StepKindEvidenceProblem;
+  /** Сколько найденных файлов не вошло из-за предела — у `over_limit`. */
+  readonly skipped?: number;
+  /** Сводка изменений — только у `diff`: файлов, строк добавлено и удалено. */
+  readonly files?: number;
+  readonly added?: number;
+  readonly removed?: number;
 }
 
 /** Результат применённого решения — то, что вернёт `request()` для эффекта `continue`. */
@@ -195,6 +241,13 @@ export interface StepKindDecisionResult {
   readonly reason?: string;
   /** Адрес шага перезапуска — только у эффекта `restart`. */
   readonly restartFrom?: string;
+  /**
+   * Почему точка перезапуска шире названной человеком (шаг работы с общим
+   * диалогом агента — её начало); нет — точка та, что названа.
+   */
+  readonly restartNote?: string;
+  /** `id` выбранного варианта, если ожидание предлагало `choices`. */
+  readonly choice?: string;
 }
 
 /**

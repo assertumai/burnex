@@ -1,28 +1,98 @@
 /*
- * Экран «System»: карточки установки и таблицы бэкендов. Цвета — бейджи,
- * предупреждения и карточки библиотеки, здесь только раскладка.
+ * Экран «System»: полоса сводки сверху, под ней разделы сеткой в две колонки,
+ * бэкенды и модели без цены — во всю ширину. Цвета — токены и примитивы
+ * библиотеки, здесь только раскладка.
  */
-.system-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; margin-bottom: 1.6rem; }
-.system-card { min-width: 0; }
-.system-facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 0; }
-.system-facts dd { margin: 0; overflow-wrap: anywhere; }
-.system-switch { display: flex; align-items: center; gap: .6rem; }
-.system-buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
-.system-hint { margin: .6rem 0 0; }
-.system-check--warn { color: var(--destructive); }
-.system-note { margin-bottom: 1rem; }
-.system-section { margin-bottom: 1.8rem; }
-.system-section h2 { margin: 0 0 .4rem; font-size: 1rem; }
-.system-section-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.system-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-.system-table th,
-.system-table td { text-align: left; vertical-align: top; padding: .4rem .6rem; border-bottom: 1px solid var(--border); }
-.system-table th { font-weight: 600; color: var(--muted-foreground); font-size: .76rem; }
-.system-message { overflow-wrap: anywhere; }
-.system-refusal + .system-refusal { margin-top: .5rem; }
-.system-unattributed { margin-top: 1.2rem; }
-.system-unattributed h3 { margin: 0 0 .3rem; font-size: .9rem; }
-.system-log { max-height: 16rem; overflow: auto; white-space: pre-wrap; margin: .6rem 0 0; }
-@media (max-width: 720px) {
-  .system-table { display: block; overflow-x: auto; }
+.system-vitals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
 }
+.system-vital {
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--card);
+}
+.system-vital-label { color: var(--muted-foreground); font-size: var(--text-sm); font-weight: 500; }
+.system-vital-value { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-md); font-weight: 600; }
+.system-vital-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Разделы со сведениями: по два в ряд, на узком окне — по одному. */
+.system-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: var(--space-6) var(--space-5);
+  margin-bottom: var(--space-6);
+}
+.system-grid > .sc-section + .sc-section { margin-top: 0; }
+.system-grid > .sc-section { display: flex; flex-direction: column; }
+.system-card { flex: 1; min-width: 0; padding: var(--space-4); }
+
+.system-switch { display: flex; align-items: center; gap: var(--space-3); }
+.system-switch-label { display: inline-flex; align-items: baseline; gap: var(--space-2); font-weight: 500; cursor: pointer; }
+.system-switch-state { color: var(--muted-foreground); font-size: var(--text-sm); font-weight: 400; }
+.system-buttons { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.system-help { margin: var(--space-2) 0 0; color: var(--muted-foreground); font-size: var(--text-xs); line-height: 1.5; }
+.system-help code, .system-check code { font-family: var(--mono); }
+.system-check { margin: 0 0 var(--space-3); font-size: var(--text-base); }
+.system-check--ok { color: var(--status-success); }
+.system-check--info { color: var(--foreground); font-weight: 500; }
+.system-check--warn { color: var(--status-failed); }
+.system-check .dim { font-weight: 400; color: var(--muted-foreground); font-size: var(--text-sm); }
+.system-note { margin: var(--space-3) 0 0; }
+.sc-page > .system-note { margin: 0 0 var(--space-5); }
+.system-note code { font-family: var(--mono); }
+
+.system-learn-more { margin: 0 0 var(--space-3); font-size: var(--text-sm); color: var(--muted-foreground); }
+.system-learn-more summary { cursor: pointer; width: max-content; }
+.system-learn-more p { margin: var(--space-2) 0 0; max-width: 48rem; }
+
+.system-table .sc-table-cell { vertical-align: top; }
+.system-backend, .system-command { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.system-command-path { margin-top: .15rem; max-width: 20rem; color: var(--muted-foreground); font-size: var(--text-xs); }
+.system-message { font-size: var(--text-sm); overflow-wrap: anywhere; margin-top: .15rem; }
+.system-refusal + .system-refusal { margin-top: var(--space-3); }
+.system-refusal-head { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.system-refusal-where { color: var(--muted-foreground); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.system-unattributed { margin-top: var(--space-5); }
+.system-unattributed h3 { margin: 0 0 .2rem; font-size: var(--text-base); font-weight: 600; }
+
+/* Журнал действия — рамкой моноширинным блоком с прокруткой. */
+.system-log {
+  max-height: 16rem;
+  overflow: auto;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+}
+
+/* Название пары в половинной карточке — узкой колонкой: значению, пути, нужно место. */
+.system-card .sc-dl-row { grid-template-columns: 7.5rem minmax(0, 1fr); }
+/*
+ * Подсказка с полным путём центрируется над обрезанным значением и на узком
+ * окне вылезает за правый край даже скрытой — страница начинает ездить вбок.
+ * Здесь выравниваем её по левому краю значения и ограничиваем шириной окна.
+ */
+@media (max-width: 48rem) {
+  .system-card .sc-dl-row .sc-tooltip-bubble { left: 0; transform: none; max-width: calc(100vw - 12rem); }
+}
+.system-ok { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--muted-foreground); font-size: var(--text-sm); }
+.system-ok .sc-icon { color: var(--status-success); }

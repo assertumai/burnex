@@ -1,21 +1,26 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 
 import {
   findStepDir,
   isRunAlive,
   listLoopPasses,
+  listRunsByKey,
+  readExpectReports,
   readManifestSoft,
   readStatusSoft,
   readUsageSoft,
   type JournalProblem,
   type readStatus,
 } from '../pipeline/run/journal/reader.js';
-import { type RunPaths } from '../pipeline/run/journal/paths.js';
+import { runPaths, type RunPaths } from '../pipeline/run/journal/paths.js';
 import {
   ContextReportSchema,
+  type BudgetDimension,
+  type BudgetState,
   type LoopRecord,
   type AwaitingDecision,
+  type RunManifest,
   type CostSource,
   type DecisionRecord,
   type StatusValue,
@@ -26,6 +31,12 @@ import { renderDisplay, type DisplayData } from '../pipeline/document/display.js
 import { readLockJobs, type LockJob, type LockStep } from '../pipeline/document/lockRead.js';
 import { layoutJobs, type GraphLoop, type JobGraph } from './graph.js';
 import { readJournalJson } from './file.js';
+import { reconcileRun } from '../pipeline/run/journal/recover.js';
+import { readActivity, type RunActivity } from './activity.js';
+import { locateFailure, type FailurePointer, type HaltCause } from './runFailure.js';
+import { readStepTail, type StepTail } from './stepOutput.js';
+import { readJobServices, type ServiceSnapshot } from './jobServices.js';
+import { continuations } from './runsView.js';
 
 /**
  * Детальный снимок одного прогона: что каждая работа получила на вход и что
@@ -85,6 +96,8 @@ export interface StepSnapshot {
   readonly attemptModels: readonly AttemptModel[];
   readonly status?: StatusValue;
   readonly reason?: string;
+  /** Причина неуспеха из закрытого перечня движка (`cause` записи шага). */
+  readonly cause?: HaltCause;
   readonly attempts: number;
   /**
    * Отрезок исполнения шага: начало первой попытки и конец последней.
@@ -185,6 +198,8 @@ export interface JobSnapshot {
   readonly on: 'success' | 'failure' | 'always';
   /** Дорожка, объявленная на месте подключения работы. */
   readonly lane?: string;
+  /** Экземпляр матрицы: имя матрицы и значения осей. */
+  readonly matrix?: { readonly of: string; readonly values: Readonly<Record<string, string>> };
   /** Группа сессий, объявленная на месте подключения работы. */
   readonly sessionGroup?: string;
   readonly context: readonly string[];
@@ -203,15 +218,101 @@ export interface JobSnapshot {
   readonly display?: Readonly<Record<string, string>>;
   /** Данные, опубликованные самой работой (`burnex data`). */
   readonly data?: Readonly<Record<string, string>>;
+  /** Сервисы работы (`services:`) по событиям журнала; у работы без сервисов поля нет. */
+  readonly services?: readonly ServiceSnapshot[];
   readonly steps: readonly StepSnapshot[];
   readonly usage: UsageSnapshot;
 }
+
+/**
+ * Расход прогона против объявленного бюджета — блок `budget` состояния, как
+ * его ведёт движок. Потолка, которого пайплайн не объявил, в снимке нет: шапка
+ * страницы рисует шкалу только там, где есть с чем сравнивать.
+ */
+export interface RunBudgetSnapshot {
+  readonly tokensUsed: number;
+  readonly tokensLimit?: number;
+  /** Нет — ни одна попытка не сообщила цены: это «неизвестно», а не ноль. */
+  readonly costUsedUsd?: number;
+  readonly costLimitUsd?: number;
+  /** Источник денежного расхода: оценка по каталогу цен помечается словом. */
+  readonly costSource?: CostSource;
+  /** Попытки без известной цены: денежный потолок мог не применяться. */
+  readonly costUnreportedAttempts?: number;
+  /** Время прогона по счёту движка: без сна до сброса окна и без ожидания решений. */
+  readonly wallclockMs: number;
+  readonly wallclockLimitMs?: number;
+  /** Миг, на который записаны величины, — от него шапка досчитывает время идущего прогона. */
+  readonly asOf: string;
+  /**
+   * Время прогона идёт прямо сейчас: процесс жив, не спит и не ждёт решения.
+   * Сон и ожидание движок из времени вычитает, и тикающая шкала там врала бы.
+   */
+  readonly ticking: boolean;
+  /** Первое превышение потолка, остановившее исполнение. */
+  readonly exceeded?: {
+    readonly scope: string;
+    readonly dimension?: BudgetDimension;
+    readonly used: number;
+    readonly limit: number;
+    readonly job: string;
+    readonly step: string;
+  };
+}
+
+/** Чем прогон был запущен — чтобы запустить такой же (`ui-dashboard`, «Запустить снова»). */
+export interface RunLaunchSnapshot {
+  /** Пайплайн тем же видом, каким его называет экран пайплайнов и `POST /api/run`. */
+  readonly pipeline: string;
+  readonly inputs: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly shadow?: true;
+  readonly agent?: string;
+}
+
+/**
+ * Первая непройденная жёсткая проверка последней попытки упавшего шага —
+ * из его `expect.json`. По имени предиката витрина называет отказ своими
+ * словами («exit code 2, expected 0»), а `detail` — слова движка.
+ */
+export interface FailedCheck {
+  readonly predicate: string;
+  readonly detail?: string;
+  readonly expected?: unknown;
+  readonly actual?: unknown;
+}
+
+/** Указатель отказа и хвост вывода упавшего шага — для полосы отказа. */
+export interface RunFailureSnapshot extends FailurePointer {
+  readonly tail?: StepTail;
+  readonly check?: FailedCheck;
+}
+
+/** Сколько последних строк вывода упавшего шага несёт снимок. */
+const FAILURE_TAIL_LINES = 20;
 
 export interface RunSnapshot {
   readonly runId: string;
   readonly projectKey: string;
   readonly pipeline: string;
   readonly status?: StatusValue;
+  /** Начало и конец прогона из манифеста: у идущего конца ещё нет. */
+  readonly startedAt?: string;
+  readonly finishedAt?: string;
+  /** Прогон, из которого этот получен возобновлением. */
+  readonly resumedFrom?: string;
+  /** Самый новый прогон проекта, возобновлённый прямо из этого (см. `RunOverview.continuedIn`). */
+  readonly continuedIn?: string;
+  /** Расход против объявленного бюджета; нет у убранного целиком прогона и при нечитаемом состоянии. */
+  readonly budget?: RunBudgetSnapshot;
+  /** Чем прогон запущен; нет при нечитаемом манифесте. */
+  readonly launch?: RunLaunchSnapshot;
+  /** Где и почему прогон остановился; нет у идущего и у успешного. */
+  readonly failure?: RunFailureSnapshot;
+  /** Команда возобновления, записанная движком в состояние. */
+  readonly resume?: { readonly command: string; readonly blockedBy?: string };
+  /** Состояние осталось `running`, а процесса нет: прогон оборван. */
+  readonly abandoned?: true;
   readonly jobs: readonly JobSnapshot[];
   /** Раскладка работ по зависимостям: браузеру остаётся отрисовка. */
   readonly graph: JobGraph;
@@ -234,6 +335,24 @@ export interface RunSnapshot {
    * (`409`). Статус `running` для этого мало — брошенный прогон остаётся в нём.
    */
   readonly alive?: true;
+  /**
+   * Идущие шаги живого прогона, новейшие первыми, — строка «текущей работы»
+   * страницы прогона. Ключ есть только у живого прогона, у которого шаг идёт.
+   */
+  readonly activity?: readonly RunActivity[];
+  /**
+   * Прогон оборван: его процесс исчез, не записав исхода, и статус `failed`
+   * записала сверка (`interrupted_at` состояния). Ключ есть только у такого
+   * прогона.
+   */
+  readonly interrupted?: true;
+  /**
+   * Прогон завершился успехом, не исполнив ни одной работы: все пропущены
+   * условиями (`all_skipped` состояния). Ключ есть только у такого прогона.
+   */
+  readonly allSkipped?: true;
+  /** Исключение движка вне работы, оборвавшее прогон (`error` состояния). */
+  readonly error?: string;
   /** Итог прогона — только у снимка, собранного по записи (`filesGone: true`). */
   readonly total?: UsageSnapshot;
   /**
@@ -381,6 +500,7 @@ function buildStep(
     kind,
     ...(record?.status === undefined ? {} : { status: record.status }),
     ...(record?.reason === undefined ? {} : { reason: record.reason }),
+    ...(record?.cause === undefined ? {} : { cause: record.cause }),
     ...(ownAwaiting === undefined ? {} : { awaiting: ownAwaiting }),
     ...(record?.decision === undefined ? {} : { decision: record.decision }),
     attempts: record?.attempts.length ?? 0,
@@ -472,6 +592,7 @@ function buildJob(
     ...(definition?.if === undefined ? {} : { if: definition.if }),
     on: definition?.on ?? 'success',
     ...(definition?.lane === undefined ? {} : { lane: definition.lane }),
+    ...(definition?.matrix === undefined ? {} : { matrix: definition.matrix }),
     ...(definition?.sessionGroup === undefined ? {} : { sessionGroup: definition.sessionGroup }),
     context: definition?.context ?? [],
     inputs,
@@ -525,7 +646,93 @@ function publishedOutputs(paths: RunPaths): Set<string> {
   }
 }
 
+function buildBudget(budget: BudgetState, asOf: string, ticking: boolean): RunBudgetSnapshot {
+  return {
+    tokensUsed: budget.tokens_used,
+    ...(budget.tokens_limit === undefined ? {} : { tokensLimit: budget.tokens_limit }),
+    ...(budget.cost_used_usd === undefined ? {} : { costUsedUsd: budget.cost_used_usd }),
+    ...(budget.cost_limit_usd === undefined ? {} : { costLimitUsd: budget.cost_limit_usd }),
+    ...(budget.cost_source === undefined ? {} : { costSource: budget.cost_source }),
+    ...(budget.cost_unreported_attempts === undefined || budget.cost_unreported_attempts === 0
+      ? {}
+      : { costUnreportedAttempts: budget.cost_unreported_attempts }),
+    wallclockMs: budget.wallclock_ms,
+    ...(budget.wallclock_limit_ms === undefined ? {} : { wallclockLimitMs: budget.wallclock_limit_ms }),
+    asOf,
+    ticking,
+    ...(budget.exceeded === undefined
+      ? {}
+      : {
+          exceeded: {
+            scope: budget.exceeded.scope,
+            ...(budget.exceeded.dimension === undefined ? {} : { dimension: budget.exceeded.dimension }),
+            used: budget.exceeded.used,
+            limit: budget.exceeded.limit,
+            job: budget.exceeded.job,
+            step: budget.exceeded.step,
+          },
+        }),
+  };
+}
+
+/**
+ * Файл пайплайна тем же видом, что `RunOverview.pipelineFile`: адрес пакета
+ * как есть, файл проекта — относительно его корня через прямой слэш. Путь вне
+ * корня отдаётся как записан: запуск им маршрут всё равно проверит сам.
+ */
+function buildLaunch(manifest: RunManifest): RunLaunchSnapshot {
+  const rel = relative(manifest.project_root, manifest.pipeline_file).replace(/\\/g, '/');
+  const outside = rel === '' || rel === '..' || rel.startsWith('../');
+  return {
+    pipeline: manifest.pipeline_address ?? (outside ? manifest.pipeline_file : rel),
+    inputs: Object.fromEntries(Object.entries(manifest.inputs).map(([name, value]) => [name, String(value)])),
+    ...(manifest.env_overrides === undefined ? {} : { env: manifest.env_overrides }),
+    ...(manifest.mode === 'shadow' ? { shadow: true as const } : {}),
+    ...(manifest.agent_override === undefined ? {} : { agent: manifest.agent_override }),
+  };
+}
+
+/**
+ * Первая непройденная жёсткая проверка последней попытки шага. Отчёта нет
+ * (шаг не дошёл до проверок) или он не читается — проверки нет, и это не
+ * ошибка: полоса отказа тогда говорит словами движка.
+ */
+export function failedCheck(paths: RunPaths, jobId: string, stepId: string): FailedCheck | undefined {
+  let reports: ReturnType<typeof readExpectReports>;
+  try {
+    reports = readExpectReports(paths, jobId, stepId);
+  } catch {
+    return undefined;
+  }
+  const failed = reports.at(-1)?.results.find((result) => !result.passed && result.hard);
+  if (failed === undefined) return undefined;
+  return {
+    predicate: failed.predicate,
+    ...(failed.detail === undefined ? {} : { detail: failed.detail }),
+    ...(failed.expected === undefined ? {} : { expected: failed.expected }),
+    ...(failed.actual === undefined ? {} : { actual: failed.actual }),
+  };
+}
+
+/** Самый новый соседний прогон, возобновлённый прямо из этого, — по манифестам каталога проекта. */
+function continuationOf(paths: RunPaths): string | undefined {
+  const runsRoot = dirname(paths.projectDir);
+  const key = basename(paths.projectDir);
+  const siblings = listRunsByKey(runsRoot, key)
+    .filter((runId) => runId > paths.runId)
+    .map((runId) => {
+      const resumedFrom = readManifestSoft(runPaths(runsRoot, key, runId)).manifest?.resumed_from;
+      return { runId, ...(resumedFrom === undefined ? {} : { resumedFrom }) };
+    });
+  return continuations(siblings).get(paths.runId);
+}
+
 export function buildSnapshot(paths: RunPaths, projectKeyValue: string): RunSnapshot {
+  // Прогон, чей процесс доказуемо мёртв, получает записанный обрыв до чтения —
+  // тем же правилом, что обзор, `burnex runs` и `burnex status`: страница не
+  // называет идущим прогон, которого некому вести, даже если открыта по
+  // ссылке раньше, чем обзор успел его сверить.
+  if (readStatusSoft(paths).status?.status === 'running') reconcileRun(paths);
   const { status, problem: statusProblem } = readStatusSoft(paths);
   // Манифест читается ради диагноза: беда `run.json` — тот самый случай, ради
   // которого страница и объясняет причину, и пользователь, перешедший сюда из
@@ -571,12 +778,58 @@ export function buildSnapshot(paths: RunPaths, projectKeyValue: string): RunSnap
     ),
   );
 
+  const alive = isRunAlive(paths);
+  const abandoned = status?.status === 'running' && !alive;
+  const services = readJobServices(paths, alive);
+  const interruption =
+    abandoned || status?.interrupted_at !== undefined
+      ? { ...(status?.resume?.blocked_by === undefined ? {} : { blockedBy: status.resume.blocked_by }) }
+      : undefined;
+  const pointer = swept ? undefined : locateFailure(status?.status, jobs, status?.budget.exceeded, interruption);
+  const failedStep =
+    pointer?.step === undefined
+      ? undefined
+      : jobs.find((job) => job.id === pointer.job)?.steps.find((step) => step.id === pointer.step);
+  const tail =
+    pointer === undefined || failedStep === undefined
+      ? undefined
+      : readStepTail(paths, pointer.job, failedStep.id, failedStep.kind, FAILURE_TAIL_LINES);
+  const check = pointer === undefined || failedStep === undefined ? undefined : failedCheck(paths, pointer.job, failedStep.id);
+  const waiting = status?.wake_at !== undefined || (status?.awaiting ?? []).length > 0;
+  const activity = alive && status?.status === 'running' ? readActivity(paths) : [];
+  // Продолжение ищется только у прогона, который вообще можно возобновить:
+  // успешный и идущий не продолжают, и читать соседние манифесты им незачем.
+  const continuedIn =
+    status?.status === 'failed' || status?.status === 'canceled' || status?.status === 'budget_exceeded'
+      ? continuationOf(paths)
+      : undefined;
+
   return {
     runId: paths.runId,
     projectKey: projectKeyValue,
     pipeline: status?.pipeline ?? '',
     ...(status?.status === undefined ? {} : { status: status.status }),
-    jobs,
+    ...(manifest?.started_at === undefined ? {} : { startedAt: manifest.started_at }),
+    ...(manifest?.finished_at === undefined ? {} : { finishedAt: manifest.finished_at }),
+    ...(manifest?.resumed_from === undefined ? {} : { resumedFrom: manifest.resumed_from }),
+    ...(continuedIn === undefined ? {} : { continuedIn }),
+    ...(status === undefined
+      ? {}
+      : { budget: buildBudget(status.budget, status.updated_at, alive && status.status === 'running' && !waiting) }),
+    ...(manifest === undefined ? {} : { launch: buildLaunch(manifest) }),
+    ...(pointer === undefined
+      ? {}
+      : { failure: { ...pointer, ...(tail === undefined ? {} : { tail }), ...(check === undefined ? {} : { check }) } }),
+    ...(status?.resume === undefined
+      ? {}
+      : {
+          resume: {
+            command: status.resume.command,
+            ...(status.resume.blocked_by === undefined ? {} : { blockedBy: status.resume.blocked_by }),
+          },
+        }),
+    ...(abandoned ? { abandoned: true as const } : {}),
+    jobs: services.size === 0 ? jobs : jobs.map((job) => (services.has(job.id) ? { ...job, services: services.get(job.id)! } : job)),
     graph: layoutJobs(
       jobs.map((job) => ({
         id: job.id,
@@ -585,6 +838,7 @@ export function buildSnapshot(paths: RunPaths, projectKeyValue: string): RunSnap
         ...(job.if === undefined ? {} : { if: job.if }),
         ...(job.status === undefined ? {} : { status: job.status }),
         ...(job.display === undefined ? {} : { display: job.display }),
+        ...(job.matrix === undefined ? {} : { matrix: job.matrix.of }),
         // Перечень проходов узлу не нужен: он живёт в карточке работы.
         ...(job.loop === undefined ? {} : { loop: graphLoop(job.loop) }),
       })),
@@ -593,7 +847,11 @@ export function buildSnapshot(paths: RunPaths, projectKeyValue: string): RunSnap
     ...(manifest?.agent_override === undefined ? {} : { agentOverride: manifest.agent_override }),
     swept,
     filesGone: false,
-    ...(isRunAlive(paths) ? { alive: true as const } : {}),
+    ...(alive ? { alive: true as const } : {}),
+    ...(activity.length === 0 ? {} : { activity }),
+    ...(status?.interrupted_at === undefined ? {} : { interrupted: true as const }),
+    ...(status?.all_skipped === true ? { allSkipped: true as const } : {}),
+    ...(status?.error === undefined ? {} : { error: status.error }),
     ...(summary?.cost_catalog_as_of === undefined ? {} : { costCatalogAsOf: summary.cost_catalog_as_of }),
     ...(problem === undefined ? {} : { problem }),
   };

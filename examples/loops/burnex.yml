@@ -1,0 +1,53 @@
+# Цикл по группе работ с передачей между проходами: implement пишет, review
+# судит. Пока вердикт again, цикл идёт ещё проходом. Номер прохода шаги
+# получают подстановкой ${loop.iteration}; агентский шаг implement со второго
+# прохода сам получает выдержку об итогах прошлого — вердикт и причину review.
+#
+#   burnex run examples/loops/burnex.yml
+version: 1
+kind: pipeline
+name: loop-passes
+budget: { cost: $3, wallclock: 30m }
+
+loops:
+  polish:
+    jobs: [implement, review]
+    while: "jobs.review.output.verdict == 'again'"
+    max_iterations: 3
+    cost: $2
+
+jobs:
+  implement:
+    steps:
+      - id: write
+        agent: claude
+        prompt: |
+          Проход ${loop.iteration} из ${loop.max_iterations}. Допиши в NOTES.md
+          одну строку о том, что изменилось в этом проходе. Если выше есть
+          итоги прошлого прохода — учти причину, по которой ревью попросило ещё раз.
+        permissions: { mode: acceptEdits }
+        timeout: 5m
+      - id: mark
+        run: [sh, -c, 'echo "проход $1" >> passes.txt', _, "${loop.iteration}"]
+        timeout: 1m
+
+  review:
+    needs: [implement]
+    output: { from: judge }
+    steps:
+      - id: judge
+        agent: claude
+        prompt: |
+          Прочитай NOTES.md. Верни verdict again и причину, если строк меньше
+          двух; иначе verdict ok.
+        output_schema: schemas/verdict.json
+        permissions: { allow: [Read] }
+        timeout: 5m
+
+  # Ниже цикла: исполняется один раз, после вердикта done.
+  summary:
+    needs: [review]
+    steps:
+      - id: show
+        run: [cat, passes.txt]
+        timeout: 1m

@@ -85,10 +85,12 @@ describe('ui-proposals: экран — статический рендер', () 
     assert.match(html, /\/home\/me\/proj/);
   });
 
-  it('шапка объясняет, что это и как сюда попадают записи', () => {
+  it('шапка объясняет, что это; пустое состояние — как сюда попадают записи, командой в code', () => {
     const html = renderToStaticMarkup(<Proposals overview={overviewWith([record()])} navigate={() => {}} />);
-    assert.match(html, /burnex propose/);
     assert.match(html, /Nothing is written until you accept/);
+    const empty = renderToStaticMarkup(<Proposals overview={overviewWith([])} navigate={() => {}} />);
+    assert.match(empty, /<code>burnex propose &lt;target&gt; --from &lt;file&gt;<\/code>/);
+    assert.match(empty, /sc-empty/);
   });
 
   it('открытая запись показана дифом, причиной и обеими кнопками', () => {
@@ -98,6 +100,30 @@ describe('ui-proposals: экран — статический рендер', () 
     assert.match(html, />Accept</);
     assert.match(html, />Reject</);
     assert.match(html, /diff-line/);
+    assert.match(html, /sc-button--primary[^>]*>Accept</, 'Accept — главная кнопка');
+    assert.match(html, /sc-button--secondary[^>]*>Reject</, 'Reject — второстепенная');
+    assert.ok(html.indexOf('>Reject<') < html.indexOf('>Accept<'), 'главное действие — последним, справа');
+  });
+
+  it('диф в своей рамке со счётом добавленных и убранных строк', () => {
+    const html = renderToStaticMarkup(<DiffView before={'a\nb\n'} after={'a\nX\nY\n'} />);
+    assert.match(html, /class="proposal-diff"/);
+    assert.match(html, />\+2</);
+    assert.match(html, />−1</);
+  });
+
+  it('вид правки назван словами, время — относительным', () => {
+    const html = renderToStaticMarkup(<Proposals overview={overviewWith([record({ action: 'create' })])} navigate={() => {}} />);
+    assert.match(html, />new file</);
+    assert.match(html, /<time dateTime="2026-09-12T17:15:26.000Z"/);
+  });
+
+  it('пустая вкладка — компактное пустое состояние, а не голый текст', () => {
+    const html = renderToStaticMarkup(
+      <Proposals overview={overviewWith([record({ state: 'rejected', decidedAt: '2026-09-12T18:00:00.000Z' })])} navigate={() => {}} />,
+    );
+    assert.match(html, /Pending \(0\)/);
+    assert.match(html, />Rejected</);
   });
 
   it('решённая запись свёрнута — без дифа и без кнопок', () => {
@@ -106,7 +132,7 @@ describe('ui-proposals: экран — статический рендер', () 
     assert.doesNotMatch(html, />Accept</);
     assert.doesNotMatch(html, /diff-line/);
     assert.match(html, /Resolved \(1\)/);
-    assert.match(html, />accepted</);
+    assert.match(html, />Accepted</);
   });
 
   it('запись, поставленная вручную, идёт в группе «вручную»', () => {

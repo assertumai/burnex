@@ -10,17 +10,22 @@ import {
   type JournalProblem,
 } from '../pipeline/run/journal/reader.js';
 import { shownProjects } from './projects.js';
+import { continuations } from './runsView.js';
 import { runPaths } from '../pipeline/run/journal/paths.js';
+import { reconcileRun } from '../pipeline/run/journal/recover.js';
 import type {
   AwaitingDecision,
   BudgetState,
   CostSource,
+  RunStatus,
   StatusValue,
   UsageRecord,
   UsageReport,
 } from '../pipeline/run/journal/schema.js';
 import { readUsageStore } from '../pipeline/run/journal/usageStore.js';
 import { readRunData } from '../pipeline/run/journal/runData.js';
+import { failedCheck, type FailedCheck } from './snapshot.js';
+import type { HaltCause } from './runFailure.js';
 
 /**
  * Обзор всего, что происходит: проекты корня прогонов и их прогоны.
@@ -49,8 +54,25 @@ export interface RunOverview {
   /** Отсутствует, если ни манифест, ни состояние прочитать не удалось. */
   readonly status?: StatusValue;
   readonly running: boolean;
-  /** Состояние осталось `running`, но процесс мёртв. Ложно вне `running`. */
+  /**
+   * Состояние осталось `running`, но живого процесса за ним нет, и записать
+   * обрыв не удалось (владелец неизвестен либо журнал не пишется). Ложно вне
+   * `running`.
+   */
   readonly abandoned: boolean;
+  /**
+   * Прогон оборван: его процесс исчез, не записав исхода, и терминальное
+   * состояние (`failed`) записала сверка — `interrupted_at` состояния. Ключ
+   * есть только у такого прогона: по нему список отличает обрыв от отказа
+   * пайплайна.
+   */
+  readonly interrupted?: true;
+  /**
+   * Прогон завершился успехом, не исполнив ни одной работы: все пропущены
+   * условиями (`all_skipped` состояния). Ключ есть только у такого прогона —
+   * список и главная говорят «ничего не исполнено», а не зелёный успех.
+   */
+  readonly allSkipped?: true;
   readonly startedAt?: string;
   readonly finishedAt?: string;
   /** Прогон спит до сброса окна лимита: отличает сон от зависания. */
@@ -80,6 +102,14 @@ export interface RunOverview {
   readonly mode?: 'shadow';
   /** Агент, выбранный `run --agent` на этот прогон; отсутствует, если флага не было. */
   readonly agentOverride?: string;
+  /** Прогон, из которого этот получен возобновлением (`resumed_from` манифеста). */
+  readonly resumedFrom?: string;
+  /**
+   * Самый новый прогон того же проекта, возобновлённый прямо из этого. Отказ
+   * такого прогона уже не требует человека: главная его не показывает, а
+   * страница прогона ведёт к продолжению вместо кнопки возобновления.
+   */
+  readonly continuedIn?: string;
   /** Прогон после уборки: подробностей на диске уже нет, но каталог остался. */
   readonly swept: boolean;
   /**
@@ -100,6 +130,62 @@ export interface RunOverview {
   readonly problem?: JournalProblem;
   /** Отсутствует, если состояние прогона не прочиталось. */
   readonly usage?: RunUsageOverview;
+  /**
+   * Где прогон сейчас: первая идущая работа и её идущий шаг. Есть только у
+   * идущего прогона с прочитанным состоянием — обзору и списку этого хватает,
+   * чтобы ответить «что он делает», не открывая прогон.
+   */
+  readonly current?: RunPointer;
+  /**
+   * Где прогон отказал: первая отказавшая работа, её отказавший шаг и причина
+   * словами журнала. Есть только у прогона, завершившегося отказом или
+   * исчерпанием бюджета.
+   */
+  readonly failure?: RunPointer;
+  /**
+   * Денежный потолок прогона (`budget.cost` пайплайна), доллары. Отсутствует,
+   * если потолок не объявлен: общего потолка расхода у burnex нет, он бывает
+   * только у прогона.
+   */
+  readonly costLimitUsd?: number;
+}
+
+/** Место в прогоне: работа, шаг внутри неё и — у отказа — его причина. */
+export interface RunPointer {
+  readonly job: string;
+  readonly step?: string;
+  readonly reason?: string;
+  /**
+   * У отказа — причина из закрытого перечня движка (`cause` записи шага либо
+   * работы) и первая непройденная проверка шага: по ним список и главная
+   * называют отказ словами витрины, а `reason` — слова движка — остаётся
+   * подробностью.
+   */
+  readonly cause?: HaltCause;
+  readonly check?: FailedCheck;
+}
+
+const RUNNING_STATUSES: ReadonlySet<StatusValue> = new Set(['running']);
+const FAILED_STATUSES: ReadonlySet<StatusValue> = new Set(['failed', 'budget_exceeded']);
+
+/**
+ * Первая работа в данном состоянии и её первый шаг в нём же. Порядок — порядок
+ * записей состояния, то есть порядок объявления в пайплайне: у параллельных
+ * работ это первая по тексту, а не «самая важная» — выбирать среди них обзору
+ * нечем, и сам прогон показывает их все.
+ */
+function pointer(state: RunStatus, statuses: ReadonlySet<StatusValue>, withReason: boolean): RunPointer | undefined {
+  const job = state.jobs.find((item) => statuses.has(item.status));
+  if (job === undefined) return undefined;
+  const step = job.steps.find((item) => statuses.has(item.status));
+  const reason = withReason ? (step?.reason ?? job.reason) : undefined;
+  const cause = withReason ? (step?.cause ?? job.cause) : undefined;
+  return {
+    job: job.id,
+    ...(step === undefined ? {} : { step: step.id }),
+    ...(reason === undefined || reason === '' ? {} : { reason }),
+    ...(cause === undefined ? {} : { cause }),
+  };
 }
 
 /**
@@ -226,6 +312,10 @@ function readRun(
   let awaiting: readonly AwaitingDecision[] | undefined;
   let usage: RunUsageOverview | undefined;
   let usageProblem: JournalProblem | undefined;
+  let current: RunPointer | undefined;
+  let failure: RunPointer | undefined;
+  let costLimitUsd: number | undefined;
+  let allSkipped = false;
 
   const { manifest, problem: manifestProblem } = readManifestSoft(paths);
   if (manifest !== undefined) {
@@ -241,11 +331,27 @@ function readRun(
   // Состояние точнее манифеста для идущего прогона: манифест дописывается
   // статусом только в конце, а состояние переписывается по ходу.
   const { status: state, problem: statusProblem } = readStatusSoft(paths);
+  // Прогон, чей процесс исчез, не записав исхода, получает его здесь и
+  // читается заново: обзор не называет идущим прогон, которого некому вести.
+  // Сверка трогает только идущие — завершённому прогону она стоила бы двух
+  // лишних чтений на каждую сборку обзора.
+  if (state?.status === 'running' && reconcileRun(paths, now.getTime())) {
+    return readRun(runsRoot, key, runId, now, projectPath, record);
+  }
   if (state !== undefined) {
     status = state.status;
     wakeAt = state.wake_at;
     awaiting = state.awaiting;
     if (pipeline === '') pipeline = state.pipeline;
+    costLimitUsd = state.budget.cost_limit_usd;
+    if (state.status === 'running') current = pointer(state, RUNNING_STATUSES, false);
+    else if (FAILED_STATUSES.has(state.status)) {
+      failure = pointer(state, FAILED_STATUSES, true);
+      // Проверка читается только у отказавшего шага — одно маленькое чтение на отказ.
+      const check = failure?.step === undefined ? undefined : failedCheck(paths, failure.job, failure.step);
+      if (failure !== undefined && check !== undefined) failure = { ...failure, check };
+    }
+    allSkipped = state.all_skipped === true;
 
     // Расход читается тем же проходом: сводка, если уже записана и проходит
     // схему, точнее — она несёт разрез по видам токенов и `unreported`,
@@ -306,6 +412,8 @@ function readRun(
     ...(status === undefined ? {} : { status }),
     running: status === 'running',
     abandoned,
+    ...(state?.interrupted_at === undefined ? {} : { interrupted: true as const }),
+    ...(allSkipped ? { allSkipped: true as const } : {}),
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(wakeAt === undefined ? {} : { wakeAt }),
@@ -324,12 +432,17 @@ function readRun(
         }),
     ...(manifest?.mode === undefined ? {} : { mode: manifest.mode }),
     ...(manifest?.agent_override === undefined ? {} : { agentOverride: manifest.agent_override }),
+    ...(manifest?.resumed_from === undefined ? {} : { resumedFrom: manifest.resumed_from }),
     // Каталог работ исчезает только после уборки: движок создаёт его всегда.
     swept: !existsSync(paths.jobs),
     filesGone: false,
     unreadable,
     ...(problem === undefined ? {} : { problem }),
     ...(usage === undefined ? {} : { usage }),
+    // У оборванного прогона «сейчас» нет: его процесс мёртв, и называть шаг идущим было бы неправдой.
+    ...(current === undefined || abandoned ? {} : { current }),
+    ...(failure === undefined ? {} : { failure }),
+    ...(costLimitUsd === undefined ? {} : { costLimitUsd }),
   };
 }
 
@@ -399,9 +512,14 @@ export function buildOverview(runsRoot: string, now: Date = new Date()): Overvie
   const projects = shownProjects(runsRoot).map((project) => {
     const { key } = project;
     const path = project.path ?? pathFromRecords(records, key);
-    const runs = listRunsByKey(runsRoot, key).map((runId) =>
+    const read = listRunsByKey(runsRoot, key).map((runId) =>
       readRun(runsRoot, key, runId, now, path, records.get(`${key}/${runId}`)),
     );
+    const continued = continuations(read);
+    const runs = read.map((run) => {
+      const next = continued.get(run.runId);
+      return next === undefined ? run : { ...run, continuedIn: next };
+    });
     return { key, ...(path === undefined ? {} : { path }), runs };
   });
 

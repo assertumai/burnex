@@ -327,6 +327,10 @@ export const row = commandRow(
     spec: {
       description: 'показать расход прогона по работам, шагам и попыткам',
       positional: ['run'],
+      group: 'observe',
+      order: 4,
+      requiredPositional: 0,
+      examples: ['burnex usage', 'burnex usage 3f9a1c'],
     },
     run: (args, io, env) => runUsageCommand(args, io.out, env.cwd),
   },

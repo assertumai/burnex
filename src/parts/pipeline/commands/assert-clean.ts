@@ -74,6 +74,7 @@ export const row = commandRow(
           description: 'пути, правки которых чистоту не нарушают, через запятую',
         },
       },
+      group: 'plumbing',
     },
     run: (args, io, env) => runAssertCleanCommand(args, env.cwd),
   },

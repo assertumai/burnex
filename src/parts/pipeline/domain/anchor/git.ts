@@ -3,6 +3,7 @@ import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { BurnexError } from '../../../../kernel/errors.js';
+import { removeFile } from '../../../../kernel/fs/remove.js';
 import type { Anchor, AnchorComparison, TreeAnchorer } from './types.js';
 
 /**
@@ -112,7 +113,30 @@ export function isOwnWorktreeRoot(dir: string): boolean {
 }
 
 /**
- * База объектов для каталога, который сам рабочим деревом git не является.
+ * Принадлежит ли каталог рабочему дереву того же репозитория, что и
+ * `repoDir`: сам репозиторий, его подкаталог или его `git worktree` — у всех
+ * одна общая база (`--git-common-dir`).
+ *
+ * Одного `isGitWorktree` для каталога прогона мало: корень прогонов может
+ * лежать внутри чужого репозитория (домашний каталог под git с dotfiles,
+ * проект внутри другого проекта), и тогда рабочая копия режима `copy`
+ * отвечает «да» от имени внешнего репозитория. Её якоря уходили в чужую
+ * базу объектов, а возобновление из каталога проекта их не находило.
+ */
+export function sharesRepository(dir: string, repoDir: string): boolean {
+  if (!isGitWorktree(dir)) return false;
+  const commonDir = (at: string): string =>
+    realpathSync(git(at, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
+  try {
+    return commonDir(dir) === commonDir(repoDir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * База объектов для каталога, который сам рабочим деревом git не является —
+ * или является, но чужого репозитория (см. `sharesRepository`).
  *
  * Отказ здесь громкий и немедленный: тихо снятый якорь «ни на чём» хуже
  * отсутствующего — по нему нельзя ни восстановить дерево, ни объяснить, куда
@@ -120,7 +144,7 @@ export function isOwnWorktreeRoot(dir: string): boolean {
  */
 function resolveExternalRepo(options: GitAnchorerOptions): ExternalRepo | undefined {
   const { dir, repoDir } = options;
-  if (isGitWorktree(dir)) return undefined;
+  if (repoDir === undefined ? isGitWorktree(dir) : sharesRepository(dir, repoDir)) return undefined;
   if (repoDir === undefined) {
     throw new BurnexError(`Каталог ${dir} не является рабочим деревом git`, {
       hint: 'Состояние такого каталога фиксируется хеш-манифестом, а не git',
@@ -191,7 +215,7 @@ export function createGitAnchorer(options: GitAnchorerOptions): TreeAnchorer {
       if (restore.length > 0) {
         git(dir, ['checkout', anchor.id, '--', ...restore], indexFile, external);
       }
-      for (const path of remove) rmSync(join(dir, path), { force: true });
+      for (const path of remove) removeFile(join(dir, path));
     },
 
     changedPaths(from: Anchor, to: Anchor): AnchorComparison {
@@ -219,12 +243,18 @@ export function createGitAnchorer(options: GitAnchorerOptions): TreeAnchorer {
         };
       }
 
-      const output = git(
-        dir,
-        ['diff-tree', '-r', '--name-only', '--no-commit-id', from.id, to.id],
-        undefined,
-        external,
-      );
+      let output: string;
+      try {
+        output = git(dir, ['diff-tree', '-r', '--name-only', '--no-commit-id', from.id, to.id], undefined, external);
+      } catch {
+        // Объекта нет в этой базе: состояние снято в другом репозитории или
+        // убрано уборкой git. Это несравнимость, а не сбой — вызывающий
+        // переисполняет лишнее вместо того, чтобы уронить команду.
+        return {
+          comparable: false,
+          reason: `объекты состояний ${from.id.slice(0, 12)} и ${to.id.slice(0, 12)} недоступны в этом репозитории`,
+        };
+      }
       return {
         comparable: true,
         paths: output.split('\n').filter((line) => line !== ''),

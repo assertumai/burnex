@@ -8,7 +8,10 @@ import type { Fiber } from 'cordis';
 
 import { createBrowserKernel, KernelContext, ROOT, type BrowserKernel } from '../src/kernel';
 import { KernelFrame, Slot } from '../src/slots.tsx';
-import shellPlugin, { NAV, pageBuild, ReloadBar, SCREEN } from '../src/plugins/shell.tsx';
+import shellPlugin, { ConnectionBanner, LIVE_LABEL, NAV, pageBuild, ReloadBar, SCREEN } from '../src/plugins/shell.tsx';
+import { NAV_BADGE, type NavBadgeProps } from '../src/sharedSlots';
+import { CountBadge } from '@burnex/ui';
+import { waitingDecisions } from '../src/attention';
 import { bindRouterKernel } from '../src/router';
 import { fakeEventSources } from './support/live';
 import type { Overview, BacklogOverview, WidgetsOverview, RunSnapshot } from '../src/api';
@@ -168,8 +171,82 @@ describe('shell: настоящий каркас на настоящем ядр�
       // Название пункта меню — из заголовка цели: маршрут не объявил своё
       // `nav.title` (`ui-routes`, «Название пункта берётся из заголовка цели»).
       assert.match(markup, /Пример/);
-      assert.match(markup, /connecting to daemon/);
+      assert.match(markup, /Connecting…/);
       assert.match(markup, /id="sample"/);
+    } finally {
+      restore();
+    }
+  });
+
+  it('несёт ориентиры и ссылку пропуска: меню названо, содержимое — `main`, куда ведёт «Skip to content»', async () => {
+    const restore = installWindow('/');
+    try {
+      const kernel = freshKernel();
+      await kernel.ctx.plugin({ name: 'shell', apply: shellPlugin });
+      await bootSampleScreen(kernel);
+      const diagnostics = await kernel.settle();
+
+      const markup = renderToStaticMarkup(<KernelFrame kernel={kernel} diagnostics={diagnostics} />);
+      // Ссылка пропуска — первый фокусируемый элемент страницы.
+      const firstFocusable = /<(a|button)\b[^>]*>/.exec(markup)?.[0] ?? '';
+      assert.match(firstFocusable, /class="skip-link" href="#main-content"/);
+      assert.match(markup, /<main class="content" id="main-content" tabindex="-1">/);
+      assert.match(markup, /<nav class="nav-scroll" aria-label="Main">/);
+      assert.match(markup, /<header class="topbar">/);
+      // Кнопка меню узкого окна названа и сообщает, открыто ли меню и чем она управляет.
+      assert.match(markup, /aria-label="Menu" aria-expanded="false" aria-controls="app-sidebar"/);
+      // Каждая кнопка каркаса названа: либо текстом, либо `aria-label`.
+      for (const button of markup.match(/<button\b[^>]*>(?:(?!<\/button>).)*<\/button>/gs) ?? []) {
+        const named = /aria-label="[^"]+"/.test(button) || button.replace(/<svg.*?<\/svg>/gs, '').replace(/<[^>]+>/g, '').trim() !== '';
+        assert.ok(named, `кнопка без имени: ${button.slice(0, 120)}`);
+      }
+      // Состояние связи — область `status`, которая есть в разметке и тогда, когда сказать нечего.
+      assert.match(markup, /<div role="status" aria-live="polite" class="connection-region"><\/div>/);
+    } finally {
+      restore();
+    }
+  });
+
+  it('счётчик пункта меню — вклад слота `nav.badge` по идентификатору цели, а не знание каркаса об экране', async () => {
+    const restore = installWindow('/');
+    try {
+      const { factory, sources } = fakeEventSources();
+      const kernel = createBrowserKernel({ createEventSource: factory });
+      bindRouterKernel(kernel.ctx);
+      await kernel.ctx.plugin({ name: 'shell', apply: shellPlugin });
+      await bootSampleScreen(kernel);
+      const Badge: ComponentType<NavBadgeProps> = ({ overview }) => (
+        <CountBadge count={waitingDecisions(overview).length} label="runs need your input" />
+      );
+      await kernel.ctx.plugin({
+        name: 'sample-badge',
+        apply: (ctx) => ctx.slots.contribute(NAV_BADGE, { component: Badge, key: SAMPLE_DECLARATION.id }),
+      });
+      const diagnostics = await kernel.settle();
+      assert.deepEqual(diagnostics, []);
+
+      // Без ждущих прогонов счётчика нет вовсе — ноль в меню не висит.
+      let markup = renderToStaticMarkup(<KernelFrame kernel={kernel} diagnostics={diagnostics} />);
+      assert.doesNotMatch(markup, /sc-count/);
+
+      sources[0]!.emit('overview', {
+        projects: [
+          {
+            key: 'a',
+            runs: [
+              {
+                runId: 'r1', shortId: 'r1', pipeline: 'p', running: true, abandoned: false, swept: false, filesGone: false, unreadable: false,
+                awaiting: [{ wait_id: 'w1', job: 'j', step: 's', outcomes: {}, since: '2026-10-31T10:00:00Z' }],
+              },
+            ],
+          },
+        ],
+      });
+      markup = renderToStaticMarkup(<KernelFrame kernel={kernel} diagnostics={diagnostics} />);
+      // Число видно и в пункте меню, и на кнопке меню узкого окна; словами оно названо для программы чтения.
+      assert.equal(markup.match(/class="sc-count sc-count--attention"/g)?.length, 2);
+      assert.match(markup, /runs need your input/);
+      assert.match(markup, /run needs your input/);
     } finally {
       restore();
     }
@@ -278,5 +355,42 @@ describe('shell: плашка перезагрузки после обновле
       globals['document'] = previous;
     }
     assert.equal(pageBuild(), undefined);
+  });
+});
+
+describe('shell: полоса состояния связи', () => {
+  const NOW = Date.parse('2026-10-31T12:00:00Z');
+
+  it('пока связь есть, область пуста, но остаётся в разметке — иначе программа чтения не объявит появление текста', () => {
+    for (const state of ['connecting', 'live'] as const) {
+      const markup = renderToStaticMarkup(<ConnectionBanner live={{ state, retryAt: undefined, lastEventAt: undefined }} onRetry={() => {}} now={NOW} />);
+      assert.equal(markup, '<div role="status" aria-live="polite" class="connection-region"></div>');
+    }
+  });
+
+  it('обрыв: говорит, что данные могли устареть, когда следующая попытка, и даёт повторить сейчас', () => {
+    const markup = renderToStaticMarkup(
+      <ConnectionBanner live={{ state: 'reconnecting', retryAt: NOW + 3200, lastEventAt: NOW - 60_000 }} onRetry={() => {}} now={NOW} />,
+    );
+    assert.match(markup, /Connection lost\./);
+    assert.match(markup, /may be out of date/);
+    assert.match(markup, /Next try in 4s\./);
+    assert.match(markup, /Retry now/);
+    assert.doesNotMatch(markup, /connection-banner--offline/);
+  });
+
+  it('нет связи: называет демон и команду, которая его поднимает', () => {
+    const markup = renderToStaticMarkup(
+      <ConnectionBanner live={{ state: 'offline', retryAt: undefined, lastEventAt: undefined }} onRetry={() => {}} now={NOW} />,
+    );
+    assert.match(markup, /connection-banner--offline/);
+    assert.match(markup, /<strong>Offline\.<\/strong>/);
+    assert.match(markup, /<code>burnex up<\/code>/);
+    assert.match(markup, /Nothing has loaded yet\./);
+    assert.match(markup, /Trying now…/);
+  });
+
+  it('у каждого состояния связи своя подпись', () => {
+    assert.deepEqual(LIVE_LABEL, { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…', offline: 'Offline' });
   });
 });

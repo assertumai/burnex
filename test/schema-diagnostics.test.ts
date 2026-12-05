@@ -168,7 +168,7 @@ jobs:
       }),
     );
     assert.equal(error.at, 'jobs.build.steps');
-    assert.match(error.message, />=1/);
+    assert.match(error.message, /число элементов должно быть не меньше 1/);
   });
 
   it('называет неизвестный ключ конфигурации тем же разбором', () => {

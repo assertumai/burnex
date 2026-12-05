@@ -72,21 +72,57 @@ describe('plugin-contributions: команды плагина в CLI', () => {
   it('команда плагина попадает в справку рядом со встроенными', async () => {
     const project = withPlugin(HELLO_PLUGIN);
 
-    const outcome = await cli(project, ['help']);
+    // Обзор: команда плагина, не объявившая раздела, стоит в «Прочих командах».
+    const overview = await cli(project, ['help']);
+    assert.equal(overview.code, ExitCode.ok);
+    assert.match(overview.stdout, /Прочие команды:\n {2}hello {2}поздороваться/);
+    assert.match(overview.stdout, /^ {2}run\s+выполнить пайплайн$/m);
 
-    assert.match(outcome.stderr, /burnex hello/);
-    assert.match(outcome.stderr, /поздороваться/);
-    assert.match(outcome.stderr, /burnex run/);
+    // Полный перечень: рядом со встроенными, со своими флагами.
+    const all = await cli(project, ['help', '--all']);
+    assert.match(all.stdout, /^burnex hello <кого> — поздороваться\n {4}--loud — громко$/m);
+    assert.match(all.stdout, /^burnex run /m);
+
+    // Справка самой команды плагина — тем же видом, что у встроенной.
+    const own = await cli(project, ['hello', '--help']);
+    assert.equal(own.code, ExitCode.ok);
+    assert.match(own.stdout, /^Использование: burnex hello <кого> \[флаги\]$/m);
+    assert.match(own.stdout, /--loud\s+громко/);
   });
 
-  it('неизвестная команда перечисляет и плагинные', async () => {
+  it('неизвестная команда подсказывает и плагинные', async () => {
     const project = withPlugin(HELLO_PLUGIN);
 
-    const outcome = await cli(project, ['нетакой']);
+    const far = await cli(project, ['нетакой']);
+    assert.equal(far.code, ExitCode.configError);
+    assert.match(far.stderr, /Неизвестная команда: нетакой/);
+    assert.match(far.stderr, /Перечень команд: burnex help/);
 
-    assert.equal(outcome.code, ExitCode.configError);
-    assert.match(outcome.stderr, /Неизвестная команда/);
-    assert.match(outcome.stderr, /burnex hello/);
+    const near = await cli(project, ['helo']);
+    assert.equal(near.code, ExitCode.configError);
+    assert.match(near.stderr, /Возможно, вы имели в виду: hello/);
+  });
+
+  it('команда плагина, объявившая свой флаг --help, разбирает его сама', async () => {
+    const project = withPlugin(`
+export default {
+  name: 'hello-plugin',
+  commands: [
+    {
+      name: 'hello',
+      spec: { description: 'поздороваться', flags: { help: { kind: 'boolean', description: 'своя справка' } } },
+      run: (args, io) => { io.out(args.flags.help === true ? 'своя справка плагина' : 'привет'); return 0; },
+    },
+  ],
+};
+`);
+
+    const own = await cli(project, ['hello', '--help']);
+    assert.equal(own.stdout, 'своя справка плагина');
+
+    // Слово `help` — запрос справки диспетчеру: её печатает он.
+    const dispatcher = await cli(project, ['help', 'hello']);
+    assert.match(dispatcher.stdout, /^Использование: burnex hello \[флаги\]$/m);
   });
 
   it('код возврата команды плагина доезжает до процесса', async () => {

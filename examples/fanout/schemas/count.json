@@ -1,0 +1,1 @@
+{ "type": "object", "required": ["lang", "words"], "properties": { "lang": { "type": "string" }, "words": { "type": "integer" } }, "additionalProperties": false }

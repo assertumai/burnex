@@ -75,7 +75,7 @@ describe('ui-backlog-owner-and-lock: владелец пункта', () => {
   it('«Backlog»: run:<id> — ссылка на прогон', () => {
     const html = renderToStaticMarkup(<Backlog backlog={overview([OWNED])} navigate={() => {}} />);
     assert.match(html, /href="\/runs\/proj\/r-1"/);
-    assert.match(html, /Picked up \/ owner \/ reason/);
+    assert.match(html, />Progress</);
   });
 
   it('«Backlog»: владелец иной формы — текст без ссылки', () => {

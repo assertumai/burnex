@@ -6,14 +6,16 @@
  * (design.md изменения `shared-module-table`, Решение 7).
  */
 .sc-input {
+  min-height: var(--control-height);
   font: inherit;
-  font-size: .86rem;
+  font-size: var(--text-base);
   background: var(--card);
   border: 1px solid var(--input);
   border-radius: var(--radius);
   color: var(--foreground);
-  padding: .2rem .4rem;
+  padding: .3rem .6rem;
   min-width: 14rem;
   max-width: 100%;
 }
-.sc-input:focus { outline: 2px solid var(--ring); outline-offset: -1px; }
+.sc-input::placeholder { color: var(--muted-foreground); opacity: 1; }
+.sc-input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }

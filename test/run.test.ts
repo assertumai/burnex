@@ -259,7 +259,7 @@ jobs:
 describe('pipeline-execution: перечень причин остановки', () => {
   // Перечень закрыт: изменение требует такого же обоснования, как изменение
   // кодов возврата, поэтому сверяется дословно.
-  it('содержит прежние причины и добавляет ровно четыре новые', () => {
+  it('содержит прежние причины и добавляет ровно шесть новых', () => {
     const before = [
       'expect_failed',
       'timeout',
@@ -267,7 +267,16 @@ describe('pipeline-execution: перечень причин остановки',
       'budget_exceeded',
       'canceled',
     ];
-    const added = ['until_not_met', 'loop_exhausted', 'backend_rate_limited', 'backend_unauthenticated'];
+    const added = [
+      'until_not_met',
+      'loop_exhausted',
+      'backend_rate_limited',
+      'backend_unauthenticated',
+      // Недоступный бэкенд (CLI не запускается, временный сбой пережил
+      // повторы) и запрос, который бэкенд отклонил окончательно.
+      'backend_unavailable',
+      'backend_rejected',
+    ];
 
     assert.deepEqual([...HALT_CAUSES].sort(), [...before, ...added].sort());
   });
@@ -281,6 +290,12 @@ describe('pipeline-execution: перечень причин остановки',
 });
 
 describe('run-exit-code: код возврата по статусу и причине', () => {
+  it('недоступный бэкенд даёт тот же код, что отказ аутентификации; отклонённый запрос — код отказа работы', () => {
+    assert.equal(resolveExitCode('failed', [{ cause: HaltCause.backendUnavailable }]), ExitCode.backendUnavailable);
+    assert.equal(resolveExitCode('failed', [{ cause: HaltCause.backendRejected }]), ExitCode.jobFailed);
+    assert.equal(resolveExitCode('canceled', [{ cause: HaltCause.backendUnavailable }]), ExitCode.canceled);
+  });
+
   it('отказ аутентификации переопределяет код возврата упавшего прогона', () => {
     assert.equal(
       resolveExitCode('failed', [{ cause: HaltCause.backendUnauthenticated }, {}]),

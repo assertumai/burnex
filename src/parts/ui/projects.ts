@@ -74,7 +74,14 @@ export interface ProjectView {
 export interface ProjectsOverview {
   /** Реестр заведён: показываются только `projects`. Иначе — все проекты указателя. */
   readonly registered: boolean;
+  /** Добавленные пользователем проекты — содержимое реестра. */
   readonly projects: readonly ProjectView[];
+  /**
+   * Известные по прогонам (указатель журнала), но не добавленные. Пока реестр
+   * не заведён, это и есть то, что показывают остальные экраны; после — те,
+   * что можно добавить одним нажатием. Свежие по последнему прогону первыми.
+   */
+  readonly known: readonly ProjectView[];
   readonly generatedAt: string;
 }
 
@@ -96,7 +103,11 @@ export function buildProjects(runsRoot: string, now: Date = new Date()): Project
   const projects = Object.keys(added)
     .sort()
     .map((key) => toView(runsRoot, key, added[key]!.path, added[key]!.added_at));
-  return { registered: registry !== undefined, projects, generatedAt: now.toISOString() };
+  const known = listProjects(runsRoot)
+    .filter((entry) => entry.path !== undefined && !(entry.key in added))
+    .map((entry) => toView(runsRoot, entry.key, entry.path as string))
+    .sort((a, b) => (b.latestRun ?? '').localeCompare(a.latestRun ?? '') || a.path.localeCompare(b.path));
+  return { registered: registry !== undefined, projects, known, generatedAt: now.toISOString() };
 }
 
 function refuse(message: string): never {

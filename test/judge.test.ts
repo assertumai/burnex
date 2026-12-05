@@ -443,7 +443,12 @@ describe('judge: окружение шага доходит до процесс�
 
     const results = await runJudgePass(baseOptions({ adapter, stepDir }));
     assert.equal(results[1]?.passed, false);
-    assert.match(results[1]?.detail ?? '', /не удалось запустить/);
+    // Не «судья не вернул вердикт»: CLI судьи не запустился, и причина
+    // называет бэкенд, команду и способ починки.
+    assert.equal(results[1]?.predicate, 'backend_unavailable');
+    assert.equal(results[1]?.hard, true, 'состояние окружения, а не вердикт: жёсткость предиката не спрашивается');
+    assert.match(results[1]?.detail ?? '', /CLI бэкенда fake не запускается: команда judge-cli не найдена/);
+    assert.match(results[1]?.detail ?? '', /burnex doctor/);
   });
 });
 

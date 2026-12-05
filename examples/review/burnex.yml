@@ -42,4 +42,4 @@ jobs:
     needs: [review]
     steps:
       - id: echo
-        run: [sh, -c, 'printf "%s\n" "${jobs.review.output.verdict}"']
+        run: [sh, -c, 'printf "%s\n" "$1"', sh, "${jobs.review.output.verdict}"]

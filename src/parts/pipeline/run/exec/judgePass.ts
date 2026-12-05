@@ -5,7 +5,9 @@ import type { BackendAdapter, BackendRefusal } from '../../backend/types.js';
 import type { BackendSlots } from '../../backend/slots.js';
 import {
   BACKEND_REFUSAL_PREDICATE,
+  BACKEND_UNAVAILABLE_PREDICATE,
   describeRefusal,
+  describeSpawnFailure,
   emptyUsage,
   mergeUsage,
   messagePrefix,
@@ -18,7 +20,8 @@ import type { PredicateResult, Usage } from '../journal/schema.js';
 import type { RunJournal } from '../journal/writer.js';
 import type { Predicate } from '../../document/model.js';
 import { priceUsage, type PriceCatalog } from '../budget/priceCatalog.js';
-import { runProcess } from './process.js';
+import { createLineBuffer } from './lines.js';
+import { canceledBeforeStart, runProcess } from './process.js';
 
 /**
  * Второй, асинхронный проход попытки.
@@ -54,6 +57,8 @@ export interface JudgePassOptions {
   readonly stallTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onStall?: (silentMs: number) => void;
+  /** Что делать с молчащим CLI судьи (`defaults.stall_action`) — как у агентского шага. */
+  readonly stallAction?: 'notify' | 'kill';
   /**
    * Окружение шага — то же, что получает процесс самого шага (`buildStepEnv`).
    * Процесс запускается без наследования окружения (`extendEnv: false`), и без
@@ -114,6 +119,7 @@ export async function runJudgePass(
       ...(options.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: options.stallTimeoutMs }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onStall === undefined ? {} : { onStall: options.onStall }),
+      ...(options.stallAction === undefined ? {} : { stallAction: options.stallAction }),
       ...(options.env === undefined ? {} : { env: options.env }),
       adapter: options.adapterFor(predicate.agent ?? options.defaultAgent),
       ...(options.credentialsFor === undefined
@@ -128,8 +134,13 @@ export async function runJudgePass(
     options.onUsage(call.usage);
     results[index] = call.result;
     // Отказ бэкенда на судье — не вердикт: дальнейших судей звать незачем,
-    // они уперлись бы в тот же отказ.
-    if (call.result.predicate === BACKEND_REFUSAL_PREDICATE) break;
+    // они уперлись бы в тот же отказ. То же — CLI судьи, который не запустился.
+    if (
+      call.result.predicate === BACKEND_REFUSAL_PREDICATE ||
+      call.result.predicate === BACKEND_UNAVAILABLE_PREDICATE
+    ) {
+      break;
+    }
   }
 
   return results;
@@ -158,6 +169,7 @@ interface CallJudgeOptions {
   readonly stallTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onStall?: (silentMs: number) => void;
+  readonly stallAction?: 'notify' | 'kill';
   readonly env?: Readonly<Record<string, string>>;
   readonly adapter: BackendAdapter;
   readonly credentials?: Readonly<Record<string, string>> | undefined;
@@ -203,14 +215,8 @@ async function callJudge(options: CallJudgeOptions): Promise<CallJudgeResult> {
   let text: string | undefined;
   const pieces: string[] = [];
   let refusal: BackendRefusal | undefined;
-  let carry = '';
-
-  const consume = (chunk: string): void => {
-    carry += chunk;
-    const lines = carry.split('\n');
-    carry = lines.pop() ?? '';
-    for (const line of lines) handle(line);
-  };
+  // Текст последней записи, которой бэкенд сообщил об ошибке, — как у шага.
+  let failureMessage: string | undefined;
 
   const recordMessageUsage = (delta: Partial<Usage> | undefined): void => {
     if (delta === undefined) return;
@@ -235,10 +241,12 @@ async function callJudge(options: CallJudgeOptions): Promise<CallJudgeResult> {
       // Судья всегда начинает новую сессию: до вызова она не стоила ничего.
       usage = mergeUsage(usage, event.usage === undefined ? undefined : withCallCost(event.usage, 0));
       if (event.refusal !== undefined) refusal = event.refusal;
+      if (event.failed === true && event.text !== undefined) failureMessage = event.text;
     } else if (event.kind === 'text') {
       pieces.push(event.text);
     }
   };
+  const lines = createLineBuffer(handle);
 
   // Место бэкенда занято вокруг самого процесса — на общих основаниях с
   // агентским шагом, см. `agentStep.ts`.
@@ -251,18 +259,31 @@ async function callJudge(options: CallJudgeOptions): Promise<CallJudgeResult> {
       stdin: launch.stdin,
       timeoutMs: options.timeoutMs,
       ...(options.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: options.stallTimeoutMs }),
+      ...(options.stallAction === undefined ? {} : { stallAction: options.stallAction }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onStall === undefined ? {} : { onStall: options.onStall }),
+      interrupt: true,
       stdoutPath: join(dir, 'stdout.log'),
       stderrPath: join(dir, 'stderr.log'),
-      onStdout: consume,
+      onStdout: lines.push,
       masker: options.journal.masker,
     });
   const process_ = options.backendSlots === undefined
     ? await runBackendProcess()
-    : await options.backendSlots.run(adapter.name, runBackendProcess);
+    : await options.backendSlots.run(adapter.name, runBackendProcess, {
+        signal: options.signal,
+        canceled: canceledBeforeStart,
+      });
 
-  if (carry.trim() !== '') handle(carry);
+  lines.flush();
+  // Отказ, не оставивший класса в потоке, — тем же правилом, что у шага.
+  if (refusal === undefined && process_.outcome === 'exited' && process_.exitCode !== 0) {
+    refusal = adapter.classifyFailure?.({
+      exitCode: process_.exitCode,
+      stderr: process_.stderr,
+      ...(failureMessage === undefined ? {} : { message: failureMessage }),
+    });
+  }
   if (textMode) {
     // Текст `result` главнее кусков текстового CLI — как у агентского шага.
     structured = structuredFromText(judgeVerdictSchemaPath(), text ?? (pieces.length === 0 ? undefined : pieces.join('\n'))).structured;
@@ -284,7 +305,17 @@ async function callJudge(options: CallJudgeOptions): Promise<CallJudgeResult> {
           detail: describeRefusal(refusal),
           actual: refusal,
         }
-      : verdict !== undefined
+      : process_.outcome === 'spawn_failed'
+        ? {
+            // CLI судьи не запустился: это состояние окружения, а не вердикт,
+            // и жёстким отказ делает не `hard` предиката, а сама причина.
+            predicate: BACKEND_UNAVAILABLE_PREDICATE,
+            passed: false,
+            hard: true,
+            detail: describeSpawnFailure(adapter.name, launch.command[0] ?? '', process_.spawnError),
+            actual: { backend: adapter.name, binary: launch.command[0] ?? '' },
+          }
+        : verdict !== undefined
         ? {
             predicate: 'judge',
             passed: verdict.pass,
@@ -317,6 +348,8 @@ function describeFailure(outcome: string, timeoutMs: number): string {
       return `Судья не завершился за ${timeoutMs} мс`;
     case 'canceled':
       return 'Прогон отменён';
+    case 'stalled':
+      return 'Судья молчал дольше допустимого и остановлен (stall_action: kill)';
     case 'spawn_failed':
       return 'Процесс судьи не удалось запустить';
     default:

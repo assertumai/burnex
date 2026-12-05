@@ -6,6 +6,7 @@ budget: { tokens: 1M, wallclock: 30m }  # cap for the whole run
 jobs:
   fix:
     until: { max_iterations: 3, check: [{ cmd: npm test }] }  # code gate: the tests
+    budget: { tokens: 600k }                                  # the loop gets its own cap
     steps:
       - id: repair
         agent: claude

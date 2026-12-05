@@ -31,6 +31,16 @@ export const HaltCause = {
   backendRateLimited: 'backend_rate_limited',
   /** Бэкенд отказал аутентификацией. */
   backendUnauthenticated: 'backend_unauthenticated',
+  /**
+   * Бэкенд недоступен: его CLI не запускается либо временный сбой (перегрузка,
+   * 5xx, сеть) пережил все повторы с паузами.
+   */
+  backendUnavailable: 'backend_unavailable',
+  /**
+   * Бэкенд отклонил запрос так, что повтор с тем же входом его не изменит:
+   * переполнение окна контекста либо некорректный запрос.
+   */
+  backendRejected: 'backend_rejected',
 } as const;
 
 export type HaltCauseValue = (typeof HaltCause)[keyof typeof HaltCause];
@@ -41,7 +51,9 @@ export type HaltCauseValue = (typeof HaltCause)[keyof typeof HaltCause];
  * повторяется, пока её не внесут сюда явно, — лишний повтор стоит денег и
  * времени. Исчерпание цикла по группе работ — исход цикла, а не работы: его повтор
  * не лечит. Бюджет и окно лимита не восстановятся от повтора, отмена — воля
- * пользователя, отказ аутентификации повтор воспроизведёт.
+ * пользователя, отказ аутентификации повтор воспроизведёт. Недоступный
+ * бэкенд свои повторы с паузами уже исчерпал, а отклонённый запрос повтор
+ * воспроизведёт дословно.
  */
 export const RETRYABLE_JOB_CAUSES: readonly HaltCauseValue[] = [
   HaltCause.expectFailed,
@@ -78,5 +90,9 @@ export function describeHaltCause(cause: HaltCauseValue): string {
       return 'упор в окно лимита подписки бэкенда';
     case HaltCause.backendUnauthenticated:
       return 'отказ аутентификации бэкенда';
+    case HaltCause.backendUnavailable:
+      return 'бэкенд недоступен';
+    case HaltCause.backendRejected:
+      return 'бэкенд отклонил запрос';
   }
 }

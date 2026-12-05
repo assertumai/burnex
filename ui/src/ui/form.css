@@ -1,0 +1,50 @@
+/*
+ * Формы: подпись над полем, пояснение под ним, отказ рядом. Поле внутри
+ * `Field` занимает всю ширину колонки — ширину задаёт раскладка формы, а не
+ * поле.
+ */
+.sc-field { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
+.sc-field-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.sc-field-label { font-size: var(--text-sm); font-weight: 600; color: var(--foreground); line-height: 1.4; }
+.sc-field-label code { font-family: var(--mono); font-weight: 500; }
+.sc-field-required { margin-left: .4rem; font-weight: 400; font-size: var(--text-xs); color: var(--muted-foreground); }
+.sc-field-label-action { font-size: var(--text-xs); }
+.sc-field > .sc-input,
+.sc-field > .sc-select-trigger,
+.sc-field > .sc-combobox { width: 100%; min-width: 0; }
+.sc-field-help { font-size: var(--text-xs); color: var(--muted-foreground); line-height: 1.5; }
+.sc-field-help code { font-family: var(--mono); }
+.sc-field-error { font-size: var(--text-xs); color: var(--status-failed); line-height: 1.5; font-weight: 500; }
+.sc-field--invalid .sc-input,
+.sc-field--invalid .sc-select-trigger { border-color: var(--status-failed); }
+
+.sc-textarea { display: block; width: 100%; min-height: 5rem; padding: .45rem .6rem; line-height: 1.5; resize: vertical; }
+
+.sc-checkbox { display: inline-flex; align-items: flex-start; gap: .55rem; cursor: pointer; font-size: var(--text-base); line-height: 1.4; }
+.sc-checkbox--disabled { cursor: not-allowed; opacity: .6; }
+.sc-checkbox-input { width: 1rem; height: 1rem; min-width: 0; margin: .1rem 0 0; flex: none; accent-color: var(--primary); cursor: inherit; }
+.sc-checkbox-text { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.sc-checkbox-label { color: var(--foreground); }
+.sc-checkbox-description { font-size: var(--text-xs); color: var(--muted-foreground); }
+
+/* Полоса сохранения прилипает к низу окна, пока форма длиннее экрана. */
+.sc-savebar {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-5);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+.sc-savebar-status { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); font-weight: 500; }
+.sc-savebar-note { color: var(--muted-foreground); font-weight: 400; overflow-wrap: anywhere; }
+.sc-savebar-note code { font-family: var(--mono); }
+.sc-savebar-dot { width: .5rem; height: .5rem; border-radius: 99px; background: var(--status-waiting-solid); flex: none; }
+.sc-savebar-blocked { color: var(--status-failed); }
+.sc-savebar-actions { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }

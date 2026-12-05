@@ -7,6 +7,7 @@ import { runGcCommand } from '../src/parts/pipeline/commands/gc.js';
 import type { ParsedArgs } from '../src/kernel/cli/args.js';
 import { ExitCode, isBurnexError } from '../src/kernel/errors.js';
 import { projectKey } from '../src/parts/pipeline/run/journal/paths.js';
+import { readStatus } from '../src/parts/pipeline/run/journal/reader.js';
 import { readUsageStore } from '../src/parts/pipeline/run/journal/usageStore.js';
 import { RunJournal } from '../src/parts/pipeline/run/journal/writer.js';
 import type { RunManifest, RunStatus } from '../src/parts/pipeline/run/journal/schema.js';
@@ -142,6 +143,64 @@ describe('CLI: burnex gc', () => {
     assert.ok(existsSync(old.paths.manifest));
     assert.ok(existsSync(recent.paths.jobs));
     assert.match(lines.join('\n'), /освобождено/);
+  });
+
+  // Сценарии: «Идущий прогон старше срока», «Отчёт помечает идущий прогон»
+  it('идущий прогон не убирается при любом сроке, а отчёт и итог его называют', () => {
+    const { runsRoot, projectRoot, home } = bed();
+    const live = makeRun(runsRoot, projectRoot, 'live', { started_at: new Date().toISOString(), pid: process.pid }, 'running');
+    const done = makeRun(runsRoot, projectRoot, 'done');
+
+    const report: string[] = [];
+    withHome(home, () => runGcCommand(args(), (line) => report.push(line), projectRoot));
+    assert.match(report.join('\n'), /live.*идёт — уборке не подлежит/);
+    assert.doesNotMatch(report.join('\n'), /done.*идёт/);
+
+    const lines: string[] = [];
+    const code = withHome(home, () =>
+      runGcCommand(args({ 'older-than': '0s' }), (line) => lines.push(line), projectRoot),
+    );
+
+    assert.equal(code, ExitCode.ok);
+    assert.ok(existsSync(live.paths.jobs), 'каталог идущего прогона обязан остаться');
+    assert.ok(existsSync(live.paths.artifacts));
+    assert.ok(!existsSync(done.paths.jobs));
+    assert.match(lines.join('\n'), /пропущен: live — прогон ещё идёт/);
+    assert.match(lines.join('\n'), /пропущено идущих: 1/);
+  });
+
+  // Сценарий: «Владелец неизвестен»
+  it('прогон в running без записи о процессе уборка считает идущим и исхода ему не дописывает', () => {
+    const { runsRoot, projectRoot, home } = bed();
+    const ownerless = makeRun(runsRoot, projectRoot, 'ownerless', { started_at: new Date().toISOString() }, 'running');
+
+    const lines: string[] = [];
+    withHome(home, () => runGcCommand(args({ 'older-than': '0s' }), (line) => lines.push(line), projectRoot));
+
+    assert.ok(existsSync(ownerless.paths.jobs));
+    assert.equal(readStatus(ownerless.paths).status, 'running');
+    assert.match(lines.join('\n'), /пропущен: ownerless/);
+  });
+
+  // Сценарий: «Прогон убитого процесса»
+  it('прогону мёртвого процесса дописывает исход и убирает его наравне с завершёнными', () => {
+    const { runsRoot, projectRoot, home } = bed();
+    const dead = makeRun(
+      runsRoot,
+      projectRoot,
+      'dead',
+      { started_at: '2026-06-01T00:00:00.000Z', pid: 999_999_999 },
+      'running',
+    );
+
+    const lines: string[] = [];
+    withHome(home, () => runGcCommand(args({ 'older-than': '1d' }), (line) => lines.push(line), projectRoot));
+
+    const status = readStatus(dead.paths);
+    assert.equal(status.status, 'failed');
+    assert.ok(status.interrupted_at !== undefined);
+    assert.ok(!existsSync(dead.paths.jobs), 'файлы оборванного прогона убраны');
+    assert.doesNotMatch(lines.join('\n'), /пропущен/);
   });
 
   // run-cleanup: снятие записи не удалось — исход называет её, а прогон

@@ -153,6 +153,7 @@ export const row = commandRow<PipelineCommandEnv>(
         from: { kind: 'string', description: 'файл с содержимым предложения — без него читается стандартный ввод' },
         reason: { kind: 'string', description: 'причина предложения, необязательна' },
       },
+      group: 'plumbing',
     },
     run: (args, io) => runProposeCommand(args, io.out, io.cwd, io.readStdin),
   },

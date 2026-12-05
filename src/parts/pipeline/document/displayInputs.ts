@@ -26,9 +26,20 @@ export function displayInputs(pipelinePath: string): Record<string, ParamValue> 
   const out: Record<string, ParamValue> = {};
   for (const [name, spec] of Object.entries(declared as Record<string, unknown>)) {
     if (spec === null || typeof spec !== 'object') continue;
-    const { required, default: fallback, type } = spec as { required?: unknown; default?: unknown; type?: unknown };
+    const { required, default: fallback, type, enum: allowed, min, max } = spec as {
+      required?: unknown;
+      default?: unknown;
+      type?: unknown;
+      enum?: unknown;
+      min?: unknown;
+      max?: unknown;
+    };
     if (required !== true || fallback !== undefined) continue;
-    out[name] = type === 'int' ? 0 : type === 'bool' ? false : `<${name}>`;
+    // Заглушка обязана пройти проверку объявления: перечень берёт первое
+    // допустимое значение, целое с нижней границей — саму границу.
+    if (Array.isArray(allowed) && typeof allowed[0] === 'string') out[name] = allowed[0];
+    else if (type === 'int') out[name] = typeof min === 'number' && min > 0 ? min : typeof max === 'number' && max < 0 ? max : 0;
+    else out[name] = type === 'bool' ? false : `<${name}>`;
   }
   return out;
 }

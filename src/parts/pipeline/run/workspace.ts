@@ -5,8 +5,9 @@ import { dirname, join, relative, resolve as resolvePath } from 'node:path';
 import { createAnchorer } from '../domain/anchor/index.js';
 import type { Anchor, AnchorKind, TreeAnchorer } from '../domain/anchor/index.js';
 import { loadIgnoreRules } from '../domain/anchor/ignore.js';
-import { isGitWorktree } from '../domain/anchor/git.js';
+import { isGitWorktree, sharesRepository } from '../domain/anchor/git.js';
 import { BurnexError } from '../../../kernel/errors.js';
+import { removeFile } from '../../../kernel/fs/remove.js';
 import { buildGraph } from '../domain/graph.js';
 import type { Pipeline, Workspace } from '../document/model.js';
 import type { BookkeepingScope } from './bookkeeping.js';
@@ -129,9 +130,14 @@ export function describeTrackedByRoot(relDir: string): WorkspaceDiagnosticText {
  * Файлы, которые считаются содержимым дерева: отслеживаемые и новые, но не
  * игнорируемые. Под git список берётся у самого git — он единственный
  * толкует правила игнорирования полностью.
+ *
+ * `repoDir` — репозиторий прогона, если `root` — рабочая копия: копия,
+ * лежащая внутри чужого репозитория (корень прогонов под git), обходится
+ * сама, а не спрашивается у внешнего git — тот толкует её по своим правилам
+ * и может не видеть вовсе.
  */
-function visibleFiles(root: string): string[] {
-  if (isGitWorktree(root)) {
+function visibleFiles(root: string, repoDir?: string): string[] {
+  if (repoDir === undefined ? isGitWorktree(root) : sharesRepository(root, repoDir)) {
     return git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
       .split('\0')
       .filter((path) => path !== '');
@@ -402,7 +408,9 @@ export function resetToInitial(options: {
     }
     return;
   }
-  for (const relativePath of visibleFiles(dir.dir)) rmSync(join(dir.dir, relativePath), { force: true });
+  // Видимый файл может быть и ссылкой, в том числе на каталог: снимается сама
+  // запись, а не её цель (`removeFile`).
+  for (const relativePath of visibleFiles(dir.dir, cwd)) removeFile(join(dir.dir, relativePath));
   for (const relativePath of visibleFiles(cwd)) {
     const to = join(dir.dir, relativePath);
     mkdirSync(dirname(to), { recursive: true, mode: 0o700 });

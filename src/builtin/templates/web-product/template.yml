@@ -1,0 +1,12 @@
+name: web-product
+description: от одной строки до готового веб-продукта — концепция, дизайн спором, сборка, языки, QA в браузере, приёмка на живом превью
+pipeline: .burnex/pipelines/web-product.yml
+ignore:
+  - .burnex-qa/
+next:
+  - "git add -A && git commit -m \"burnex: web-product\"   дерево прогона строится от HEAD"
+  - "npm i -D playwright && npx playwright install chromium   браузерная проверка (или --input skip_browser=true)"
+  - "burnex lint .burnex/pipelines/web-product.yml --input prompt=\"…\"   проверить, ничего не запуская"
+  - "burnex run  .burnex/pipelines/web-product.yml --input prompt=\"три в ряд про котиков\" --input langs=en,ru"
+  - "входы: prompt (обязателен), langs, base_lang, out, qa_rounds, autopilot, skip_browser — в шапке пайплайна"
+  - "гейты: burnex decide <прогон> или страница прогона в burnex up; результат: burnex apply <прогон>"

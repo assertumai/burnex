@@ -310,6 +310,7 @@ export const row = commandRow(
             'check: датировать обнаруженные расхождения по якорям — без этого ключа check дерева не правит',
         },
       },
+      group: 'plumbing',
     },
     run: (args, io, env) => runKnowledgeCommand(args, io.out, env.cwd),
   },

@@ -425,6 +425,133 @@ jobs:
   });
 });
 
+describe('job-group-loops: подстановки ${loop.*} и выдержка о прошлом проходе', () => {
+  it('${loop.*} раскрывается в каждом проходе: промпт, argv, env шага, if участника', async () => {
+    const project = makeProject({
+      'burnex.yml': `
+kind: pipeline
+loops:
+  l:
+    jobs: [work, later]
+    while: "loop.iteration < loop.max_iterations"
+    max_iterations: 2
+    cost: 1
+jobs:
+  work:
+    steps:
+      - id: ask
+        agent: claude
+        prompt: "Проход \${loop.iteration} из \${loop.max_iterations} цикла \${loop.id}"
+      - id: trace
+        run: [sh, -c, 'echo "$1:$2:$ROUND" >> trace.txt', _, "\${loop.id}", "\${loop.iteration}"]
+        env: { ROUND: "r\${loop.iteration}" }
+        expect: [{ exit_code: 0 }]
+  later:
+    needs: [work]
+    if: "loop.iteration > 1"
+    steps:
+      - id: s
+        run: [sh, -c, 'echo "later:$1" >> trace.txt', _, "\${loop.iteration}"]
+        expect: [{ exit_code: 0 }]
+`,
+    });
+    const backend = createFakeBackend({ lines: () => [initLine(), resultLine({ text: 'ок' })] });
+    const result = await run(project, backend.adapter);
+
+    assert.equal(result.status, 'success');
+    assert.deepEqual(read(project, 'trace.txt').trim().split('\n'), ['l:1:r1', 'l:2:r2', 'later:2']);
+    assert.deepEqual(
+      backend.invocations.map((invocation) => invocation.prompt.trim().split('\n').at(-1)),
+      ['Проход 1 из 2 цикла l', 'Проход 2 из 2 цикла l'],
+    );
+  });
+
+  it('агентским шагам прохода N > 1 приходят итоги прохода N − 1, первому — нет', async () => {
+    const project = makeProject({
+      'counter.txt': '0\n',
+      'burnex.yml': `
+kind: pipeline
+loops:
+  l:
+    jobs: [check, fix]
+    max_iterations: 3
+    cost: 5
+jobs:
+  check:
+    steps:
+      - id: verify
+        run: [sh, -c, 'echo "мало: $(cat counter.txt)"; test "$(cat counter.txt)" -ge 2']
+        expect: [{ exit_code: 0 }]
+  fix:
+    needs: [check]
+    on: failure
+    steps:
+      - id: ask
+        agent: claude
+        prompt: почини
+      - id: bump
+        run: [sh, -c, 'echo $(( $(cat counter.txt) + 1 )) > counter.txt']
+        expect: [{ exit_code: 0 }]
+`,
+    });
+    const backend = createFakeBackend({ lines: () => [initLine(), resultLine({ text: 'ок' })] });
+    const result = await run(project, backend.adapter);
+
+    assert.equal(result.status, 'success');
+    assert.equal(backend.invocations.length, 2);
+    const [first, second] = backend.invocations.map((invocation) => invocation.prompt);
+    assert.doesNotMatch(first ?? '', /Проход \d+ цикла/);
+    assert.match(second ?? '', /# Проход 1 цикла l не сошёлся/);
+    assert.match(second ?? '', /в проходе есть участник со статусом failed/);
+    assert.match(second ?? '', /- `check` — failed \(expect_failed\): шаг `verify`/);
+    assert.match(second ?? '', /exit_code/);
+    assert.match(second ?? '', /- `fix` — success/);
+    assert.match(second ?? '', /проход 2 из 3/);
+    // Выдержка — о непосредственно предыдущем проходе, а не накопление.
+    assert.doesNotMatch(second ?? '', /Проход 2 цикла/);
+  });
+
+  it('выход участника прошлого прохода попадает в выдержку: обратная связь ревью доходит до реализации', async () => {
+    const dir = tempDir('loop-note-');
+    const project = makeProject({
+      'schemas/verdict.json': JSON.stringify({
+        type: 'object',
+        required: ['verdict', 'reason'],
+        properties: { verdict: { type: 'string' }, reason: { type: 'string' } },
+      }),
+      'burnex.yml': `
+kind: pipeline
+loops:
+  l:
+    jobs: [implement, review]
+    while: "jobs.review.output.verdict == 'again'"
+    max_iterations: 3
+    cost: 5
+jobs:
+  implement:
+    steps:
+      - id: code
+        agent: claude
+        prompt: сделай
+  review:
+    needs: [implement]
+    output: { from: judge }
+    steps:
+      - id: judge
+        run: [sh, -c, 'if [ -f ${dir}/seen ]; then echo "{\\"verdict\\":\\"ok\\",\\"reason\\":\\"готово\\"}"; else touch ${dir}/seen; echo "{\\"verdict\\":\\"again\\",\\"reason\\":\\"нет кнопки старта\\"}"; fi']
+        output_schema: schemas/verdict.json
+`,
+    });
+    const backend = createFakeBackend({ lines: () => [initLine(), resultLine({ text: 'ок' })] });
+    const result = await run(project, backend.adapter);
+
+    assert.equal(result.status, 'success');
+    const second = backend.invocations[1]?.prompt ?? '';
+    assert.match(second, /условие продолжения `jobs\.review\.output\.verdict == 'again'` осталось истинным/);
+    assert.match(second, /- `review` — success: выход: \{"verdict":"again","reason":"нет кнопки старта"\}/);
+  });
+});
+
 describe('job-group-loops: читатели журнала', () => {
   it('burnex status и usage читают прогон с проходами', async () => {
     const project = makeProject({ 'counter.txt': '0\n', 'burnex.yml': checkFix({ threshold: 1, max: 3 }) });

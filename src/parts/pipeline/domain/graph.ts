@@ -86,10 +86,21 @@ export function buildGraph(pipeline: Pipeline): GraphResult {
 
   // Транзитивная зависимость, перечисленная явно, — избыточна: она уже
   // подразумевается, а в списке создаёт впечатление осмысленного выбора.
+  // Избыточна она, однако, только пока прямая зависимость, через которую она
+  // подразумевается, не может оказаться пропущенной отдельно от неё: работа,
+  // у которой пропущены все зависимости, пропускается сама, и `needs: [review,
+  // fix]` при условной `fix` — единственная запись, с которой работа
+  // исполнится и после пропуска `fix`. Такая запись осмысленна, и замечания
+  // о ней нет.
   for (const job of main) {
     const direct = dependencies.get(job.id) ?? [];
     const redundant = direct.filter((candidate) =>
-      direct.some((other) => other !== candidate && (upstream.get(other)?.has(candidate) ?? false)),
+      direct.some(
+        (other) =>
+          other !== candidate &&
+          (upstream.get(other)?.has(candidate) ?? false) &&
+          !skippableApartFrom(other, candidate, byId, dependencies),
+      ),
     );
     if (redundant.length > 0) {
       problems.push({ kind: 'redundant_dependency', job: job.id, detail: [...new Set(redundant)] });
@@ -104,6 +115,56 @@ export function buildGraph(pipeline: Pipeline): GraphResult {
   }
 
   return { graph: { main, terminal, dependencies, dependents, upstream, byId }, problems };
+}
+
+/**
+ * Пропускается ли работа собственным решением, а не вслед за зависимостями:
+ * условием `if`, подключением `on: failure` (на успешном пути ей нечего
+ * разбирать) либо командным шагом с кодом пропуска.
+ */
+export function skipsOnItsOwn(job: Job): boolean {
+  return (
+    job.if !== undefined ||
+    job.on === 'failure' ||
+    job.steps.some((step) => (step.kind === 'run' || step.kind === 'script') && step.skipExitCode !== undefined)
+  );
+}
+
+/**
+ * Может ли работа `id` оказаться пропущенной в прогоне, где работа `apart`
+ * не пропущена: собственным решением (`skipsOnItsOwn`) либо каскадом — когда
+ * так же пропускаемы все её зависимости. Работа с `on: always` каскаду не
+ * подчиняется, её отсекает только собственное `if`.
+ */
+export function skippableApartFrom(
+  id: string,
+  apart: string,
+  byId: ReadonlyMap<string, Job>,
+  dependencies: ReadonlyMap<string, readonly string[]>,
+  visiting: ReadonlySet<string> = new Set(),
+): boolean {
+  const job = byId.get(id);
+  if (job === undefined || id === apart || visiting.has(id)) return false;
+  if (job.on === 'always') return job.if !== undefined;
+  if (skipsOnItsOwn(job)) return true;
+  const direct = dependencies.get(id) ?? [];
+  const next = new Set([...visiting, id]);
+  return direct.length > 0 && direct.every((other) => skippableApartFrom(other, apart, byId, dependencies, next));
+}
+
+/**
+ * Работы, которые пропускаются каскадом, когда работа `id` пропущена своим
+ * условием: те, у кого в этом случае пропущены все зависимости (`on: always`
+ * каскаду не подчиняется). Сама `id` в множество входит.
+ */
+export function skipCascade(graph: Graph, id: string): ReadonlySet<string> {
+  const skipped = new Set<string>([id]);
+  for (const job of executionOrder(graph)) {
+    if (skipped.has(job.id) || job.on === 'always' || job.needs === 'all') continue;
+    const direct = graph.dependencies.get(job.id) ?? [];
+    if (direct.length > 0 && direct.every((other) => skipped.has(other))) skipped.add(job.id);
+  }
+  return skipped;
 }
 
 /**

@@ -35,7 +35,20 @@ The command is an array of arguments, with no shell. Anything that can be checke
   output_schema: ./schemas/fix.json
 ```
 
-The prompt is a string or a file with `${inputs.*}` and `${jobs.*}` substitutions. `permissions` is translated into the agent CLI's flags; without it, the agent will be denied on its first file write. Agent steps in the same job share a session by default.
+The prompt is a string or a file with `${inputs.*}`, `${jobs.*}` and `${steps.*}` substitutions. `permissions` is translated into the agent CLI's flags; without it, the agent will be denied on its first file write. Agent steps in the same job share a session by default.
+
+## Passing a result to the next step
+
+A step with a structured output — an agent or `run` step with `output_schema`, a `script`, `review`, `discuss` — hands it to the steps below it in the same job: `${steps.<id>.output.<field>}`. `burnex lint` checks that the step exists, comes earlier, and that its schema declares the field.
+
+```yaml
+- id: idea
+  agent: claude
+  prompt: Come up with a game concept.
+  output_schema: schemas/concept.json
+- id: scaffold
+  run: [./scaffold.sh, "${steps.idea.output.slug}"]   # argv form: model output is never shell text
+```
 
 ## Several agents
 

@@ -84,6 +84,18 @@ export function clearRecord(paths: DaemonPaths): void {
   rmSync(paths.pidFile, { force: true });
 }
 
+/**
+ * Записать о себе живой демон и вернуть снятие записи. Снятие стирает запись,
+ * только пока она называет этот процесс: её мог уже убрать `burnex down` или
+ * заменить следующий демон.
+ */
+export function claimRecord(paths: DaemonPaths, record: DaemonRecord): () => void {
+  writeRecord(paths, record);
+  return () => {
+    if (readRecord(paths)?.pid === record.pid) clearRecord(paths);
+  };
+}
+
 export interface StartOptions {
   readonly paths: DaemonPaths;
   /** Аргументы запуска фонового процесса: та же команда с `--foreground`. */

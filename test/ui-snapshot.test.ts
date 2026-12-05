@@ -1073,4 +1073,24 @@ describe('ui-dashboard: источник цены в снимке прогона
     assert.equal('costSource' in (producer?.steps[0]?.usage ?? {}), false);
     assert.equal(snapshot.costCatalogAsOf, undefined);
   });
+
+  // Сценарий: «Возобновлённый отказ указывает на продолжение»
+  it('снимок отказа называет новейшее продолжение; у удачного прогона поля нет', () => {
+    const bed = makeJournalBed();
+    const key = projectKey(bed.projectRoot);
+    const parent = seedRun(bed.runsRoot, bed.projectRoot, { runId: '2026-08-01T00-00-00Z-aaa', status: 'failed' });
+    seedRun(bed.runsRoot, bed.projectRoot, {
+      runId: '2026-08-02T00-00-00Z-bbb',
+      status: 'failed',
+      manifest: { resumed_from: '2026-08-01T00-00-00Z-aaa' },
+    });
+    seedRun(bed.runsRoot, bed.projectRoot, {
+      runId: '2026-08-03T00-00-00Z-ccc',
+      manifest: { resumed_from: '2026-08-01T00-00-00Z-aaa' },
+    });
+    const done = seedRun(bed.runsRoot, bed.projectRoot, { runId: '2026-08-04T00-00-00Z-ddd' });
+
+    assert.equal(buildSnapshot(parent.paths, key).continuedIn, '2026-08-03T00-00-00Z-ccc');
+    assert.equal('continuedIn' in buildSnapshot(done.paths, key), false);
+  });
 });

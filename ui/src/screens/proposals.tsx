@@ -4,7 +4,9 @@ import type { Context } from 'cordis';
 import { declaration } from '../../../src/parts/ui/screens/proposals/declaration.ts';
 import { fetchProposals, type ProposalsOverview, type ProposalsStreamEvent } from '../api';
 import { Proposals } from '../pages/Proposals';
-import { SCREEN } from '@burnex/slots';
+import { pendingProposals } from '../attention';
+import { CountBadge } from '@burnex/ui';
+import { NAV_BADGE, SCREEN, type NavBadgeProps } from '@burnex/slots';
 
 /**
  * Экран не заводит своего маршрута чтения потоком: событие `proposals`
@@ -37,6 +39,13 @@ function ProposalsScreen({
   return <Proposals overview={overview} navigate={navigate} onDecided={load} />;
 }
 
+/** Счётчик пункта меню: предложения, ждущие решения. Тихий — они ждут, но ни один прогон не держат. */
+function ProposalsBadge({ proposals }: NavBadgeProps): JSX.Element | null {
+  const count = pendingProposals(proposals);
+  return <CountBadge count={count} tone="quiet" label={count === 1 ? 'pending proposal' : 'pending proposals'} />;
+}
+
 export default function proposals(ctx: Context): void {
   ctx.slots.contribute(SCREEN, { component: ProposalsScreen, key: declaration.id });
+  ctx.slots.contribute(NAV_BADGE, { component: ProposalsBadge, key: declaration.id });
 }

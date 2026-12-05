@@ -11,6 +11,7 @@ import { UI_ROWS, UI_SHELL_ROW } from '../rows.js';
 import { NO_ROUTES, type ActiveScreen, type ApiRoutes, type ApiService, type ScreensService } from '../screens/registry.js';
 import type { ActivePluginRow } from '../plugins.js';
 import { homeRoot } from '../../../kernel/dirs.js';
+import { configProblemOf, type ConfigProblem } from '../configProblem.js';
 
 /**
  * Единственная точка получения действующего ядра демона (`ui-daemon`,
@@ -66,6 +67,8 @@ export interface DaemonKernel {
    * успешно собранный кернел либо, если ни один ещё не удался, встроенный.
    */
   readonly buildError: string | undefined;
+  /** Тот же отказ в разобранном виде: файл, место, вид — витрина не разбирает текст. */
+  readonly buildProblem: ConfigProblem | undefined;
   /**
    * Действующим стал запасной встроенный состав: сборка отказала, и ни одна
    * ещё не удавалась. Конфигурация в нём — не пользовательская (ни домашнего
@@ -168,6 +171,7 @@ export async function currentDaemonKernel(
 ): Promise<DaemonKernel> {
   const state = stateFor(kernelCache);
   let buildError: string | undefined;
+  let buildProblem: ConfigProblem | undefined;
 
   // Состав браузерных строк собирается по ходу сборки дерева, тем же
   // колбэком, что и вклад строки каркаса (`onDirectoryRow`, `LoadOptions`,
@@ -201,6 +205,7 @@ export async function currentDaemonKernel(
       // обязана открыться хотя бы затем, чтобы назвать причину (Решение 7).
       state.last = undefined;
       buildError = `Row ${UI_SHELL_ROW.id} is not applied: without it the daemon has neither a screen registry nor a route registry`;
+      buildProblem = { kind: 'other', message: buildError };
     } else {
       // Итоги приходят `undefined`, когда реестр взят из кеша (дерево совпало,
       // `loadPlugins` не звался): описывают тот же состав прежние итоги, и
@@ -217,6 +222,7 @@ export async function currentDaemonKernel(
     }
   } catch (error) {
     buildError = reasonOf(error);
+    buildProblem = configProblemOf(error);
   }
 
   // Запасное ядро остаётся отдельно от последнего успешно собранного: если
@@ -249,6 +255,7 @@ export async function currentDaemonKernel(
     screens: services?.screens.active ?? new Map(),
     api: services?.api ?? NO_ROUTES,
     buildError,
+    buildProblem,
     fallback,
   };
 }

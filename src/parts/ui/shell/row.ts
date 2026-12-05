@@ -9,6 +9,7 @@ import { proposalsStreamPayload, type ProposalsOverview } from '../proposals.js'
 import { ApiService, ScreensService, screenRow, type ApiHandler, type RequestEnv } from '../screens/registry.js';
 import { routesPayload } from '../routesFile.js';
 import type { ActiveScreen } from '../screens/registry.js';
+import type { ConfigProblem } from '../configProblem.js';
 
 const handleOverview: ApiHandler = (_req, res, env) => {
   sendJson(res, 200, env.watcher.current());
@@ -84,9 +85,9 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, env: RequestEnv
   const pushScreens = (): void => {
     screensTail = screensTail
       .then(async () => {
-        const { screens, buildError } = await env.activeScreens();
+        const { screens, buildError, buildProblem } = await env.activeScreens();
         if (closed) return;
-        const payload = screensPayload(screens, buildError);
+        const payload = screensPayload(screens, buildError, buildProblem);
         const key = JSON.stringify(payload);
         if (key === sentScreensKey) return;
         sentScreensKey = key;
@@ -188,7 +189,11 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, env: RequestEnv
  * между ними значило бы, что открытая вкладка и свежая загрузка страницы
  * видят разные составы одного и того же демона.
  */
-function screensPayload(screens: ReadonlyMap<string, ActiveScreen>, buildError: string | undefined) {
+function screensPayload(
+  screens: ReadonlyMap<string, ActiveScreen>,
+  buildError: string | undefined,
+  buildProblem?: ConfigProblem,
+) {
   return {
     screens: [...screens.values()].map(({ declaration, builtin }) => ({
       id: declaration.id,
@@ -200,11 +205,13 @@ function screensPayload(screens: ReadonlyMap<string, ActiveScreen>, buildError: 
       builtin,
     })),
     ...(buildError === undefined ? {} : { buildError }),
+    // Тот же отказ разобранным — витрина называет файл и место, не разбирая текст.
+    ...(buildProblem === undefined ? {} : { buildProblem }),
   };
 }
 
 const handleScreens: ApiHandler = (_req, res, env) => {
-  sendJson(res, 200, screensPayload(env.screens, env.buildError));
+  sendJson(res, 200, screensPayload(env.screens, env.buildError, env.buildProblem));
 };
 
 /**

@@ -1,0 +1,19 @@
+/*
+ * Главное действие экрана — залитая кнопка. У `@burnex/ui` залитого варианта
+ * `Button` нет: пока его не появилось, вид задаётся здесь одним классом для
+ * всех мест пути запуска (запуск, возобновление, отправка решения), а не
+ * своим правилом в каждом.
+ */
+.primary-action.sc-button {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+.primary-action.sc-button:hover:not(:disabled) { color: var(--primary-foreground); filter: brightness(1.08); }
+.primary-action.sc-button:focus-visible { outline-offset: 2px; }
+.primary-action.sc-button.destructive {
+  background: var(--destructive);
+  border-color: var(--destructive);
+  color: var(--destructive-foreground);
+}

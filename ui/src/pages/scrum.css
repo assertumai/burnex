@@ -6,16 +6,17 @@
  *
  * Панель деталей стоит вплотную к последней колонке, а не у края окна: доска
  * занимает ширину своих колонок и не растягивается на всё свободное место
- * (`flex: 0 1 auto`). Растянутая доска отодвигала бы панель к правому краю, и
- * между ней и карточками зияла бы пустота тем большая, чем шире монитор.
- *
- * Сжиматься доска при этом вправе: когда колонок больше, чем помещается,
- * прокручивается она, а не страница целиком, — иначе открытая панель уезжала
- * бы из виду на первом же движении к дальней колонке.
+ * (`flex: 0 1 auto`). Сжиматься доска вправе: когда колонок больше, чем
+ * помещается, прокручивается она, а не страница целиком.
  */
+.scrum-toolbar { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-4); min-width: 0; }
+.scrum-project-select { min-width: 10rem; max-width: 14rem; }
+.scrum-project-name { font-weight: 600; }
+.scrum-project-path { max-width: 32rem; color: var(--muted-foreground); font-size: var(--text-xs); }
+
 .scrum-layout {
   display: flex;
-  gap: 1rem;
+  gap: var(--space-4);
   align-items: flex-start;
   min-width: 0;
 }
@@ -24,114 +25,156 @@
 
 .scrum-board {
   display: flex;
-  gap: .8rem;
+  gap: var(--space-3);
   align-items: flex-start;
   overflow-x: auto;
-  padding-bottom: .5rem;
+  overscroll-behavior-x: contain;
+  padding-bottom: var(--space-2);
+  scrollbar-width: thin;
 }
 
 .scrum-column {
-  flex: 0 0 16.5rem;
-  background: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: .6rem;
+  flex: 0 0 17rem;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius) + 2px);
+  padding: var(--space-2);
   min-height: 8rem;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
 }
 
-.scrum-column.over { border-color: var(--ring); }
+.scrum-column.over { border-color: var(--ring); background: var(--accent); }
 
-.scrum-column-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
-.scrum-column-head h2 { font-size: .95rem; margin: 0 0 .4rem; }
-.scrum-column-note { margin: -.2rem 0 .4rem; }
-.scrum-column-body { display: flex; flex-direction: column; gap: .5rem; min-height: 3rem; }
+.scrum-column-head { display: flex; align-items: center; gap: var(--space-2); padding: .15rem .3rem var(--space-2); }
+.scrum-column-head h2 { font-size: var(--text-sm); font-weight: 600; margin: 0; color: var(--foreground); }
+.scrum-column-count {
+  min-width: 1.25rem;
+  padding: 0 .35rem;
+  border-radius: 99px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.scrum-column-note { margin: -.2rem .3rem var(--space-2); font-size: var(--text-xs); color: var(--muted-foreground); }
+.scrum-column-body { display: flex; flex-direction: column; gap: var(--space-2); min-height: 3rem; }
 
+/* Карточка: заголовок первым, слаг тихо под ним, прочее — строкой мелким кеглем. Ручка видна при наведении и фокусе. */
 .scrum-card {
+  position: relative;
+  display: flex;
+  gap: .35rem;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: .5rem .6rem;
+  padding: .55rem .65rem .55rem .35rem;
   cursor: grab;
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--duration-fast);
 }
-
-.scrum-card.dragging { cursor: grabbing; box-shadow: var(--popover-shadow); }
-.scrum-card-head { display: flex; justify-content: space-between; gap: .5rem; }
-.scrum-card-title { margin: .3rem 0 .35rem; font-size: .9rem; line-height: 1.35; }
-.scrum-card-foot { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-
-.scrum-track {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0 .4rem;
+.scrum-card:hover { border-color: var(--input); }
+[role='button']:focus-visible > .scrum-card { outline: 2px solid var(--ring); outline-offset: 1px; }
+[role='button']:focus-visible { outline: none; }
+.scrum-card-grip { flex: none; margin-top: .15rem; color: var(--muted-foreground); opacity: .35; transition: opacity var(--duration-fast); }
+.scrum-card:hover .scrum-card-grip,
+[role='button']:focus-visible .scrum-card-grip,
+.scrum-card.dragging .scrum-card-grip { opacity: 1; }
+.scrum-card-main { min-width: 0; flex: 1; }
+.scrum-card.dragging { cursor: grabbing; box-shadow: var(--shadow-2); }
+.scrum-card.selected { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+.scrum-card-title { margin: 0; font-size: var(--text-base); font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.scrum-card-slug { margin: .15rem 0 0; font-family: var(--mono); font-size: var(--text-xs); color: var(--muted-foreground); overflow-wrap: anywhere; }
+.scrum-card-foot {
+  display: flex;
+  gap: .25rem .5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
   color: var(--muted-foreground);
 }
-
-.scrum-pipelines { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
-.scrum-pipelines li { display: flex; gap: .6rem; align-items: flex-start; }
-
-.scrum-card.selected { border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+.scrum-track { padding: 0 .4rem; border: 1px solid var(--border); border-radius: 99px; }
 
 /*
  * Панель тянется мышью за правый нижний угол (`resize: both`) и помнит
- * растянутое на время вкладки: браузер пишет размер инлайновым стилем, и
- * поэтому основной размер задан `width`, а не `flex-basis`, — иначе основа
- * гибкого элемента перебила бы то, что человек только что растянул.
- *
- * Умолчание — 45rem: полторы прежних ширины, когда место есть. Когда места
- * нет, панель ужимается до 22rem (`flex-shrink: 1` при `min-width`), а
- * дальше ужимается уже доска, которая умеет прокручиваться.
+ * растянутое на время вкладки. Умолчание — 34rem; когда места нет, панель
+ * ужимается до 22rem, а дальше ужимается уже доска, которая умеет прокручиваться.
  */
 .scrum-details {
   flex: 0 1 auto;
-  width: 45rem;
+  width: 34rem;
   min-width: 22rem;
   max-width: 100%;
   position: sticky;
-  top: 1rem;
+  top: var(--space-4);
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: .8rem;
-  max-height: calc(100vh - 3rem);
+  border-radius: calc(var(--radius) + 4px);
+  padding: var(--space-4);
+  max-height: calc(100vh - 2rem);
   overflow: auto;
   resize: both;
+  box-shadow: var(--shadow-1);
 }
 
-.scrum-details-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
-.scrum-details-meta { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .4rem 0 .8rem; }
-.scrum-details-foot { display: flex; gap: .6rem; align-items: center; margin-top: 1rem; }
+.scrum-details-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-2); }
+.scrum-details-heading { min-width: 0; }
+.scrum-details-title { margin: 0; font-size: var(--text-md); font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+.scrum-details-meta {
+  display: flex;
+  gap: .3rem .75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: var(--space-3) 0 var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+.scrum-details-form { display: grid; gap: var(--space-4); }
+.scrum-details-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.scrum-details-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.scrum-details-saved { display: inline-flex; align-items: center; gap: .3rem; font-size: var(--text-sm); color: var(--status-success); }
+.scrum-needs { list-style: none; margin: -.5rem 0 0; padding: 0; display: grid; gap: .35rem; font-size: var(--text-sm); }
+.scrum-needs li { display: flex; gap: var(--space-2); align-items: center; }
 
-/* Поле панели — подпись витрины (`Label`) с полем внутри: подпись строкой над полем. */
+/* Статус без колонки: тихая строка над доской с предложением завести колонку. */
+.scrum-unplaced {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+.scrum-unplaced p { margin: 0; flex: 1; min-width: 0; }
+.scrum-unplaced-icon { flex: none; }
+
+/* Диалог «Add column»: поле названия и выбор места. */
+.scrum-dialog-body { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.scrum-place { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+/*
+ * Поле и выбор пайплайна в диалоге запуска (`components/RunLaunchDialog.tsx`
+ * берёт эти правила отсюда) и выбор места колонки.
+ */
 .scrum-field { display: block; margin-bottom: .9rem; }
 .scrum-field > span { display: block; margin-bottom: .25rem; }
-.scrum-field .sc-input { color: var(--foreground); }
+.scrum-field .sc-input { color: var(--foreground); width: 100%; min-width: 0; font-size: .95rem; padding: .4rem .55rem; }
+.scrum-field textarea.sc-input { resize: vertical; line-height: 1.45; min-height: 7rem; }
 
-/*
- * Поля панели крупнее общих: `.sc-input` рассчитан на строку фильтра, где
- * значение — слово, а здесь в поле лежат абзацы `why` и `done_when`, которые
- * человек читает и правит. Размер задан здесь, а не в `@burnex/ui`: общий
- * компонент остаётся прежним для всех прочих мест витрины.
- */
-.scrum-field .sc-input {
-  width: 100%;
-  min-width: 0;
-  font-size: .95rem;
-  padding: .4rem .55rem;
-}
-
-.scrum-field textarea.sc-input {
-  resize: vertical;
-  line-height: 1.45;
-  min-height: 7rem;
-}
-
-/* Выбор пайплайна в диалоге запуска: имя крупно, файл и состав — под ним. */
+.scrum-pipelines { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.scrum-pipelines li { display: flex; gap: .6rem; align-items: flex-start; }
 .scrum-pipeline { display: flex; gap: .55rem; align-items: flex-start; cursor: pointer; }
-/*
- * Переключатель остаётся переключателем: общее правило витрины задаёт полям
- * ввода `min-width: 14rem` (`styles.css`), и без снятия ширины радиокнопка
- * растягивалась бы в полосу на весь диалог.
- */
+/* Переключатель остаётся переключателем: общее правило полей ввода задаёт им ширину. */
 .scrum-pipeline input[type='radio'] {
   min-width: 0;
   width: auto;
@@ -143,22 +186,17 @@
 .scrum-pipeline-name { font-weight: 600; }
 .scrum-pipeline-error { color: var(--status-failed); }
 
-/* Выбор проекта над доской: короткое имя в меню, полный путь рядом моноширинной строкой. */
-.scrum-project-select { max-width: 14rem; }
-.scrum-project-path { overflow-wrap: anywhere; }
-
-/* Статус без колонки: полоса над доской с предложением завести колонку. */
-.scrum-unplaced {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .8rem;
-  margin: .5rem 0;
-  padding: .5rem .8rem;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
+/*
+ * Узкое окно: колонки прокручиваются внутри доски, а не страница; панель
+ * деталей встаёт под доской во всю ширину.
+ */
+@media (max-width: 48rem) {
+  .scrum-layout { flex-direction: column; }
+  .scrum-layout > .scrum-board { width: 100%; max-width: 100%; }
+  .scrum-board { scroll-snap-type: x proximity; }
+  .scrum-column { flex-basis: min(17rem, 82vw); scroll-snap-align: start; }
+  .scrum-details { position: static; width: 100%; min-width: 0; max-height: none; resize: none; }
+  .scrum-details-row { grid-template-columns: 1fr; }
+  .scrum-unplaced { flex-wrap: wrap; }
 }
 
-.scrum-unplaced p {
-  margin: 0;
-}

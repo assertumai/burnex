@@ -7,7 +7,7 @@ import type { AnchorKind, TreeAnchorer } from './types.js';
 
 export type { Anchor, AnchorComparison, AnchorKind, TreeAnchorer } from './types.js';
 export { restorable, sameAnchor } from './types.js';
-export { isGitWorktree } from './git.js';
+export { isGitWorktree, sharesRepository } from './git.js';
 export { loadIgnoreRules } from './ignore.js';
 export type { CompositeAnchorId, CompositeCompositionCheck } from './composite.js';
 export { checkCompositeComposition, splitCompositeAnchorId } from './composite.js';

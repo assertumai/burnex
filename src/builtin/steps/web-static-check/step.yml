@@ -1,0 +1,40 @@
+version: 1
+kind: step
+name: web-static-check
+description: >-
+  Статическая проверка веб-сборки без браузера: входная страница, meta
+  viewport, локальные ссылки на ресурсы, адреса машины разработчика
+  (file://, localhost), разбираемость JSON и бюджет размера.
+file: ./main.mjs
+params:
+  type: object
+  properties:
+    dir:
+      type: string
+      description: Каталог сборки относительно рабочего дерева работы.
+    entry:
+      type: string
+      default: index.html
+      description: Входная страница относительно dir.
+    max_total_kb:
+      type: number
+      default: 5120
+      description: Бюджет размера всей сборки, КБ.
+    require_lang:
+      type: boolean
+      default: false
+      description: Отсутствие атрибута lang у <html> — ошибка, а не замечание.
+    allow_external:
+      type: boolean
+      default: true
+      description: false — ссылка страницы на внешний адрес (CDN, шрифты) — ошибка; для сборки, работающей без сети.
+    report:
+      type: string
+      description: Путь в рабочем дереве, куда положить сводку JSON (для until.check и гейта).
+    fail_on_findings:
+      type: boolean
+      default: true
+      description: Завершать шаг отказом, если найдена хоть одна ошибка.
+  required: [dir]
+  additionalProperties: false
+output_schema: ./output.schema.json

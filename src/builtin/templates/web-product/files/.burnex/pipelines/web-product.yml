@@ -1,0 +1,501 @@
+# От промпта до готового веб-продукта: игра, лендинг или небольшое
+# приложение одной страницей, которое работает на телефоне, планшете и
+# десктопе на нескольких языках. Руководство — docs/web-product.md в
+# репозитории burnex.
+#
+#   burnex run .burnex/pipelines/web-product.yml --input prompt="три в ряд про котиков" --input langs=en,ru
+#   burnex run .burnex/pipelines/web-product.yml --input prompt="…" --input autopilot=true   # без гейтов
+#
+# Стадии: концепция → согласование концепции → дизайн спором трёх ролей →
+# план контента → реализация до зелёных статических проверок → локализация
+# по языкам параллельно → проходы QA (браузер × экраны × языки, свежие ревьюеры,
+# починка) → приёмка человеком на живом превью → упаковка. Разбор отказа —
+# отдельной работой в конце.
+#
+# Правило шаблона: «готово» подтверждает движок. Каждая проверка — шаг,
+# который исполняет движок, со сводкой JSON; слова агента доказательством не
+# считаются.
+#
+# Перед первым запуском: git commit (дерево прогона строится от HEAD) и
+# Playwright в проекте для браузерной проверки —
+#   npm i -D playwright && npx playwright install chromium
+# — либо --input skip_browser=true (пропуск честно виден в сводке QA).
+
+version: 1
+kind: pipeline
+name: web-product
+
+inputs:
+  prompt:
+    type: text
+    required: true
+    description: Что сделать — одной-двумя фразами
+    example: Три в ряд про котиков, уровни по минуте, без рекламы
+  langs:
+    type: string
+    default: "en"
+    description: Языки интерфейса через запятую
+    example: en,ru,es
+  base_lang:
+    type: string
+    default: "en"
+    description: Язык, на котором пишутся исходные строки
+  out:
+    type: string
+    default: "product"
+    description: Каталог сборки в рабочем дереве
+  qa_rounds:
+    type: int
+    default: 3
+    min: 1
+    max: 10
+    description: Предел проходов QA (проверка, ревью, починка)
+  autopilot:
+    type: bool
+    default: false
+    description: Без гейтов человека — прогон идёт до конца сам
+  skip_browser:
+    type: bool
+    default: false
+    description: Без браузерной проверки Playwright (пропуск виден в сводке QA)
+
+# Отдельное дерево прогона: checkout не трогается, результат — burnex apply.
+workspace: { mode: worktree }
+
+# Экземпляры матрицы локализации идут параллельно, каждый в своём дереве;
+# остальные стадии связаны needs и идут по очереди.
+concurrency: 4
+
+# Средний уровень моделей по умолчанию; глубокий — там, где решается, что
+# строить, быстрый — где работа механическая.
+model_tier: balance
+
+# Потолок всего прогона. Ожидание решения человека во wallclock не входит.
+budget:
+  cost: $60
+  wallclock: 4h
+
+loops:
+  # Человек может вернуть концепцию с комментарием; следующий проход
+  # концепции читает его файлом design/feedback.md.
+  concept-rounds:
+    jobs: [concept, concept-gate, concept-feedback]
+    while: "jobs.concept-feedback.status == 'success'"
+    max_iterations: 3
+    cost: 4
+
+  # Проходы QA: проверки движком → ревью → починка. Ещё проход, пока
+  # починка что-то правила: исправление, которое никто не перепроверил,
+  # зелёным не считается, поэтому починка на последнем проходе — отказ цикла.
+  qa:
+    jobs: [qa-check, qa-review, qa-fix]
+    while: "jobs.qa-fix.status == 'success'"
+    max_iterations: ${inputs.qa_rounds}
+    cost: 25
+    wallclock: 2h
+
+  # Приёмка: «доработать» с комментарием ведёт через polish обратно к гейту.
+  acceptance-rounds:
+    jobs: [acceptance, polish]
+    while: "jobs.polish.status == 'success'"
+    max_iterations: 5
+    cost: 15
+
+jobs:
+  # --- 1. Концепция ----------------------------------------------------------
+  # Одна строка промпта — ещё не продукт. Бриф фиксирует, для кого он, что в
+  # нём главное и как поймём, что получилось; все следующие стадии сверяются
+  # с ним.
+  concept:
+    description: Бриф продукта из промпта
+    output: { from: brief }
+    steps:
+      - id: brief
+        model_tier: deep
+        prompt: file:../web-product/prompts/concept.md
+        output_schema: ../web-product/schemas/brief.json
+        # Только чтение: на этой стадии агент думает, а не пишет файлы.
+        permissions: { allow: [Read, Glob, Grep], enforce: strict }
+        timeout: 15m
+        budget: { tokens: 400k }
+      - id: render
+        script: ../web-product/scripts/brief-md.mjs
+        input: { brief: "${steps.brief.output}", path: design/brief.md }
+        timeout: 1m
+
+  # --- 2. Согласование концепции ------------------------------------------
+  # Дешевле всего поправить продукт до первой строки кода. С autopilot гейт
+  # пропускается, и прогон идёт без человека.
+  concept-gate:
+    description: Человек принимает бриф, просит переделать или отклоняет
+    needs: [concept]
+    if: "not inputs.autopilot"
+    output: { from: ask }
+    steps:
+      - id: ask
+        decision:
+          prompt: "Концепция «${jobs.concept.output.title}»: ${jobs.concept.output.pitch} — строим?"
+          outcomes:
+            approve: { effect: continue, label: Строим }
+            redo: { effect: continue, label: Переделать }
+            reject: { effect: reject, label: Отклонить }
+          show:
+            - file: design/brief.md
+              title: Бриф
+
+  concept-feedback:
+    description: Комментарий к концепции — файлом для следующего прохода
+    needs: [concept-gate]
+    if: "jobs.concept-gate.output.outcome == 'redo'"
+    steps:
+      - id: note
+        script: ../web-product/scripts/feedback.mjs
+        input: { path: design/feedback.md, stage: concept, decision: "${jobs.concept-gate.output}" }
+        timeout: 1m
+
+  # --- 3. Дизайн спором ------------------------------------------------------
+  # Три роли (продукт/геймдизайн, мобильный UX, инженер) предлагают
+  # независимо и спорят по точкам решения; агрегатор сводит проектный
+  # документ. Состав — .burnex/discussion-strategies/web-product-design.yml.
+  design:
+    description: Проектный документ из спора трёх ролей
+    # Все три: гейт и запись комментария бывают пропущены, а пропуск
+    # единственной зависимости пропустил бы и дизайн, и всё ниже.
+    needs: [concept, concept-gate, concept-feedback]
+    output: { from: debate }
+    steps:
+      - id: debate
+        discuss: web-product-design
+        prompt: file:../web-product/prompts/design.md
+        output_schema: burnex:design-doc
+        permissions: { allow: [Read, Glob, Grep], enforce: strict }
+        timeout: 40m
+        budget: { tokens: 2500k }
+
+  # --- 4. План контента --------------------------------------------------------
+  # Экраны, уровни/разделы и все строки интерфейса — данными, а не кодом:
+  # схему проверяет движок, файлы пишет скрипт, а реализация и переводы
+  # опираются на один источник.
+  content:
+    description: Экраны, единицы контента и строки базового языка — данными
+    needs: [design]
+    output: { from: plan }
+    steps:
+      - id: design-doc
+        run: [sh, -c, 'mkdir -p design && node "$BURNEX_BIN" render design "$BURNEX_ARTIFACTS/design.json" --format openspec --out design/design.md']
+        timeout: 2m
+        expect: [{ exit_code: 0 }, { file_exists: design/design.md }]
+      - id: plan
+        prompt: file:../web-product/prompts/content.md
+        output_schema: ../web-product/schemas/content.json
+        permissions: { allow: [Read, Glob, Grep], enforce: strict }
+        timeout: 20m
+        budget: { tokens: 600k }
+      - id: write
+        script: ../web-product/scripts/write-json.mjs
+        input:
+          files:
+            - { path: "${inputs.out}/data/content.json", value: "${steps.plan.output.content}" }
+            - { path: "${inputs.out}/locales/${inputs.base_lang}.json", value: "${steps.plan.output.strings}" }
+        timeout: 1m
+
+  # --- 5. Реализация -----------------------------------------------------------
+  # Агент строит продукт в каталоге out; заход повторяется, пока статическая
+  # проверка движка не станет зелёной — её находки приходят агенту следующим
+  # заходом.
+  implement:
+    description: Продукт в каталоге out — до зелёной статической проверки
+    needs: [content]
+    output: { from: build }
+    budget: { cost: $12, wallclock: 90m }
+    env: { QA_REPORTS: .burnex-qa/static.json }
+    until:
+      max_iterations: 4
+      check:
+        - script: ../web-product/scripts/report-ok.mjs
+    steps:
+      - id: build
+        prompt: file:../web-product/prompts/implement.md
+        output_schema: ../web-product/schemas/implement.json
+        # Словарь permissions.mode бэкендовый: acceptEdits у Claude Code, у
+        # Codex — workspace-write.
+        permissions: { mode: acceptEdits }
+        timeout: 45m
+        budget: { tokens: 6M }
+        expect:
+          - changed_only: ["${inputs.out}/**", "design/**"]
+      - id: static
+        uses: web-static-check
+        with:
+          dir: ${inputs.out}
+          allow_external: false
+          report: .burnex-qa/static.json
+          fail_on_findings: false
+        timeout: 2m
+
+  # --- 6. Локализация ----------------------------------------------------------
+  # Матрица: один экземпляр на язык (localize-ru, localize-es…), каждый в
+  # своём дереве от реализации и пишет только свой файл — поэтому языки идут
+  # параллельно и при слиянии не сталкиваются. Базовый язык уже написан
+  # планом контента.
+  localize:
+    description: Файл строк одного языка
+    matrix:
+      lang: ${inputs.langs}
+    needs: [implement]
+    workspace: { tree: own }
+    if: "'${matrix.lang}' != '${inputs.base_lang}'"
+    output: { from: translate }
+    steps:
+      - id: translate
+        model_tier: fast
+        prompt: file:../web-product/prompts/localize.md
+        output_schema: ../web-product/schemas/localize.json
+        permissions: { mode: acceptEdits }
+        timeout: 15m
+        budget: { tokens: 600k }
+        expect:
+          - file_exists: "${inputs.out}/locales/${matrix.lang}.json"
+          - changed_only: ["${inputs.out}/locales/${matrix.lang}.json"]
+
+  # Файлы языков сливаются в основное дерево, затем движок сверяет все языки
+  # с базовым: ключи, пустые строки, подстановки.
+  i18n:
+    description: Слияние языков и паритет файлов локализации
+    needs: [implement, localize]
+    steps:
+      - id: merge
+        merge_trees: { from: [localize] }
+      - id: parity
+        uses: i18n-parity
+        with:
+          dir: ${inputs.out}/locales
+          base: ${inputs.base_lang}
+          langs: ${inputs.langs}
+        timeout: 1m
+
+  # --- 7. Проходы QA -----------------------------------------------------------
+  # Проверки исполняет движок на живом превью: статика, паритет языков и
+  # браузер (телефон вертикально и горизонтально, планшет, десктоп × языки,
+  # снимок на каждое сочетание). Работа не падает на находках — их чинит
+  # qa-fix; итог прохода — выход summary.
+  qa-check:
+    description: Проверки движком — статика, языки, браузер × экраны
+    needs: [i18n]
+    output: { from: summary }
+    services:
+      preview:
+        run: [node, .burnex/web-product/scripts/serve.mjs, "${inputs.out}"]
+        port: auto
+        env: { PORT: "${service.port}" }
+        ready: { http: "${service.url}/", timeout: 30s }
+    steps:
+      - id: static
+        uses: web-static-check
+        with: { dir: "${inputs.out}", allow_external: false, report: .burnex-qa/static.json, fail_on_findings: false }
+        timeout: 2m
+      - id: parity
+        uses: i18n-parity
+        with:
+          dir: ${inputs.out}/locales
+          base: ${inputs.base_lang}
+          langs: ${inputs.langs}
+          report: .burnex-qa/i18n.json
+          fail_on_findings: false
+        timeout: 1m
+      - id: browser
+        uses: browser-check
+        with:
+          url: ${services.preview.url}
+          locales: ${inputs.langs}
+          shots_dir: .burnex-qa/shots
+          report: .burnex-qa/browser.json
+          skip: ${inputs.skip_browser}
+          fail_on_findings: false
+        timeout: 10m
+      - id: summary
+        script: ../web-product/scripts/qa-summary.mjs
+        input:
+          reports: { static: .burnex-qa/static.json, i18n: .burnex-qa/i18n.json, browser: .burnex-qa/browser.json }
+          markdown: .burnex-qa/summary.md
+          history: .burnex-qa/history
+          clear: [.burnex-qa/review.json]
+        output_schema: ../web-product/schemas/qa.json
+        timeout: 1m
+
+  # Свежие ревьюеры — отдельные сессии, не видевшие реализацию: продукт,
+  # мобильный UX и код. Ревью сломанной сборки — пустая трата: оно идёт, только
+  # когда проверки движка зелёные. Состав —
+  # .burnex/review-strategies/web-product-qa.yml.
+  qa-review:
+    description: Ревью свежими агентами по снимкам и коду
+    needs: [qa-check]
+    if: "jobs.qa-check.output.failures == 0"
+    output: { from: review }
+    steps:
+      - id: review
+        review: web-product-qa
+        prompt: file:../web-product/prompts/review.md
+        output_schema: ../web-product/schemas/review.json
+        permissions: { allow: [Read, Glob, Grep], enforce: strict }
+        timeout: 30m
+        budget: { tokens: 2M }
+      # Находки — файлом: починка этого прохода и ревьюеры следующего читают
+      # их из дерева, опубликованный выход между проходами сбрасывается.
+      - id: keep
+        script: ../web-product/scripts/write-json.mjs
+        input: { files: [{ path: .burnex-qa/review.json, value: "${steps.review.output}" }] }
+        timeout: 1m
+
+  qa-fix:
+    description: Починка по находкам проверок и ревью
+    needs: [qa-check, qa-review]
+    if: "jobs.qa-check.output.failures > 0 or jobs.qa-review.output.verdict == 'changes_requested'"
+    steps:
+      - id: fix
+        prompt: file:../web-product/prompts/fix.md
+        permissions: { mode: acceptEdits }
+        timeout: 40m
+        budget: { tokens: 4M }
+        # Починку перепроверяет следующий проход; здесь — только границы и то,
+        # что сборка не исчезла.
+        expect:
+          - file_exists: "${inputs.out}/index.html"
+          - changed_only: ["${inputs.out}/**", "design/**"]
+
+  # --- 8. Приёмка человеком ----------------------------------------------------
+  # Человек решает, видя продукт: снимки экранов, живое превью по ссылке,
+  # сводку QA и изменения. «Доработать» с комментарием — проход через polish;
+  # с autopilot гейт пропускается.
+  acceptance:
+    description: Человек принимает продукт на живом превью
+    needs: [qa-check, qa-fix]
+    if: "not inputs.autopilot"
+    output: { from: ship }
+    services:
+      preview:
+        run: [node, .burnex/web-product/scripts/serve.mjs, "${inputs.out}"]
+        port: auto
+        env: { PORT: "${service.port}" }
+        ready: { http: "${service.url}/", timeout: 30s }
+    steps:
+      - id: ship
+        decision:
+          prompt: "«${jobs.concept.output.title}» готов к приёмке. Превью: ${services.preview.url} — отгружаем?"
+          outcomes:
+            ship: { effect: continue, label: Отгрузить }
+            again: { effect: continue, label: Доработать }
+            reject: { effect: reject, label: Отклонить }
+          show:
+            - image: .burnex-qa/shots/*.png
+              title: Экраны
+            - link: ${services.preview.url}
+              title: Открыть превью
+            - file: .burnex-qa/summary.md
+              title: Сводка QA
+            - diff: true
+
+  polish:
+    description: Доработка по комментарию человека и перепроверка
+    needs: [acceptance]
+    if: "jobs.acceptance.output.outcome == 'again'"
+    budget: { cost: $6, wallclock: 1h }
+    env: { QA_REPORTS: ".burnex-qa/static.json,.burnex-qa/browser.json" }
+    services:
+      preview:
+        run: [node, .burnex/web-product/scripts/serve.mjs, "${inputs.out}"]
+        port: auto
+        env: { PORT: "${service.port}" }
+        ready: { http: "${service.url}/", timeout: 30s }
+    until:
+      max_iterations: 3
+      check:
+        - script: ../web-product/scripts/report-ok.mjs
+    steps:
+      - id: note
+        script: ../web-product/scripts/feedback.mjs
+        input: { path: design/feedback.md, stage: acceptance, decision: "${jobs.acceptance.output}" }
+        timeout: 1m
+      - id: apply
+        prompt: file:../web-product/prompts/polish.md
+        permissions: { mode: acceptEdits }
+        timeout: 40m
+        budget: { tokens: 4M }
+        expect:
+          - changed_only: ["${inputs.out}/**", "design/**"]
+      - id: static
+        uses: web-static-check
+        with: { dir: "${inputs.out}", allow_external: false, report: .burnex-qa/static.json, fail_on_findings: false }
+        timeout: 2m
+      - id: browser
+        uses: browser-check
+        with:
+          url: ${services.preview.url}
+          locales: ${inputs.langs}
+          shots_dir: .burnex-qa/shots
+          report: .burnex-qa/browser.json
+          skip: ${inputs.skip_browser}
+          fail_on_findings: false
+        timeout: 10m
+      - id: summary
+        script: ../web-product/scripts/qa-summary.mjs
+        input:
+          reports: { static: .burnex-qa/static.json, browser: .burnex-qa/browser.json }
+          markdown: .burnex-qa/summary.md
+          history: .burnex-qa/history
+        timeout: 1m
+
+  # --- 9. Упаковка -------------------------------------------------------------
+  # Архив сборки и REPORT.md — в каталог артефактов прогона; код — в дереве
+  # прогона, на checkout его кладёт burnex apply.
+  package:
+    description: Архив сборки и отчёт о поставке
+    needs: [qa-check, acceptance, polish]
+    output: { from: report }
+    steps:
+      - id: report
+        model_tier: fast
+        prompt: file:../web-product/prompts/report.md
+        output_schema: ../web-product/schemas/report.json
+        permissions: { mode: acceptEdits }
+        timeout: 10m
+        budget: { tokens: 400k }
+        expect:
+          - file_exists: REPORT.md
+          - changed_only: [REPORT.md]
+      - id: pack
+        run:
+          - sh
+          - -c
+          - |
+            set -e
+            tar -czf "$BURNEX_ARTIFACTS/$1.tar.gz" -C "$2" .
+            cp REPORT.md "$BURNEX_ARTIFACTS/REPORT.md"
+            node "$BURNEX_BIN" data --run set result "Сборка: $BURNEX_ARTIFACTS/$1.tar.gz · отчёт: REPORT.md · код: burnex apply $BURNEX_RUN_ID"
+          - pack
+          - ${jobs.concept.output.slug}
+          - ${inputs.out}
+        timeout: 2m
+        expect: [{ exit_code: 0 }]
+
+  # --- 10. Разбор отказа -------------------------------------------------------
+  # Только при отказе: что сломалось, почему и как продолжить. Освобождена от
+  # потолка прогона — иначе после остановки по бюджету объяснять было бы
+  # некому; свой бюджет маленький.
+  triage:
+    description: Разбор отказа и как продолжить
+    needs: all
+    on: failure
+    budget_exempt: true
+    budget: { cost: $1, wallclock: 10m }
+    steps:
+      - id: status
+        run: [sh, -c, 'mkdir -p .burnex-qa && node "$BURNEX_BIN" status "$BURNEX_RUN_ID" > .burnex-qa/status.txt 2>&1 || true']
+        timeout: 1m
+      - id: explain
+        model_tier: fast
+        prompt: file:../web-product/prompts/triage.md
+        output_schema: ../web-product/schemas/triage.json
+        permissions: { allow: [Read, Glob, Grep], enforce: strict }
+        timeout: 8m
+        budget: { tokens: 300k }
