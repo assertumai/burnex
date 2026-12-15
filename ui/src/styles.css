@@ -727,6 +727,20 @@ button.tokens {
 .node { cursor: pointer; }
 .edge { fill: none; stroke: var(--border); stroke-width: 1.5; }
 .edge.blocking { stroke: var(--status-failed); stroke-dasharray: 4 3; }
+/* Метка прохода цикла в узле графа: неудача (exhausted) — цветом отказа.
+   Здесь, а не в стилях страницы прогона: граф с циклами есть и на «Pipelines». */
+.node text.loop-label { fill: var(--muted-foreground); font-size: 10px; font-family: var(--mono); }
+.node text.loop-label.failed { fill: var(--status-failed); }
+/* Рамка цикла по группе работ — фон под узлами: пунктир, имя цикла в шапке,
+   обратное ребро со стрелкой к первому участнику. Цвет — по статусу цикла. */
+.loop-frame rect { fill: none; stroke: var(--muted-foreground); stroke-dasharray: 5 4; stroke-width: 1.2; }
+.loop-frame text { fill: var(--muted-foreground); font-size: 10px; font-family: var(--mono); }
+.loop-frame .loop-back { fill: none; stroke: var(--muted-foreground); stroke-width: 1.5; }
+.loop-frame marker path, #loop-arrow path { fill: var(--muted-foreground); }
+.loop-frame.status-running rect, .loop-frame.status-running .loop-back { stroke: var(--status-running); }
+.loop-frame.status-success rect, .loop-frame.status-success .loop-back { stroke: var(--status-success); }
+.loop-frame.failed rect, .loop-frame.failed .loop-back { stroke: var(--status-failed); }
+.loop-frame.failed text { fill: var(--status-failed); }
 
 .job { border-top: 1px solid var(--border); padding: .7rem 0; }
 .job:first-child { border-top: none; }

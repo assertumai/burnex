@@ -20,7 +20,7 @@ import type { AgentSelectionConfig } from '../pipeline/config/agentSelections.js
 import type { AgentPolicy } from '../pipeline/config/schema.js';
 import { stepsMissingExternal } from '../pipeline/run/shadow.js';
 import { hasStepExecutor } from '../pipeline/contract.js';
-import { layoutJobs, type JobGraph } from './graph.js';
+import { layoutJobs, type GraphLoop, type JobGraph } from './graph.js';
 import { paramViews, type StepParamView } from './steps.js';
 import { homeRoot } from '../../kernel/dirs.js';
 
@@ -476,6 +476,7 @@ function toView(
 ): PipelineView {
   const name = ctx.agentEntryName;
   const jobs = pipeline.jobs.map((job) => toJobView(job, name, ctx));
+  const loops = definedLoops(pipeline);
   // Запись пайплайна не действует, если раскрытие назвало её среди записей без
   // действия: на уровне пайплайна «хотя бы на одном шаге» — единственный честный
   // счёт. Причина различает «проиграла документу» и «шагов, которым она могла бы
@@ -508,14 +509,33 @@ function toView(
     envNames: Object.keys(pipeline.env),
     shadow: shadowReadiness(pipeline),
     graph: layoutJobs(
-      jobs.map((job) => ({
-        id: job.id,
-        needs: job.needs,
-        on: job.on,
-        ...(job.if === undefined ? {} : { if: job.if }),
-      })),
+      jobs.map((job) => {
+        const loop = loops.get(job.id);
+        return {
+          id: job.id,
+          needs: job.needs,
+          on: job.on,
+          ...(job.if === undefined ? {} : { if: job.if }),
+          ...(loop === undefined ? {} : { loop }),
+        };
+      }),
     ),
   };
+}
+
+/**
+ * Циклы по группе работ на графе по определению: прогона нет, поэтому у цикла
+ * ни одного прохода и статус «ожидает» — та же форма, что у графа прогона до
+ * первого прохода. Узел каждого участника несёт свой цикл, рамку по ним
+ * рисует граф.
+ */
+function definedLoops(pipeline: Pick<Pipeline, 'loops'>): ReadonlyMap<string, GraphLoop> {
+  const byJob = new Map<string, GraphLoop>();
+  for (const loop of pipeline.loops) {
+    const view: GraphLoop = { id: loop.id, iterations: 0, maxIterations: loop.maxIterations, status: 'pending' };
+    for (const id of loop.jobs) byJob.set(id, view);
+  }
+  return byJob;
 }
 
 function shadowReadiness(pipeline: Pick<Pipeline, 'jobs'>): PipelineView['shadow'] {

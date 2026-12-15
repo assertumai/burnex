@@ -289,3 +289,41 @@ jobs:
     assert.equal(view?.agentEntry?.mark, 'loses_to_document');
   });
 });
+
+describe('ui-graph-loop-frame: циклы на графе по определению', () => {
+  it('участники цикла несут его в узлах графа: ни одного прохода, статус pending', async () => {
+    const { runsRoot, projectRoot, home } = bed();
+    write(
+      projectRoot,
+      'loops.yml',
+      `kind: pipeline
+name: looped
+loops:
+  review-fix:
+    jobs: [review, fix]
+    max_iterations: 2
+jobs:
+  build:
+    steps: [{ id: a, run: [echo, ok] }]
+  review:
+    needs: [build]
+    steps: [{ id: a, run: [echo, ok] }]
+  fix:
+    needs: [review]
+    steps: [{ id: a, run: [echo, ok] }]
+`,
+    );
+    const { config } = resolveConfig({ cwd: home, home, projectPath: null });
+
+    const view = (await buildPipelines(runsRoot, config, { home })).pipelines.find((entry) =>
+      entry.file.endsWith('loops.yml'),
+    );
+
+    assert.equal(view?.error, undefined);
+    const nodes = new Map((view?.graph?.nodes ?? []).map((item) => [item.id, item]));
+    const loop = { id: 'review-fix', iterations: 0, maxIterations: 2, status: 'pending' };
+    assert.deepEqual(nodes.get('review')?.loop, loop);
+    assert.deepEqual(nodes.get('fix')?.loop, loop);
+    assert.equal(nodes.get('build')?.loop, undefined);
+  });
+});
