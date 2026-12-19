@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 
+import { describeError } from '../../../kernel/crashLog.js';
 import type { DaemonPaths, DaemonRecord } from './daemon.js';
 
 /**
@@ -28,11 +29,6 @@ export interface ExitLogOptions {
   readonly now?: () => Date;
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof Error) return error.stack ?? `${error.name}: ${error.message}`;
-  return String(error);
-}
-
 export function installExitLog(options: ExitLogOptions): void {
   const proc = options.proc ?? (process as unknown as ExitLogProcess);
   const now = options.now ?? (() => new Date());
@@ -49,6 +45,8 @@ export function installExitLog(options: ExitLogOptions): void {
 
   for (const signal of STOP_SIGNALS) {
     proc.on(signal, () => {
+      // Своя остановка оставляет строкой выше «останавливается командой …»
+      // (`noteStopRequest`); без неё сигнал послан посторонним процессом.
       note(`демон остановлен сигналом ${signal}`);
       // Сигнал посылается себе повторно уже без обработчика: процесс
       // завершается так же, как завершился бы без этой записи.
@@ -79,12 +77,31 @@ export function installExitLog(options: ExitLogOptions): void {
  */
 export function noteOrphanDaemon(paths: DaemonPaths, record: DaemonRecord, now: Date = new Date()): void {
   const started = record.started_at === '' ? '' : `, запущен ${record.started_at}`;
-  const line =
+  appendNote(
+    paths,
     `${now.toISOString()} прежний демон (процесс ${record.pid}${started}) завершён не командой burnex down; ` +
-    'если выше нет строки о причине — SIGKILL, нехватка памяти или перезагрузка';
+      'если выше нет строки о причине — SIGKILL, нехватка памяти или перезагрузка',
+  );
+}
+
+/**
+ * Отметить в логе, что демон останавливает сам инструмент.
+ *
+ * Отправителя сигнала процесс узнать не может, и `SIGTERM` от `burnex down`
+ * неотличим в логе от `SIGTERM` постороннего процесса. Строка перед сигналом
+ * различает их: «остановлен сигналом SIGTERM» без неё — сигнал послан извне.
+ */
+export function noteStopRequest(paths: DaemonPaths, record: DaemonRecord, by: string, now: Date = new Date()): void {
+  appendNote(
+    paths,
+    `${now.toISOString()} демон (процесс ${record.pid}) останавливается командой ${by}, процесс ${process.pid}`,
+  );
+}
+
+function appendNote(paths: DaemonPaths, line: string): void {
   try {
     appendFileSync(paths.logFile, `${line}\n`, { mode: 0o600 });
   } catch {
-    // Пометка справочная: её отсутствие не должно мешать поднять новый демон.
+    // Пометка справочная: её отсутствие не должно мешать ни остановке, ни запуску.
   }
 }

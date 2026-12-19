@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { installCrashLog, recordCrash } from './kernel/crashLog.js';
+import { installResourceLog } from './kernel/resourceLog.js';
 import { run } from './parts/cli/main.js';
 
 /**
@@ -17,9 +19,13 @@ function readStdin(): Promise<string> {
   });
 }
 
+installCrashLog();
+installResourceLog();
+
 process.exitCode = await run(process.argv.slice(2), {
   out: (line) => process.stdout.write(`${line}\n`),
   err: (line) => process.stderr.write(`${line}\n`),
   cwd: process.cwd(),
   readStdin,
+  onInternalError: (error) => recordCrash('внутренняя ошибка', error),
 });
