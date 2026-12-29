@@ -38,16 +38,23 @@ function mainRootOfWorktree(gitFile: string): string | undefined {
  * дорожки продолжало бы регистрироваться как отдельный проект.
  */
 export function findProjectRoot(from: string): string {
+  const checkout = findCheckoutRoot(from);
+  const gitPath = join(checkout, '.git');
+  if (!existsSync(gitPath) || statSync(gitPath).isDirectory()) return checkout;
+  const mainRoot = mainRootOfWorktree(gitPath);
+  return mainRoot !== undefined && existsSync(mainRoot) ? realpathSync(mainRoot) : checkout;
+}
+
+/**
+ * Корень рабочего дерева, где лежит `from`: то же, что `findProjectRoot`, но
+ * линкованный worktree остаётся собой. Отсюда читаются определения — шаги,
+ * скрипты, пакеты: пайплайн, правленный в дереве дорожки, ссылается на шаги
+ * того же дерева, которых в основном репозитории ещё нет.
+ */
+export function findCheckoutRoot(from: string): string {
   let current = realpathSync(from);
   for (;;) {
-    const gitPath = join(current, '.git');
-    if (existsSync(gitPath)) {
-      if (statSync(gitPath).isDirectory()) return current;
-      const mainRoot = mainRootOfWorktree(gitPath);
-      if (mainRoot !== undefined && existsSync(mainRoot)) return realpathSync(mainRoot);
-      return current;
-    }
-    if (existsSync(join(cabinetDir(current), 'config.yml'))) return current;
+    if (existsSync(join(current, '.git')) || existsSync(join(cabinetDir(current), 'config.yml'))) return current;
 
     const parent = dirname(current);
     if (parent === current || parent === parsePath(current).root) return realpathSync(from);

@@ -22,7 +22,7 @@ import { makeProject, MINIMAL_PIPELINE, withHome, type Project } from './helpers
  * что называет комментарий у `COMMAND_ROWS` (`src/parts/cli/rows.ts`).
  */
 const DOMAIN_COMMAND_NAMES = new Set([
-  'run', 'resume', 'lint', 'status', 'logs', 'optimize', 'diff', 'decide', 'usage',
+  'run', 'resume', 'lint', 'status', 'logs', 'diff', 'decide', 'usage',
   'context', 'schema', 'gc', 'apply', 'propose', 'backlog', 'knowledge',
   'merge-lanes', 'assert-clean', 'project',
 ]);

@@ -4,15 +4,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { installCrashLog, recordCrash, type CrashLogProcess } from '../src/kernel/crashLog.js';
+import { installCrashLog, recordCrash, safeArgs, type CrashLogProcess } from '../src/kernel/crashLog.js';
 import { tempDir } from './tmp.js';
 
 const NOW = new Date('2026-12-19T12:00:00.000Z');
-const HEAD = '2026-12-19T12:00:00.000Z burnex run pipeline.yml (процесс 4242, каталог /work) упал';
+const HEAD = '2026-12-19T12:00:00.000Z burnex run --env --input (процесс 4242, каталог /work) упал';
 
 class FakeProcess extends EventEmitter {
   readonly pid = 4242;
-  readonly argv = ['node', '/bin/burnex', 'run', 'pipeline.yml'];
+  // Значения аргументов в журнал не попадают: в них бывают секреты.
+  readonly argv = ['node', '/bin/burnex', 'run', 'pipeline.yml', '--env', 'TOKEN=секрет', '--input=key=секрет'];
   cwd(): string {
     return '/work';
   }
@@ -45,6 +46,12 @@ describe('журнал падений', () => {
       readFileSync(file, 'utf8'),
       `${HEAD} (внутренняя ошибка): первая\n${HEAD} (внутренняя ошибка): вторая\n`,
     );
+  });
+
+  it('от командной строки остаются имя команды и имена опций', () => {
+    assert.deepEqual(safeArgs(['run', 'p.yml', '--env', 'TOKEN=секрет', '--input=key=секрет', '-q']), ['run', '--env', '--input', '-q']);
+    assert.deepEqual(safeArgs(['--version']), ['--version']);
+    assert.deepEqual(safeArgs([]), []);
   });
 
   it('недоступный журнал не бросает', () => {

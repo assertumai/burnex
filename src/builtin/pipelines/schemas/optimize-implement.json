@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["edits"],
+  "properties": {
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "status", "verified", "calls", "adds_chars", "files", "reason"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["prompt", "context", "scope", "script"] },
+          "status": { "type": "string", "enum": ["implemented", "skipped"] },
+          "verified": { "type": ["string", "null"], "enum": ["replayed", "not_replayable", "mismatch", null] },
+          "calls": { "type": "array", "items": { "type": "string" } },
+          "adds_chars": { "type": "integer", "minimum": 0 },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

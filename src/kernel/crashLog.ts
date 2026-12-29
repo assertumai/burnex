@@ -8,8 +8,8 @@ import { homeRoot } from './dirs.js';
  *
  * Стек необработанной ошибки Node печатает в stderr — и он пропадает вместе с
  * терминалом, конвейером или агентом, который команду запускал. Журнал
- * оставляет запись на диске: когда, какая команда, в каком каталоге и чем
- * упала. Сюда попадает только непредвиденное — необработанное исключение и
+ * оставляет запись на диске: когда, какая команда (без значений аргументов),
+ * в каком каталоге и чем упала. Сюда попадает только непредвиденное — необработанное исключение и
  * «внутренняя ошибка»; отказ с объяснением (`BurnexError`) падением не
  * считается.
  */
@@ -37,13 +37,25 @@ export function describeError(error: unknown): string {
   return String(error);
 }
 
+/**
+ * Командная строка без значений: имя команды и имена опций. Значения
+ * (`--env KEY=value`, `--input name=value`, позиционные) могут нести секреты,
+ * а журнал падений маскирование прогона не проходит.
+ */
+export function safeArgs(args: readonly string[]): string[] {
+  const [command, ...rest] = args;
+  if (command === undefined) return [];
+  const options = rest.filter((arg) => arg.startsWith('-')).map((arg) => arg.split('=')[0] as string);
+  return command.startsWith('-') ? [command.split('=')[0] as string, ...options] : [command, ...options];
+}
+
 /** Дописать запись о падении. Недоступный журнал не меняет исход команды. */
 export function recordCrash(origin: string, error: unknown, options: CrashLogOptions = {}): void {
   const proc = options.proc ?? (process as unknown as CrashLogProcess);
   const file = options.file ?? crashLogPath();
   const now = options.now ?? (() => new Date());
   try {
-    const command = ['burnex', ...proc.argv.slice(2)].join(' ');
+    const command = ['burnex', ...safeArgs(proc.argv.slice(2))].join(' ');
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(
       file,

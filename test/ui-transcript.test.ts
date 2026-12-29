@@ -148,20 +148,6 @@ describe('ui-transcript: разбор потока в ход шага', () => {
     ]);
   });
 
-  it('записи Claude несут момент события, запрос к API и вызов-родитель, когда поток их называет', () => {
-    const line = JSON.stringify({
-      type: 'assistant',
-      message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Read', input: {} }] },
-      timestamp: '2026-01-01T00:00:00.000Z',
-      request_id: 'req-1',
-      parent_tool_use_id: 'call-0',
-    });
-
-    assert.deepEqual(parseTranscript(stream([line])).entries, [
-      { kind: 'tool_call', callId: 'call-1', name: 'Read', input: {}, at: '2026-01-01T00:00:00.000Z', requestId: 'req-1', parent: 'call-0' },
-    ]);
-  });
-
   it('размышление разбирается отдельной репликой, помеченной как размышление', () => {
     const { entries } = parseTranscript(stream([THINKING_LINE, REPLY_LINE]));
 

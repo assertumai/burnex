@@ -29,23 +29,8 @@ export interface SessionEntry {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
-/**
- * Откуда запись в потоке: момент события, запрос к API и вызов-родитель
- * (запись принадлежит субагенту). Поля необязательны: их несёт только
- * `stream-json` Claude, а витрина их не читает вовсе — они нужны разбору
- * сессии (`src/parts/pipeline/optimize/trace.ts`).
- */
-export interface EntryOrigin {
-  /** `timestamp` события, как записан. */
-  readonly at?: string;
-  /** `request_id` запроса к API, которому принадлежит событие. */
-  readonly requestId?: string;
-  /** `parent_tool_use_id`: запись сделана субагентом этого вызова. */
-  readonly parent?: string;
-}
-
 /** Реплика модели: текстовый блок или блок размышления, помеченный отдельно. */
-export interface ReplyEntry extends EntryOrigin {
+export interface ReplyEntry {
   readonly kind: 'reply';
   readonly text: string;
   readonly thinking: boolean;
@@ -57,7 +42,7 @@ export interface ReplyEntry extends EntryOrigin {
  * пределах разобранного текста, эту запись не получает вовсе — это
  * наблюдаемый факт, а не пробел разбора.
  */
-export interface ToolCallEntry extends EntryOrigin {
+export interface ToolCallEntry {
   readonly kind: 'tool_call';
   readonly callId: string;
   readonly name: string;
@@ -66,7 +51,7 @@ export interface ToolCallEntry extends EntryOrigin {
 }
 
 /** Результат вызова, оставшийся без пары: вызов был за краем разобранного окна. */
-export interface ToolResultEntry extends EntryOrigin {
+export interface ToolResultEntry {
   readonly kind: 'tool_result';
   readonly callId: string;
   readonly outcome: ToolOutcome;
@@ -217,31 +202,20 @@ function parseLine(rawLine: string): TranscriptEntry[] {
   return [{ kind: 'raw', line: rawLine }];
 }
 
-function originOf(record: Record<string, unknown>): EntryOrigin {
-  return {
-    ...(typeof record.timestamp === 'string' ? { at: record.timestamp } : {}),
-    ...(typeof record.request_id === 'string' ? { requestId: record.request_id } : {}),
-    ...(typeof record.parent_tool_use_id === 'string' && record.parent_tool_use_id !== ''
-      ? { parent: record.parent_tool_use_id }
-      : {}),
-  };
-}
-
 function parseAssistantContent(record: Record<string, unknown>): TranscriptEntry[] {
   const message = record.message as Record<string, unknown> | undefined;
   const content = message?.content;
   if (!Array.isArray(content)) return [];
 
-  const origin = originOf(record);
   const entries: TranscriptEntry[] = [];
   for (const block of content) {
     const item = block as Record<string, unknown>;
     if (item.type === 'text' && typeof item.text === 'string') {
-      entries.push({ kind: 'reply', text: item.text, thinking: false, ...origin });
+      entries.push({ kind: 'reply', text: item.text, thinking: false });
     } else if (item.type === 'thinking' && typeof item.thinking === 'string') {
-      entries.push({ kind: 'reply', text: item.thinking, thinking: true, ...origin });
+      entries.push({ kind: 'reply', text: item.thinking, thinking: true });
     } else if (item.type === 'tool_use' && typeof item.id === 'string' && typeof item.name === 'string') {
-      entries.push({ kind: 'tool_call', callId: item.id, name: item.name, input: item.input, ...origin });
+      entries.push({ kind: 'tool_call', callId: item.id, name: item.name, input: item.input });
     }
   }
   return entries;
@@ -307,7 +281,6 @@ function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {
   const content = message?.content;
   if (!Array.isArray(content)) return [];
 
-  const origin = originOf(record);
   const entries: TranscriptEntry[] = [];
   for (const block of content) {
     const item = block as Record<string, unknown>;
@@ -316,7 +289,6 @@ function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {
         kind: 'tool_result',
         callId: item.tool_use_id,
         outcome: { content: item.content, isError: item.is_error === true },
-        ...origin,
       });
     }
   }

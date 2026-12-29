@@ -1,0 +1,23 @@
+# Агент ищет в журнале сессии, что снять с модели (эвал optimize-eval).
+version: 1
+kind: job
+name: optimize-propose
+description: Предложить по сессии агентского шага программы и правки, снимающие вызовы
+
+params:
+  dir: { type: string, required: true }
+
+context_upstream: none
+
+output: { from: propose, schema: ../schemas/optimize-proposals.json }
+
+steps:
+  - id: propose
+    agent: claude
+    model_tier: deep
+    prompt: file:../prompts/optimize-propose.md
+    permissions:
+      allow: [Read, Grep, Glob, "Bash(jq *)", "Bash(python3 *)", "Bash(ls *)", "Bash(wc *)", "Bash(head *)"]
+      enforce: strict
+    output_schema: ../schemas/optimize-proposals.json
+    timeout: 30m

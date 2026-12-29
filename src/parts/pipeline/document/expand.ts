@@ -26,7 +26,7 @@ import { BurnexError } from '../../../kernel/errors.js';
 import { packagedAddressName } from '../../../kernel/package-name.js';
 import { assertDataKey } from '../run/journal/data.js';
 import { JOB_OUTPUT_KEY } from '../run/jobOutputs.js';
-import { findProjectRoot } from '../run/journal/paths.js';
+import { findCheckoutRoot } from '../run/journal/paths.js';
 import { findPackageRoot, packagedSchemaPath, packagedWrapperPath } from '../domain/package-schema.js';
 import { builtinRegistry } from '../../builtin.js';
 import {
@@ -80,7 +80,6 @@ import {
   type RawAgentStep,
   type RawBuiltinPredicate,
   type RawMcp,
-  type RawOptimize,
   type RawPredicate,
   type RawStep,
 } from './schema.js';
@@ -98,7 +97,6 @@ import type {
   KnowledgeDeclaration,
   Loop,
   McpServers,
-  OptimizeSetting,
   ModelOrigin,
   Pipeline,
   Predicate,
@@ -118,7 +116,7 @@ import type {
   ReviewParticipant,
   ImplementerRef,
 } from './model.js';
-import { AGGREGATOR_ID, AUTHOR_ID, DEFAULT_DISCUSS_ROUNDS, DEFAULT_OPTIMIZE_HISTORY, DEFAULT_TREE, DEFENDER_ID, OWN_TREE } from './model.js';
+import { AGGREGATOR_ID, AUTHOR_ID, DEFAULT_DISCUSS_ROUNDS, DEFAULT_TREE, DEFENDER_ID, OWN_TREE } from './model.js';
 import { buildGraph } from '../domain/graph.js';
 import { resolveReviewStrategy, type StrategyChoice } from './reviewStrategy.js';
 import { resolveDiscussionStrategy } from './discussionStrategy.js';
@@ -321,7 +319,7 @@ export interface ExpandOptions {
    * Каталог запуска — семя умолчания `scriptRoots.project`/`stepRoots.project`
    * вместо `dirname(pipelinePath)` (`pipeline-definition`, «Ссылка на поставку
    * называет и пайплайн, а не только схему»). Нужен пайплайну поставки: его
-   * файл лежит внутри пакета, и `findProjectRoot` от каталога поставки нашёл
+   * файл лежит внутри пакета, и `findCheckoutRoot` от каталога поставки нашёл
    * бы (или не нашёл) `.git` не там, где стоит искать раннер/степ-слои
    * проекта, — искать их нужно от каталога, откуда команда вызвана.
    * Игнорируется, если `scriptRoots`/`stepRoots` заданы явно.
@@ -329,7 +327,7 @@ export interface ExpandOptions {
   readonly projectRoot?: string;
   /**
    * Корни слоёв разрешения `script`. Тесты подставляют свои — умолчание
-   * (`findProjectRoot(dirname(pipelinePath))`, `homedir()`,
+   * (`findCheckoutRoot(dirname(pipelinePath))`, `homedir()`,
    * `findPackageRoot` от расположения этого модуля) годится для настоящего
    * прогона, но держит их на каталогах машины и повторяемости тестов не даёт.
    */
@@ -859,17 +857,6 @@ function toPermissions(raw: NonNullable<RawAgentStep['permissions']>): Permissio
  * объекта держится различение уровня, где объявление сделано на самом деле
  * (`expand.ts`, StepDefaults, и диагностика линта, design.md решение 2).
  */
-/**
- * Настройка разбора сессии с умолчаниями (`agent-session-optimize`, design.md,
- * Решение 3). `false` и отсутствие объявления дают одно и то же — поля у шага
- * нет: так `false` снимает унаследованное.
- */
-function toOptimize(raw: RawOptimize | undefined): OptimizeSetting | undefined {
-  if (raw === undefined || raw === false) return undefined;
-  const block = raw === true ? {} : raw;
-  return { when: block.when ?? 'always', history: block.history ?? DEFAULT_OPTIMIZE_HISTORY };
-}
-
 function toMcp(raw: RawMcp): McpServers {
   return Object.fromEntries(
     Object.entries(raw).map(([name, server]) => [
@@ -1372,11 +1359,6 @@ interface StepDefaults {
    */
   readonly mcp: McpServers | undefined;
   /**
-   * Объявление `optimize`, действующее для агентских шагов работы: своё либо
-   * пайплайновое — как записано, чтобы шаг перекрыл его целиком.
-   */
-  readonly optimize: RawOptimize | undefined;
-  /**
    * Код пропуска, унаследованный командным шагом: место подключения ?? тело
    * работы ?? пайплайн, уже раскрытый и проверенный. Шаг `agent` и плагинный
    * вид его не читают — у них нет кода выхода, принадлежащего автору документа.
@@ -1665,7 +1647,6 @@ function parseAgentStep(raw: RawStep, ctx: BuiltinStepParseContext): StepParseRe
     stepEntry,
   });
   const { agent, model, effort, agentOrigin, modelOrigin, effortOrigin, profile } = choice;
-  const optimize = toOptimize(raw.optimize === undefined ? defaults.optimize : raw.optimize);
   const profileContext = profile === undefined ? [] : toContext(profile.context, `agents.${profile.name}.context`);
   recordEntryUsage(defaults.entryUsage, config, {
     pipeline: defaults.pipelineEntry === undefined ? undefined : defaults.entryKeys.pipeline,
@@ -1703,7 +1684,6 @@ function parseAgentStep(raw: RawStep, ctx: BuiltinStepParseContext): StepParseRe
         : defaults.mcp === undefined
           ? {}
           : { mcp: defaults.mcp }),
-      ...(optimize === undefined ? {} : { optimize }),
       ...(profile === undefined ? {} : { profile: profile.name }),
       ...(profileContext.length === 0
         ? {}
@@ -2426,7 +2406,7 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
   const pipelinePath = resolvePath(options.pipelinePath);
   const registry = options.registry ?? builtinRegistry();
   const baseScriptRoots: ScriptRoots = options.scriptRoots ?? {
-    project: findProjectRoot(options.projectRoot ?? dirname(pipelinePath)),
+    project: findCheckoutRoot(options.projectRoot ?? dirname(pipelinePath)),
     home: homedir(),
     builtin: join(findPackageRoot(fileURLToPath(new URL('.', import.meta.url))), 'src', 'builtin', 'scripts'),
   };
@@ -2972,8 +2952,6 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
             sessionMode,
             permissions: jobPermissions,
             mcp: stepMcp,
-            // Ближайшее объявление побеждает целиком: работа, иначе корень.
-            optimize: (body.optimize as RawOptimize | undefined) ?? doc.optimize,
             skipExitCode: jobSkipExitCode,
             shell: jobShell,
           },

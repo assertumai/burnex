@@ -163,13 +163,6 @@ export interface AgentStepOptions {
     plan: AttemptPlan,
   ) => readonly PredicateResult[] | Promise<readonly PredicateResult[]>;
   readonly canContinue?: (attempt: number) => boolean;
-  /**
-   * Разбор сессии шага (`agent-session-optimize`, design.md, Решение 3):
-   * зовётся синхронно после последней попытки, до возврата исхода, и только
-   * у шага с настройкой `optimize`, когда её `when` допускает исход. Исхода
-   * шага не меняет: отказ разбора перехватывается здесь же.
-   */
-  readonly optimize?: (sessionId: string | undefined) => void;
 }
 
 export interface AgentAttemptOutcome {
@@ -555,19 +548,6 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
   const cancelled = records.at(-1)?.status === 'canceled';
   const succeeded = records.at(-1)?.status === 'success';
   const status: StatusValue = cancelled ? 'canceled' : succeeded ? 'success' : 'failed';
-
-  if (
-    step.optimize !== undefined &&
-    options.optimize !== undefined &&
-    (step.optimize.when === 'always' || status === 'success')
-  ) {
-    try {
-      options.optimize(sessionId);
-    } catch {
-      // Разбор сам пишет свою ошибку в `optimize/report.md`; что бы ни
-      // случилось сверх того, исход шага остаётся прежним.
-    }
-  }
 
   return {
     status,
