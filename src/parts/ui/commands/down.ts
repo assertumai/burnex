@@ -25,7 +25,7 @@ export function runDownCommand(
 
   const unloaded = uninstall ? false : unloadAgent(host);
   const removed = uninstall ? removeAgent(host) : false;
-  const outcome = stopDaemon(daemonPaths(host.home));
+  const outcome = stopDaemon(daemonPaths(host.home), 'burnex down');
 
   write(outcome === 'stopped' || unloaded || removed ? 'витрина остановлена' : 'витрина не запущена');
   if (uninstall) write(removed ? 'автозапуск удалён' : 'автозапуск не установлен');

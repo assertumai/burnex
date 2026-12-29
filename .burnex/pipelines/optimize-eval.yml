@@ -1,0 +1,57 @@
+# Эвал промпта, который ищет в сессии агентского шага, что снять с модели.
+#
+# Один случай — один агентский шаг завершённого прогона. Агент пишет предложения
+# по журналу сессии, судья другой модели поимённо подтверждает снимаемые вызовы,
+# счёт — без модели. Редакции промпта сравниваются наборами прогонов на одних и
+# тех же сессиях.
+#
+#   burnex run .burnex/pipelines/optimize-eval.yml \
+#     --input project=.. --input run=<прогон> --input step=<работа/шаг>
+#
+# Сводка: node .burnex/scripts/optimize-eval-summary.mjs <каталог прогона>...
+version: 1
+kind: pipeline
+name: optimize-eval
+
+inputs:
+  project: { type: string, default: "." }   # каталог проекта, чей прогон разбирается
+  run: { type: string, default: latest }
+  step: { type: string, required: true }
+
+budget: { wallclock: 60m }
+
+jobs:
+  prepare:
+    steps:
+      - id: case
+        script: ../scripts/optimize-eval-prepare.mjs
+        input: { project: "${inputs.project}", run: "${inputs.run}", step: "${inputs.step}" }
+        expect: [{ exit_code: 0 }]
+
+  propose:
+    uses: ../jobs/optimize-propose.yml
+    needs: [prepare]
+    with: { dir: "${run.dir}/eval/session" }
+
+  judge:
+    needs: [propose]
+    context_upstream: none
+    output: { from: verdicts, schema: ../schemas/optimize-verdicts.json }
+    steps:
+      - id: number
+        script: ../scripts/optimize-eval-number.mjs
+        expect: [{ exit_code: 0 }]
+      - id: verdicts
+        agent: codex
+        model_tier: deep
+        prompt: file:../prompts/optimize-judge.md
+        permissions: { mode: read-only }
+        output_schema: ../schemas/optimize-verdicts.json
+        timeout: 30m
+
+  score:
+    needs: [judge]
+    steps:
+      - id: score
+        script: ../scripts/optimize-eval-score.mjs
+        expect: [{ exit_code: 0 }]

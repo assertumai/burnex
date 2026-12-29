@@ -99,7 +99,7 @@ export function systemRestartHost(): RestartHost {
     runningDaemon: () => runningDaemon(paths),
     stopDaemon: async () => {
       const pid = runningDaemon(paths)?.pid;
-      stopDaemon(paths);
+      stopDaemon(paths, 'burnex update');
       if (pid === undefined) return;
       const deadline = Date.now() + EXIT_WAIT_MS;
       while (isAlive(pid) && Date.now() < deadline) {

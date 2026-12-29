@@ -1,0 +1,38 @@
+# Пайплайн поставки `burnex:optimize-implement` (`optimize-implement`,
+# design.md): по журналу завершённой сессии агентского шага агент пишет правку,
+# снимающую с модели лишние вызовы, — промпт, контекст, права либо шаг с
+# программой. Результат остаётся дифом в рабочем дереве прогона; наложить его —
+# `burnex apply <прогон>`.
+#
+#   burnex run burnex:optimize-implement --input step=<работа>/<шаг> \
+#     [--input run=<прогон>] [--input materials=<файл>,<файл>]
+version: 1
+kind: pipeline
+name: optimize-implement
+
+inputs:
+  # `latest` — последний завершённый прогон проекта, где этот шаг исполнялся.
+  run: { type: string, default: latest }
+  step: { type: string, required: true }
+  # Файлы для агента через запятую, от корня проекта: например, карта «MCP → API».
+  materials: { type: string, default: "" }
+
+workspace:
+  mode: worktree
+
+budget:
+  tokens: 3M
+  wallclock: 1h
+
+jobs:
+  implement:
+    uses: ./jobs/optimize-implement.yml
+    with: { run: "${inputs.run}", step: "${inputs.step}", materials: "${inputs.materials}" }
+
+  check:
+    needs: [implement]
+    steps:
+      - id: report
+        script: ./scripts/optimize-check.mjs
+        input: { edits: "${jobs.implement.output.edits}" }
+        expect: [{ exit_code: 0 }]

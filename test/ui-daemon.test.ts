@@ -107,10 +107,10 @@ describe('ui-daemon: жизненный цикл', () => {
   // Сценарий: «Останавливать нечего»
   it('остановка без запущенного демона сообщает об этом', () => {
     const paths = bed();
-    assert.equal(stopDaemon(paths), 'not-running');
+    assert.equal(stopDaemon(paths, 'burnex down'), 'not-running');
 
     writeRecord(paths, { pid: DEAD_PID, port: 7717, started_at: '' });
-    assert.equal(stopDaemon(paths), 'not-running');
+    assert.equal(stopDaemon(paths, 'burnex down'), 'not-running');
     assert.equal(existsSync(paths.pidFile), false);
   });
 
@@ -125,10 +125,15 @@ describe('ui-daemon: жизненный цикл', () => {
     const exited = new Promise<void>((done) => child.once('exit', () => done()));
 
     writeRecord(paths, { pid: child.pid!, port: 7717, started_at: '' });
-    assert.equal(stopDaemon(paths), 'stopped');
+    assert.equal(stopDaemon(paths, 'burnex down'), 'stopped');
 
     await exited;
     assert.equal(existsSync(paths.pidFile), false);
+    // Своя остановка отмечена в логе: без строки SIGTERM считался бы посторонним.
+    assert.match(
+      readFileSync(paths.logFile, 'utf8'),
+      new RegExp(`демон \\(процесс ${child.pid}\\) останавливается командой burnex down, процесс ${process.pid}\n$`),
+    );
   });
 
   it('очистка записи безопасна, когда файла нет', () => {

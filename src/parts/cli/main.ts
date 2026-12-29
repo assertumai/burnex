@@ -213,6 +213,7 @@ export async function run(argv: readonly string[], io: CliIo): Promise<ExitCodeV
     };
     return await contribution.run(args, io, env);
   } catch (error) {
+    if (!isBurnexError(error)) io.onInternalError?.(error);
     return reportError(error, io.err);
   }
 }

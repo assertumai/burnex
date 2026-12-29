@@ -1,0 +1,45 @@
+version: 1
+kind: job
+name: optimize-implement
+description: Снять с модели лишние вызовы агентского шага правкой его определения
+
+params:
+  run: { type: string, default: latest }
+  step: { type: string, required: true }
+  materials: { type: string, default: "" }
+
+output:
+  from: agent
+  schema: ../schemas/optimize-implement.json
+
+steps:
+  - id: case
+    script: ../scripts/optimize-case.mjs
+    input: { run: "${params.run}", step: "${params.step}", materials: "${params.materials}" }
+    expect: [{ exit_code: 0 }]
+
+  - id: agent
+    agent: claude
+    model_tier: deep
+    prompt: file:../prompts/optimize-implement.md
+    context:
+      # Материалы уже скопированы в каталог случая; пустой глоб — их нет.
+      - path: ${run.dir}/case/materials/*
+        mode: inline
+    permissions:
+      # Журнал разбирают jq и python3; node исполняет написанную программу.
+      # git и движка нет: результат остаётся дифом, накладывает его человек.
+      allow:
+        - Read
+        - Grep
+        - Glob
+        - Edit
+        - Write
+        - "Bash(jq *)"
+        - "Bash(python3 *)"
+        - "Bash(node *)"
+      enforce: strict
+    output_schema: ../schemas/optimize-implement.json
+    timeout: 40m
+    expect:
+      - schema: ../schemas/optimize-implement.json

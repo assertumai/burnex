@@ -87,7 +87,7 @@ export async function runUpCommand(
 
   if (args.flags.install === true) {
     // Агент займёт порт сам: отсоединённый демон, поднятый обычным `up`, ему мешал бы.
-    stopDaemon(paths);
+    stopDaemon(paths, 'burnex up --install');
     const plist = installAgent(host, {
       execPath: process.execPath,
       binPath: entry,

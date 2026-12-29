@@ -1,5 +1,6 @@
 /**
- * Разбор потока `stream-json` бэкенда Claude Code в записи хода агентского шага.
+ * Разбор потока агентского шага в записи хода: `stream-json` Claude Code и
+ * `--json` Codex (`thread.*`/`item.*`) — в одни и те же записи.
  *
  * Модуль общий с демоном не потому, что демон его зовёт, а потому, что правило
  * здесь — чистая функция от текста, и только так её достаёт обычный тест
@@ -126,6 +127,14 @@ export function mergeToolOutcomes(entries: readonly TranscriptEntry[]): Transcri
 
   for (const entry of entries) {
     if (entry.kind === 'tool_call') {
+      // Codex называет один вызов дважды — началом и завершением записи
+      // (`item.started`/`item.completed`): завершение встаёт на место начала.
+      const index = callIndex.get(entry.callId);
+      const started = index === undefined ? undefined : merged[index];
+      if (started?.kind === 'tool_call' && started.outcome === undefined) {
+        merged[index as number] = entry;
+        continue;
+      }
       callIndex.set(entry.callId, merged.length);
       merged.push(entry);
       continue;
@@ -161,6 +170,11 @@ function parseLine(rawLine: string): TranscriptEntry[] {
 
   if (record.type === 'system' && record.subtype === 'init') {
     return [{ kind: 'session', data: record }];
+  }
+
+  if (typeof record.type === 'string' && /^(thread|item)\./.test(record.type)) {
+    const entries = parseCodexRecord(record);
+    return entries.length > 0 ? entries : [{ kind: 'raw', line: rawLine }];
   }
 
   if (record.type === 'assistant') {
@@ -205,6 +219,61 @@ function parseAssistantContent(record: Record<string, unknown>): TranscriptEntry
     }
   }
   return entries;
+}
+
+/** Записи Codex, которые есть вызов инструмента: тип записи → её вход. */
+const CODEX_TOOL_INPUT: Readonly<Record<string, (item: Record<string, unknown>) => unknown>> = {
+  command_execution: (item) => ({ command: item.command }),
+  file_change: (item) => ({ changes: item.changes }),
+  mcp_tool_call: (item) => item.arguments,
+  web_search: (item) => ({ query: item.query }),
+  collab_tool_call: (item) => ({ tool: item.tool, prompt: item.prompt }),
+};
+
+/**
+ * Запись потока `codex exec --json` в те же записи хода, что у Claude.
+ *
+ * Вызов инструмента Codex называет дважды: `item.started` — вызов без исхода,
+ * `item.completed` — тот же вызов уже с исходом (сводит их
+ * `mergeToolOutcomes`, по `id` записи). У части типов начала нет вовсе,
+ * поэтому завершение несёт вызов целиком, а не один исход. Времени события,
+ * запроса к API и хода модели поток Codex не сообщает.
+ */
+function parseCodexRecord(record: Record<string, unknown>): TranscriptEntry[] {
+  if (record.type === 'thread.started') return [{ kind: 'session', data: record }];
+  if (record.type !== 'item.started' && record.type !== 'item.completed') return [];
+
+  const item = record.item as Record<string, unknown> | undefined;
+  if (typeof item !== 'object' || item === null || typeof item.id !== 'string') return [];
+  const completed = record.type === 'item.completed';
+
+  if (item.type === 'agent_message' || item.type === 'reasoning') {
+    return completed && typeof item.text === 'string'
+      ? [{ kind: 'reply', text: item.text, thinking: item.type === 'reasoning' }]
+      : [];
+  }
+
+  const inputOf = typeof item.type === 'string' ? CODEX_TOOL_INPUT[item.type] : undefined;
+  if (inputOf === undefined) return [];
+
+  const name =
+    item.type === 'mcp_tool_call'
+      ? `mcp__${typeof item.server === 'string' ? item.server : '?'}__${typeof item.tool === 'string' ? item.tool : '?'}`
+      : (item.type as string);
+  const call: ToolCallEntry = { kind: 'tool_call', callId: item.id, name, input: inputOf(item) };
+  if (!completed) return [call];
+
+  const failed =
+    item.status === 'failed' ||
+    (item.error !== undefined && item.error !== null) ||
+    (typeof item.exit_code === 'number' && item.exit_code !== 0);
+  const content =
+    item.type === 'command_execution'
+      ? item.aggregated_output
+      : item.type === 'mcp_tool_call'
+        ? (item.result ?? item.error)
+        : undefined;
+  return [{ ...call, outcome: { content, isError: failed } }];
 }
 
 function parseUserContent(record: Record<string, unknown>): TranscriptEntry[] {

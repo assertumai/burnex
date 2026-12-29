@@ -26,7 +26,7 @@ import { BurnexError } from '../../../kernel/errors.js';
 import { packagedAddressName } from '../../../kernel/package-name.js';
 import { assertDataKey } from '../run/journal/data.js';
 import { JOB_OUTPUT_KEY } from '../run/jobOutputs.js';
-import { findProjectRoot } from '../run/journal/paths.js';
+import { findCheckoutRoot } from '../run/journal/paths.js';
 import { findPackageRoot, packagedSchemaPath, packagedWrapperPath } from '../domain/package-schema.js';
 import { builtinRegistry } from '../../builtin.js';
 import {
@@ -319,7 +319,7 @@ export interface ExpandOptions {
    * Каталог запуска — семя умолчания `scriptRoots.project`/`stepRoots.project`
    * вместо `dirname(pipelinePath)` (`pipeline-definition`, «Ссылка на поставку
    * называет и пайплайн, а не только схему»). Нужен пайплайну поставки: его
-   * файл лежит внутри пакета, и `findProjectRoot` от каталога поставки нашёл
+   * файл лежит внутри пакета, и `findCheckoutRoot` от каталога поставки нашёл
    * бы (или не нашёл) `.git` не там, где стоит искать раннер/степ-слои
    * проекта, — искать их нужно от каталога, откуда команда вызвана.
    * Игнорируется, если `scriptRoots`/`stepRoots` заданы явно.
@@ -327,7 +327,7 @@ export interface ExpandOptions {
   readonly projectRoot?: string;
   /**
    * Корни слоёв разрешения `script`. Тесты подставляют свои — умолчание
-   * (`findProjectRoot(dirname(pipelinePath))`, `homedir()`,
+   * (`findCheckoutRoot(dirname(pipelinePath))`, `homedir()`,
    * `findPackageRoot` от расположения этого модуля) годится для настоящего
    * прогона, но держит их на каталогах машины и повторяемости тестов не даёт.
    */
@@ -2406,7 +2406,7 @@ export function expandPipeline(options: ExpandOptions): ExpandedPipeline {
   const pipelinePath = resolvePath(options.pipelinePath);
   const registry = options.registry ?? builtinRegistry();
   const baseScriptRoots: ScriptRoots = options.scriptRoots ?? {
-    project: findProjectRoot(options.projectRoot ?? dirname(pipelinePath)),
+    project: findCheckoutRoot(options.projectRoot ?? dirname(pipelinePath)),
     home: homedir(),
     builtin: join(findPackageRoot(fileURLToPath(new URL('.', import.meta.url))), 'src', 'builtin', 'scripts'),
   };

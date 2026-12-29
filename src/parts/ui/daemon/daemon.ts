@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { BurnexError } from '../../../kernel/errors.js';
 import { isProcessAlive } from '../../../kernel/process.js';
 import { homeRoot } from '../../../kernel/dirs.js';
+import { noteStopRequest } from './exitLog.js';
 
 /**
  * Жизненный цикл демона витрины.
@@ -117,14 +118,18 @@ export function startDetached(options: StartOptions): number {
 
 export type StopOutcome = 'stopped' | 'not-running';
 
-/** Остановить демон. Отсутствие демона — не ошибка: останавливать нечего. */
-export function stopDaemon(paths: DaemonPaths): StopOutcome {
+/**
+ * Остановить демон. Отсутствие демона — не ошибка: останавливать нечего.
+ * `by` — команда, которая останавливает: она попадает в лог демона.
+ */
+export function stopDaemon(paths: DaemonPaths, by: string): StopOutcome {
   const record = runningDaemon(paths);
   if (record === undefined) {
     clearRecord(paths);
     return 'not-running';
   }
 
+  noteStopRequest(paths, record, by);
   try {
     process.kill(record.pid, 'SIGTERM');
   } catch {
