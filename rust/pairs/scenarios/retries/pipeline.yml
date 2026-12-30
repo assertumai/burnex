@@ -1,0 +1,22 @@
+version: 1
+kind: pipeline
+name: retries
+fail_fast: false
+jobs:
+  flaky:
+    steps:
+      - id: second-try
+        run: [sh, -c, 'echo "попытка $BURNEX_ATTEMPT"; test -f tried || { touch tried; echo "ещё нет" >&2; exit 1; }']
+        attempts: { max: 3 }
+        expect:
+          - exit_code: 0
+          - file_exists: tried
+      - id: needs-file
+        run: echo ok
+        expect:
+          - file_exists: missing.txt
+  stubborn:
+    steps:
+      - id: always-fails
+        run: [sh, -c, 'echo "раз $BURNEX_ATTEMPT"; exit 7']
+        attempts: { max: 2 }

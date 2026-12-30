@@ -74,16 +74,13 @@ pub fn unsupported(expanded: &ExpandedPipeline) -> Option<String> {
             if !matches!(step.body, StepBody::Run { .. }) {
                 return at(&format!("шаг вида {}", step.body.kind()));
             }
-            if step.common.attempts.max.0 > 1.0 {
-                return at("повтор шага (attempts)");
-            }
             if matches!(&step.body, StepBody::Run { output_schema_path: Some(_), .. }) {
                 return at("output_schema командного шага");
             }
             if step.common.budget.is_some() {
                 return at("бюджет шага");
             }
-            if let Some(predicate) = step.common.expect.iter().find(|predicate| !matches!(predicate, Predicate::ExitCode { .. } | Predicate::Cmd { .. })) {
+            if let Some(predicate) = step.common.expect.iter().find(|predicate| !matches!(predicate, Predicate::ExitCode { .. } | Predicate::Cmd { .. } | Predicate::FileExists { .. })) {
                 let name = serde_json::to_value(predicate).ok().and_then(|value| value.get("kind").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
                 return at(&format!("предикат {name}"));
             }
@@ -345,7 +342,7 @@ impl Engine<'_> {
     }
 
     /// Окружение шага и переменные, вычеркнутые запретами `env_deny`.
-    fn step_env(&self, job: &Job, step: &Step, job_dir: &Path, step_dir: &Path) -> (IndexMap<String, String>, Vec<(String, String)>) {
+    fn step_env(&self, job: &Job, step: &Step, job_dir: &Path, step_dir: &Path, attempt: u32) -> (IndexMap<String, String>, Vec<(String, String)>) {
         let pipeline = self.pipeline();
         let paths = &self.writer.paths;
         let mut env: IndexMap<String, String> = self.options.base_env.iter().cloned().collect();
@@ -364,7 +361,7 @@ impl Engine<'_> {
             ("JOB_DIR", text(job_dir)),
             ("STEP", step.common.id.clone()),
             ("STEP_DIR", text(step_dir)),
-            ("ATTEMPT", "1".to_string()),
+            ("ATTEMPT", attempt.to_string()),
             ("JOB_ATTEMPT", "1".to_string()),
             ("JOB_ATTEMPT_MAX", js_number(job.attempts.max.0)),
             ("WORKSPACE", text(self.options.project_root)),
@@ -402,7 +399,7 @@ impl Engine<'_> {
         (env, denied)
     }
 
-    /// Исполнить шаг. Возвращает причину отказа, если шаг не прошёл; `Ok(None)` для пропуска — тоже успех работы.
+    /// Исполнить шаг со всеми его попытками: итог, причина и вид отказа.
     fn run_step(&mut self, job: &Job, step: &Step, job_dir: &Path) -> Result<(&'static str, Option<String>, &'static str)> {
         let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
         let common = &step.common;
@@ -414,13 +411,6 @@ impl Engine<'_> {
         self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
         self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
 
-        let (env, denied) = self.step_env(job, step, job_dir, &step_dir);
-        for (name, pattern) in denied {
-            // О вычеркнутой переменной прогон сообщает однажды.
-            if self.reported_denials.insert(format!("{name}|{pattern}")) {
-                self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{job_id}.steps.{step_id}") }))?;
-            }
-        }
         let (argv, through_shell): (Vec<String>, bool) = match (command.as_str(), shell.as_ref().filter(|shell| !shell.is_empty())) {
             (Some(text), Some(shell)) => (shell.iter().cloned().chain([text.to_string()]).collect(), false),
             (Some(text), None) => (vec![text.to_string()], true),
@@ -429,39 +419,74 @@ impl Engine<'_> {
         if argv.first().is_none_or(String::is_empty) {
             bail!("Пустая команда шага");
         }
-        let started_at = iso(now_ms());
-        let finished = run_process(&argv, through_shell, &root, &env, Duration::from_millis(common.timeout_ms.0 as u64), &step_dir.join("stdout.log"), &step_dir.join("stderr.log"))?;
 
-        let skip = skip_exit_code.filter(|code| finished.spawned && !finished.timed_out && finished.exit_code.map(f64::from) == Some(code.0));
-        let results: Vec<Value> = if let Some(code) = skip {
-            vec![json!({ "predicate": "skip_exit_code", "passed": true, "hard": true, "expected": code, "actual": finished.exit_code })]
-        } else if finished.timed_out {
-            vec![json!({ "predicate": "timeout", "passed": false, "hard": true, "detail": format!("Шаг не завершился за {} мс{}", js_number(common.timeout_ms.0), if finished.force_killed { " и был добит" } else { "" }) })]
-        } else if !finished.spawned {
-            vec![json!({ "predicate": "spawn_failed", "passed": false, "hard": true, "detail": "Процесс шага не удалось запустить: проверьте команду и её доступность" })]
-        } else {
-            self.evaluate(&common.expect, finished.exit_code, &root, &env)
-        };
-        let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
-        let reason = failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string());
-        let status = if skip.is_some() { "skipped" } else if reason.is_some() { "failed" } else { "success" };
-        let reason = if let Some(code) = skip { Some(format!("шаг объявил пропуск: код {}", js_number(code.0))) } else { reason };
-        if skip.is_none() {
-            for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
-                let detail = result["detail"].as_str().unwrap_or_default().to_string();
-                self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": 1, "predicate": result["predicate"], "detail": detail }))?;
-                self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка 1) — {detail}", result["predicate"].as_str().unwrap_or_default()));
+        // Попытки: отказ любой природы повторяется, пока попытки не кончились; пропуск окончателен.
+        let max = (common.attempts.max.0 as u32).max(1);
+        let mut attempts: Vec<Value> = Vec::new();
+        let (mut status, mut reason, mut cause) = ("failed", None, "expect_failed");
+        let mut number = 0;
+        while number < max && status == "failed" {
+            number += 1;
+            let (env, denied) = self.step_env(job, step, job_dir, &step_dir, number);
+            for (name, pattern) in denied {
+                // О вычеркнутой переменной прогон сообщает однажды.
+                if self.reported_denials.insert(format!("{name}|{pattern}")) {
+                    self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{job_id}.steps.{step_id}") }))?;
+                }
             }
-        }
-        atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
+            let suffix = if number == 1 { String::new() } else { format!(".{number}") };
+            let started_at = iso(now_ms());
+            let finished = run_process(
+                &argv,
+                through_shell,
+                &root,
+                &env,
+                Duration::from_millis(common.timeout_ms.0 as u64),
+                &step_dir.join(format!("stdout{suffix}.log")),
+                &step_dir.join(format!("stderr{suffix}.log")),
+            )?;
 
-        let mut attempt = json!({ "attempt": 1, "status": status });
-        if let Some(reason) = &reason {
-            attempt["reason"] = json!(reason);
+            let skip = skip_exit_code.filter(|code| finished.spawned && !finished.timed_out && finished.exit_code.map(f64::from) == Some(code.0));
+            let results: Vec<Value> = if let Some(code) = skip {
+                vec![json!({ "predicate": "skip_exit_code", "passed": true, "hard": true, "expected": code, "actual": finished.exit_code })]
+            } else if finished.timed_out {
+                vec![json!({ "predicate": "timeout", "passed": false, "hard": true, "detail": format!("Шаг не завершился за {} мс{}", js_number(common.timeout_ms.0), if finished.force_killed { " и был добит" } else { "" }) })]
+            } else if !finished.spawned {
+                vec![json!({ "predicate": "spawn_failed", "passed": false, "hard": true, "detail": "Процесс шага не удалось запустить: проверьте команду и её доступность" })]
+            } else {
+                // Проверки видят окружение первой попытки, как у движка.
+                let check_env = if number == 1 { env } else { self.step_env(job, step, job_dir, &step_dir, 1).0 };
+                self.evaluate(&common.expect, finished.exit_code, &root, &check_env)
+            };
+            let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
+            reason = match skip {
+                Some(code) => Some(format!("шаг объявил пропуск: код {}", js_number(code.0))),
+                None => failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string()),
+            };
+            status = if skip.is_some() { "skipped" } else if failed.is_some() { "failed" } else { "success" };
+            cause = match failed.and_then(|failed| failed["predicate"].as_str()) {
+                Some("timeout") => "timeout",
+                Some("spawn_failed") => "spawn_failed",
+                _ => "expect_failed",
+            };
+            if skip.is_none() {
+                for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
+                    let detail = result["detail"].as_str().unwrap_or_default().to_string();
+                    self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": number, "predicate": result["predicate"], "detail": detail }))?;
+                    self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
+                }
+            }
+            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
+
+            let mut attempt = json!({ "attempt": number, "status": status });
+            if let Some(reason) = &reason {
+                attempt["reason"] = json!(reason);
+            }
+            attempt["started_at"] = json!(started_at);
+            attempt["finished_at"] = json!(iso(now_ms()));
+            attempt["exit_code"] = json!(finished.exit_code);
+            attempts.push(attempt);
         }
-        attempt["started_at"] = json!(started_at);
-        attempt["finished_at"] = json!(iso(now_ms()));
-        attempt["exit_code"] = json!(finished.exit_code);
         let mut record = json!({
             "id": step_id,
             "index": common.index,
@@ -477,15 +502,10 @@ impl Engine<'_> {
         if let Some(reason) = &reason {
             record["reason"] = json!(reason);
         }
-        let cause = match failed.and_then(|failed| failed["predicate"].as_str()) {
-            Some("timeout") => "timeout",
-            Some("spawn_failed") => "spawn_failed",
-            _ => "expect_failed",
-        };
         if status == "failed" {
             record["cause"] = json!(cause);
         }
-        record["attempts"] = json!([attempt]);
+        record["attempts"] = Value::Array(attempts);
         // Выходы, которые шаг добавил или сменил, записываются и в его запись.
         let policy = OutputPolicy { env_deny: self.pipeline().env_deny.clone(), secret_envs: Vec::new() };
         let violation = match parse_job_outputs(&job_id, &fs::read_to_string(job_dir.join("outputs.env")).unwrap_or_default(), &policy) {
@@ -505,12 +525,12 @@ impl Engine<'_> {
         atomic_write(&step_dir.join("step.json"), &document(&record))?;
         self.records[&job_id]["steps"].as_array_mut().context("шаги работы")?.push(record);
 
-        let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": 1, "status": status });
+        let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": number, "status": status });
         if let Some(reason) = &reason {
             event["reason"] = json!(reason);
         }
         self.event(event)?;
-        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка 1){} — 0 токенов, —, 0s", reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"))));
+        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка {number}){} — 0 токенов, —, 0s", reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"))));
         self.refresh("running")?;
         if let Some(violation) = violation {
             return Ok(("violation", Some(violation), "expect_failed"));
@@ -533,6 +553,14 @@ impl Engine<'_> {
         for predicate in expect {
             match predicate {
                 Predicate::ExitCode { value } => results.push(code(value.0)),
+                Predicate::FileExists { path } => {
+                    let passed = cwd.join(path).exists();
+                    let mut result = json!({ "predicate": "file_exists", "passed": passed, "hard": true, "expected": path });
+                    if !passed {
+                        result["detail"] = json!(format!("файл не найден: {path}"));
+                    }
+                    results.push(result);
+                }
                 Predicate::Cmd { command } => {
                     let output = Command::new("/bin/sh").arg("-c").arg(command).current_dir(cwd).env_clear().envs(env).stdin(Stdio::null()).output();
                     let status = output.as_ref().ok().and_then(|output| output.status.code());
