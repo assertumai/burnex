@@ -96,11 +96,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if let Some(what) = secrets::unsupported(pipeline, config) {
         return Some(what);
     }
-    // Денежный потолок при бэкенде, который цену не сообщает, движок сопровождает прогнозом и предупреждениями.
     // Ожидание сброса окна у участников шагов `review` и `discuss` исполнитель не ведёт.
     let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.on_exceed == "wait");
-    let costly = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some());
-    let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents && let Some(what) = uncollectable(&pipeline.context, false) {
         return Some(format!("{what} (контекст пайплайна)"));
@@ -148,9 +145,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
                             return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)");
                         }
-                        if cost_declared {
-                            return at(&format!("денежный потолок при бэкенде {agent}, не сообщающем цену"));
-                        }
                     }
                     if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
                         return at(&format!("output_schema у бэкенда {agent}"));
@@ -177,7 +171,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                 StepBody::Script { .. } => {}
                 // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
                 StepBody::Review { .. } | StepBody::Discuss { .. } => {
-                    if let Some(what) = panel::unsupported(pipeline, job, step, config, cost_declared) {
+                    if let Some(what) = panel::unsupported(pipeline, job, step, config) {
                         return at(&what);
                     }
                     if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
@@ -218,6 +212,23 @@ pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
 pub(crate) fn untranslated_permissions(agent: &str, declared: Option<&burnex_document::model::Permissions>, backend: &burnex_document::config::typed::BackendConfig) -> bool {
     let Some(policy) = backend::effective_permissions(declared, backend.permissions.as_ref()) else { return false };
     agent != "codex" || policy.mode.as_deref().is_some_and(|mode| !["read-only", "workspace-write", "danger-full-access"].contains(&mode))
+}
+
+/// Объявлен ли в бюджете денежный потолок.
+pub(crate) fn costly(budget: &Option<Budget>) -> bool {
+    budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some())
+}
+
+impl Engine<'_> {
+    /// Расход попытки окончателен: если под денежным потолком хоть одна попытка осталась без цены,
+    /// прогон говорит об этом — один раз.
+    pub(crate) fn check_cost_unreported(&self, run: &job::JobRun, step: &burnex_document::model::Step, attempt: u32) -> Result<()> {
+        let declared = costly(&step.common.budget) || costly(&run.job.budget) || costly(&self.expanded.pipeline.budget);
+        if self.state().usage.take_cost_unreported(declared) {
+            self.event(json!({ "kind": "budget.cost_unreported", "job": run.job.id, "step": step.common.id, "attempt": attempt }))?;
+        }
+        Ok(())
+    }
 }
 
 /// Путь без отложенных подстановок `${…}`: к сборке контекста работы и шага они уже раскрыты.
@@ -466,7 +477,7 @@ impl<'a> Engine<'a> {
         }
         budget["cost_used_usd"] = used["cost_used_usd"].clone();
         if let Some(cost) = pipeline.budget.as_ref().and_then(|limits| limits.cost_micro_usd) {
-            budget["cost_limit_usd"] = json!(cost.0 / 1_000_000.0);
+            budget["cost_limit_usd"] = json!(burnex_base::units::Num(cost.0 / 1_000_000.0));
         }
         for key in ["cost_unreported_attempts", "cost_source", "cost_catalog_as_of", "wallclock_ms"] {
             if let Some(value) = used.get(key) {
@@ -698,6 +709,51 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
             }
         }
     }
+    // Прогноз до первой траты: какие вызовы модели денежный потолок не увидит —
+    // бэкенд цены не сообщает, а модель не названа либо каталог её не знает.
+    if costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget))) {
+        let mut told: Vec<(String, String, bool, String, Option<String>)> = Vec::new();
+        let mut warn = |job: &Job, step: &burnex_document::model::Step, backend: &str, model: Option<&str>, judge: bool| -> Result<()> {
+            let key = (job.id.clone(), step.common.id.clone(), judge, backend.to_string(), model.map(str::to_string));
+            if backend == "claude" || model.is_some_and(|model| engine.prices.find(backend, model).is_some()) || told.contains(&key) {
+                return Ok(());
+            }
+            told.push(key);
+            let mut event = json!({ "kind": "budget.cost_unpriced", "job": job.id, "step": step.common.id, "backend": backend });
+            if let Some(model) = model {
+                event["model"] = json!(model);
+            }
+            if judge {
+                event["judge"] = json!(true);
+            }
+            engine.event(event)
+        };
+        for job in &pipeline.jobs {
+            for step in &job.steps {
+                match &step.body {
+                    StepBody::Agent { agent, model, .. } => {
+                        for attempt in 1..=step.common.attempts.max.0 as u32 {
+                            warn(job, step, agent, agent::plan_attempt(attempt, &step.common.attempts).1.or(model.as_deref()), false)?;
+                        }
+                    }
+                    _ => {
+                        for (_, who) in panel::members(step) {
+                            warn(job, step, &who.agent, who.model.as_deref(), false)?;
+                        }
+                    }
+                }
+            }
+        }
+        for job in &pipeline.jobs {
+            for step in &job.steps {
+                for predicate in &step.common.expect {
+                    if let Predicate::Judge { agent, model, .. } = predicate {
+                        warn(job, step, agent.as_deref().unwrap_or(&options.config.defaults.agent), model.as_deref(), true)?;
+                    }
+                }
+            }
+        }
+    }
     engine.say(&format!("прогон: начат — {}", pipeline.name));
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;
@@ -749,6 +805,9 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));
+    if (costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)))) && state.usage.cost_never_reported() {
+        (state.progress)("предупреждение: денежный потолок объявлен, но ни одна попытка не сообщила цены — потолок не применялся");
+    }
     // Отдельные рабочие деревья остаются после прогона: где они и как наложить результат.
     let mut places: IndexMap<String, (String, Vec<String>)> = IndexMap::new();
     for record in state.records.values() {

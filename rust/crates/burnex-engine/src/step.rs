@@ -675,6 +675,7 @@ impl Engine<'_> {
                                     let judge_env = self.step_env(run, Some(step), Some(step_dir), number).0;
                                     let trial = crate::judge::Trial { run, step, started, dir: step_dir, task: crate::judge::describe_task(step), text: &text, structured: structured.clone().or_else(|| Some(Value::String(text.clone()))), attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), env: &judge_env };
                                     (results, refused) = self.judge_pass(&trial, &common.expect, results, &mut judge_calls, &mut None, &mut exceeded)?;
+                                    self.check_cost_unreported(run, step, number)?;
                                 }
                                 None => {}
                             }

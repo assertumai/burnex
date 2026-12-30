@@ -318,7 +318,7 @@ pub(crate) fn structured_from_text(schema: &Path, text: Option<&str>) -> (Option
 }
 
 /// Какой попытке какая модель и нужен ли ей разбор прошлого отказа.
-fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&str>) {
+pub(crate) fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&str>) {
     if attempt <= 1 || attempts.escalation.is_empty() {
         return (false, None);
     }
@@ -594,6 +594,7 @@ impl Engine<'_> {
                     let trial = crate::judge::Trial { run, step, started, dir: step_dir, task: prompt.clone(), text: stream.text.as_deref().unwrap_or_default(), structured: structured.clone(), attempt: number, timeout, env: &judge_env };
                     let (results, refusal) = self.judge_pass(&trial, &common.expect, first, &mut judge_calls, &mut Some(usage.clone()), &mut exceeded)?;
                     judge_refusal = refusal;
+                    self.check_cost_unreported(run, step, number)?;
                     results
                 }
             };

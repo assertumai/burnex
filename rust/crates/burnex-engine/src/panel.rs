@@ -577,8 +577,8 @@ pub(crate) fn members(step: &Step) -> Vec<(&str, &Participant)> {
 }
 
 /// Чего исполнитель не умеет в шаге `review` или `discuss`: участник — вызов агента, и к нему
-/// те же требования, что к шагу агента. `cost_declared` — в пайплайне объявлен денежный потолок.
-pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &Config, cost_declared: bool) -> Option<String> {
+/// те же требования, что к шагу агента.
+pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &Config) -> Option<String> {
     let permissions = match &step.body {
         StepBody::Review { permissions, .. } | StepBody::Discuss { permissions, .. } => permissions.as_deref(),
         _ => return None,
@@ -600,9 +600,6 @@ pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &
             }
             if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
                 return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)".to_string());
-            }
-            if cost_declared {
-                return at(format!("денежный потолок при бэкенде {agent}, не сообщающем цену"));
             }
         }
         if !backend.credentials.is_empty() {

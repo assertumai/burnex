@@ -213,6 +213,8 @@ pub(crate) struct UsageBook {
     catalog_as_of: String,
     /// Сколько раз расход запечатывался.
     seals: u32,
+    /// Событие о несообщённой цене уже отдано: оно одно на прогон.
+    cost_unreported_told: bool,
 }
 
 /// Попытка в сводке шага: попытка работы, номер попытки и участник.
@@ -289,6 +291,20 @@ impl UsageBook {
             }
             self.attempts.insert(address, counters);
         }
+    }
+
+    /// Отдать событие о несообщённой цене не более одного раза за прогон.
+    pub fn take_cost_unreported(&mut self, declared: bool) -> bool {
+        if !declared || self.cost_unreported_told || self.unpriced.is_empty() {
+            return false;
+        }
+        self.cost_unreported_told = true;
+        true
+    }
+
+    /// Ни одна попытка прогона не принесла цены.
+    pub fn cost_never_reported(&self) -> bool {
+        self.attempts.keys().all(|address| self.unpriced.contains(address))
     }
 
     /// Первый перейдённый потолок среди областей, от ближней к дальней.
