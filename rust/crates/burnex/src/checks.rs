@@ -162,6 +162,10 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
     if !strict && !dry_run && burnex_engine::unsupported(&expanded, &place.resolved.config).is_some() {
         return Ok(None);
     }
+    // Строгий режим отвечает за исполнителя и в пробном запуске: неумение — отказ.
+    if strict && let Some(what) = burnex_engine::unsupported(&expanded, &place.resolved.config) {
+        return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Запустите прогон без BURNEX_EXECUTOR=rust".to_string()))));
+    }
     diagnostics.iter().for_each(print);
     if has_errors(&diagnostics) {
         return Ok(Some(CONFIG_ERROR));
