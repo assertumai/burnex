@@ -253,6 +253,8 @@ pub(crate) struct State<'a> {
     pub reported_denials: HashSet<String>,
     /// Диалоги, уже получившие контекст пайплайна и работы.
     pub context_sent: HashSet<String>,
+    /// Заметка о провале прошлого прогона, ещё не отданная шагу агента.
+    pub failure_note: Option<String>,
     /// Сессии агентов прогона.
     pub(crate) sessions: agent::Sessions,
     /// Расход попыток шагов.
@@ -570,7 +572,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -603,8 +605,16 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     // Перейдённый потолок прогона останавливает его, даже если все начатые работы дошли до конца.
     let status = if engine.state().exceeded.is_some() && status != "canceled" { "budget_exceeded" } else { status };
     // Заметку о прошлом провале получает шаг агента; здесь таких шагов нет.
-    if options.resume.is_some_and(|plan| plan.failure_note) {
-        engine.event(json!({ "kind": "resume.note_undelivered", "detail": "в плане возобновления нет переисполняемых агентских шагов" }))?;
+    if engine.state().failure_note.is_some() {
+        let mut event = json!({ "kind": "resume.note_undelivered" });
+        event["detail"] = match options.resume.and_then(|plan| plan.failure_note_job.as_ref()) {
+            Some(job) => {
+                event["job"] = json!(job);
+                json!(format!("агентский шаг работы {job} не исполнялся"))
+            }
+            None => json!("в плане возобновления нет переисполняемых агентских шагов"),
+        };
+        engine.event(event)?;
     }
     let exit_code = match status {
         "success" | "skipped" => 0,

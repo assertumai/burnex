@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
-use burnex_document::model::{Attempts, StepBody};
+use burnex_document::model::{Attempts, ContextEntry, StepBody};
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Map, Value, json};
@@ -285,7 +285,10 @@ impl Engine<'_> {
             // Контекст пайплайна и работы диалог получает однажды; бэкенд без сессий — каждым вызовом.
             let first = self.state().context_sent.insert(alias.clone()) || !caps.sessions;
             let limits = &self.config.context;
-            let levels = if common.context_inherit { vec![("pipeline", if first { &self.pipeline.context[..] } else { &[] }), ("job", if first { &run.job.context[..] } else { &[] }), ("step", &common.context[..])] } else { vec![("step", &common.context[..])] };
+            // Заметку о провале прошлого прогона получает первый вызов агента в работе, названной планом.
+            let noted = if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
+            let own: Vec<ContextEntry> = noted.into_iter().map(|text| ContextEntry::Text { text }).chain(common.context.iter().cloned()).collect();
+            let levels = if common.context_inherit { vec![("pipeline", if first { &self.pipeline.context[..] } else { &[] }), ("job", if first { &run.job.context[..] } else { &[] }), ("step", &own[..])] } else { vec![("step", &own[..])] };
             let sources = context::Sources { workspace: &run.cwd, levels, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0 };
             let mut note = |note: context::Note| match note {
                 context::Note::Denied(path, pattern) => self.event(json!({ "kind": "context.denied", "job": job_id, "step": step_id, "path": path, "pattern": pattern })),

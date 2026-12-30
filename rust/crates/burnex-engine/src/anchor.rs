@@ -159,6 +159,8 @@ pub(crate) struct Anchorer {
     external: Option<PathBuf>,
     /// Для манифеста: где лежат тела манифестов.
     store: PathBuf,
+    /// Хранилища манифестов других прогонов: по ним читаются состояния, снятые не этим якорем.
+    read_stores: Vec<PathBuf>,
 }
 
 impl Anchorer {
@@ -176,7 +178,13 @@ impl Anchorer {
                 }
             }
         }
-        Ok(Self { kind, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.index")), external, store })
+        Ok(Self { kind, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.index")), external, store, read_stores: Vec::new() })
+    }
+
+    /// Читать манифесты ещё и из каталога `anchors` другого прогона.
+    pub fn reading(mut self, anchors_dir: &Path) -> Self {
+        self.read_stores.push(anchors_dir.join("manifests"));
+        self
     }
 
     fn git(&self, args: &[&str], own_index: bool) -> Result<String> {
@@ -268,7 +276,7 @@ impl Anchorer {
                 Ok(output.split('\n').filter(|line| !line.is_empty()).map(str::to_string).collect())
             }
             Kind::Manifest => {
-                let read = |anchor: &Anchor| fs::read_to_string(self.store.join(format!("{}.manifest", anchor.id))).ok();
+                let read = |anchor: &Anchor| std::iter::once(&self.store).chain(&self.read_stores).find_map(|store| fs::read_to_string(store.join(format!("{}.manifest", anchor.id))).ok());
                 let (Some(before), Some(after)) = (read(from), read(to)) else { return Err("тело манифеста недоступно".to_string()) };
                 let (left, right) = (manifest_entries(&before), manifest_entries(&after));
                 let mut paths: Vec<String> = left.iter().filter(|(path, entry)| right.get(*path) != Some(entry)).map(|(path, _)| path.to_string()).collect();

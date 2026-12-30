@@ -173,10 +173,10 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     let mut inputs: Map<String, Value> = source.manifest["inputs"].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect();
     inputs.extend(overrides.clone());
     let Some((expanded, _)) = expand_and_lint(place, source.manifest["pipeline_file"].as_str().unwrap_or_default(), &inputs) else { return Ok(Some(CONFIG_ERROR)) };
-    if let Some(what) = unsupported(&expanded, &resolved.config, cwd) {
+    if let Some(what) = unsupported(&expanded, &resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
-    let plan = match plan(&expanded, &source, cwd, from, &engine.to_string_lossy()) {
+    let plan = match plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()) {
         Ok(plan) => plan,
         Err(error) => {
             let refusal = error.downcast::<Refusal>()?;
