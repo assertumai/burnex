@@ -48,6 +48,12 @@ pub struct Manifest {
     permissions: Permissions,
     #[serde(default)]
     pub commands: BTreeMap<String, String>,
+    /// Endpoints пакета: `GET /api/packages/<пакет>/<имя>`.
+    #[serde(default)]
+    pub api: BTreeMap<String, String>,
+    /// Виджеты: файл `widgets/<имя>.html` в папке пакета.
+    #[serde(default)]
+    pub widgets: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -365,15 +371,34 @@ impl Kernel {
         Ok(())
     }
 
+    fn invoke(self: &Arc<Self>, name: &str, entry: &str, input: &str) -> Result<String> {
+        let loaded = self.load(name)?;
+        let mut loaded = loaded.lock().unwrap();
+        let Loaded { store, package, .. } = &mut *loaded;
+        package.call_run(store, entry, input)?.map_err(|error| anyhow!(error))
+    }
+
     /// Команда пакета: должна быть объявлена в манифесте, иначе код не запускается.
     pub fn run(self: &Arc<Self>, name: &str, command: &str, input: &str) -> Result<String> {
         let manifest = self.manifest(name)?;
         if !manifest.commands.contains_key(command) {
             bail!("у пакета {name} нет команды {command}. Объявлены: {}", manifest.commands.keys().cloned().collect::<Vec<_>>().join(", "));
         }
-        let loaded = self.load(name)?;
-        let mut loaded = loaded.lock().unwrap();
-        let Loaded { store, package, .. } = &mut *loaded;
-        package.call_run(store, command, input)?.map_err(|error| anyhow!(error))
+        self.invoke(name, command, input)
+    }
+
+    /// Endpoint пакета: то же правило, что у команд, но список свой.
+    pub fn api(self: &Arc<Self>, name: &str, endpoint: &str, input: &str) -> Result<String> {
+        if !self.manifest(name)?.api.contains_key(endpoint) {
+            bail!("у пакета {name} нет endpoint {endpoint}");
+        }
+        self.invoke(name, endpoint, input)
+    }
+
+    pub fn widget(&self, name: &str, widget: &str) -> Result<String> {
+        if !self.manifest(name)?.widgets.contains_key(widget) {
+            bail!("у пакета {name} нет виджета {widget}");
+        }
+        Ok(std::fs::read_to_string(self.dir_of(name)?.join("widgets").join(format!("{widget}.html")))?)
     }
 }

@@ -4,5 +4,11 @@ permissions:
   connections: [github]
 commands:
   whoami: Показать, под каким аккаунтом работает подключение
-  pulls: Мои открытые PR
+  pulls: Мои открытые PR и PR, которые ждут моего ревью
   push: Создать ветку с файлом и открыть PR. Вход — JSON с repo, branch, base, path, content, title
+  cleanup: Закрыть PR и удалить его ветку. Вход — JSON с repo, number, branch
+# Endpoints расширяют API демона: GET /api/packages/github/<имя>
+api:
+  pulls: Мои открытые PR и PR, которые ждут моего ревью
+widgets:
+  my-pulls: Мои PR

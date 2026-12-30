@@ -39,17 +39,24 @@ impl Client for Github {
     }
 
     fn my_pulls() -> Result<Vec<Pr>, String> {
-        let found = api("GET", "/search/issues?q=is:pr+is:open+author:@me&per_page=50", None)?;
-        let items = found["items"].as_array().cloned().unwrap_or_default();
-        Ok(items
-            .iter()
-            .map(|item| Pr {
-                number: item["number"].as_u64().unwrap_or(0) as u32,
-                url: text(item, "html_url"),
-                title: text(item, "title"),
-                repo: text(item, "repository_url").replace(&format!("{API}/repos/"), ""),
-            })
-            .collect())
+        let mut pulls: Vec<Pr> = Vec::new();
+        for (role, filter) in [("author", "author:@me"), ("review", "review-requested:@me")] {
+            let found = api("GET", &format!("/search/issues?q=is:pr+is:open+{filter}&per_page=50"), None)?;
+            for item in found["items"].as_array().cloned().unwrap_or_default() {
+                let url = text(&item, "html_url");
+                if pulls.iter().any(|known| known.url == url) {
+                    continue;
+                }
+                pulls.push(Pr {
+                    number: item["number"].as_u64().unwrap_or(0) as u32,
+                    url,
+                    title: text(&item, "title"),
+                    repo: text(&item, "repository_url").replace(&format!("{API}/repos/"), ""),
+                    role: role.to_string(),
+                });
+            }
+        }
+        Ok(pulls)
     }
 
     fn create_branch(repo: String, name: String, base: String) -> Result<String, String> {
@@ -84,12 +91,21 @@ impl Client for Github {
             url: text(&made, "html_url"),
             title: text(&made, "title"),
             repo,
+            role: "author".to_string(),
         })
+    }
+
+    fn close_pr(repo: String, number: u32) -> Result<(), String> {
+        api("PATCH", &format!("/repos/{repo}/pulls/{number}"), Some(json!({ "state": "closed" }))).map(|_| ())
+    }
+
+    fn delete_branch(repo: String, name: String) -> Result<(), String> {
+        api("DELETE", &format!("/repos/{repo}/git/refs/heads/{name}"), None).map(|_| ())
     }
 }
 
 fn pr_json(pr: &Pr) -> Value {
-    json!({ "number": pr.number, "url": pr.url, "title": pr.title, "repo": pr.repo })
+    json!({ "number": pr.number, "url": pr.url, "title": pr.title, "repo": pr.repo, "role": pr.role })
 }
 
 impl Guest for Github {
@@ -104,6 +120,13 @@ impl Guest for Github {
                 Github::put_file(repo.clone(), branch.clone(), text(&args, "path"), text(&args, "content"), text(&args, "title"))?;
                 let pr = Github::create_pr(repo, text(&args, "title"), branch, base)?;
                 Ok(pr_json(&pr).to_string())
+            }
+            "cleanup" => {
+                let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
+                let repo = text(&args, "repo");
+                Github::close_pr(repo.clone(), args["number"].as_u64().unwrap_or(0) as u32)?;
+                Github::delete_branch(repo, text(&args, "branch"))?;
+                Ok("PR закрыт, ветка удалена".to_string())
             }
             other => Err(format!("неизвестная команда {other}")),
         }

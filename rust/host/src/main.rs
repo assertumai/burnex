@@ -2,6 +2,7 @@
 
 mod bench;
 mod kernel;
+mod server;
 
 use std::path::Path;
 
@@ -26,10 +27,14 @@ fn main() -> Result<()> {
             println!("{}", kernel::Kernel::new(&root)?.run(name, command, input)?);
             Ok(())
         }
+        ["serve", rest @ ..] => {
+            let port = rest.first().map(|p| p.parse()).transpose()?.unwrap_or(4810);
+            server::serve(kernel::Kernel::new(&root)?, port)
+        }
         ["edits", pkg, n, rest @ ..] => bench::edits(Path::new(pkg), n.parse()?, rest.contains(&"--release")),
         ["load", wasm, n] => bench::load(Path::new(wasm), n.parse()?),
         _ => bail!(
-            "команды:\n  package <пакет> --help\n  package <пакет> <команда> [вход]\n  edits <папка пакета> <число правок> [--release]\n  load <файл.wasm> <число пакетов>"
+            "команды:\n  package <пакет> --help\n  package <пакет> <команда> [вход]\n  serve [порт]\n  edits <папка пакета> <число правок> [--release]\n  load <файл.wasm> <число пакетов>"
         ),
     }
 }
