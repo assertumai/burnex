@@ -12,10 +12,8 @@ fn kind(name: &str) -> Kind {
     }
 }
 
-/// Годен ли документ по форме: zod принял его либо отклонил только проверкой,
-/// написанной кодом, — такие в выгруженную схему не попадают.
-fn fits_shape(case: &Value) -> bool {
-    case["valid"] == true || case["byCode"] == true
+fn accepted(case: &Value) -> bool {
+    case["valid"] == true
 }
 
 fn vectors() -> Value {
@@ -53,7 +51,7 @@ fn documents_are_judged_as_zod_judges_them() {
     assert!(documents.len() > 100);
     let wrong: Vec<String> = documents
         .iter()
-        .filter(|case| conforms(kind(case["schema"].as_str().unwrap()), &case["document"]) != fits_shape(case))
+        .filter(|case| conforms(kind(case["schema"].as_str().unwrap()), &case["document"]) != accepted(case))
         .map(|case| format!("{} ждали {}: {}", case["schema"], case["valid"], case["document"]))
         .collect();
     assert!(wrong.is_empty(), "{} расхождений:\n{}", wrong.len(), wrong.join("\n"));
@@ -70,6 +68,6 @@ fn repository_files_parse_and_validate_as_on_node() {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         let parsed: Value = yaml_serde::from_str(&text).unwrap_or_else(|error| panic!("{file}: {error}"));
         assert_eq!(parsed, case["parsed"], "{file}: дерево YAML расходится");
-        assert_eq!(conforms(kind(case["schema"].as_str().unwrap()), &parsed), fits_shape(case), "{file}");
+        assert_eq!(conforms(kind(case["schema"].as_str().unwrap()), &parsed), accepted(case), "{file}");
     }
 }

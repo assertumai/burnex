@@ -1,0 +1,26 @@
+{
+ "unionLists": [
+  "env_deny",
+  "context.deny",
+  "plugins"
+ ],
+ "tightenOnly": [
+  "limits.tokens",
+  "limits.cost",
+  "limits.wallclock",
+  "limits.concurrency",
+  "limits.attempts",
+  "limits.iterations"
+ ],
+ "replaceWhole": [
+  "agents.*"
+ ],
+ "globalOnly": [
+  "runs.root",
+  "backends.*.command",
+  "backends.*.credentials.**"
+ ],
+ "projectOnly": [
+  "project.**"
+ ]
+}

@@ -41,7 +41,8 @@
     "effort": {
      "type": "string",
      "minLength": 1,
-     "pattern": "\\S"
+     "pattern": "\\S",
+     "x-trim": true
     },
     "workspace": {
      "type": "object",
@@ -233,7 +234,8 @@
      "default_model": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      },
      "model_tiers": {
       "type": "object",
@@ -246,7 +248,8 @@
         {
          "type": "string",
          "minLength": 1,
-         "pattern": "\\S"
+         "pattern": "\\S",
+         "x-trim": true
         },
         {
          "type": "object",
@@ -254,12 +257,14 @@
           "model": {
            "type": "string",
            "minLength": 1,
-           "pattern": "\\S"
+           "pattern": "\\S",
+           "x-trim": true
           },
           "effort": {
            "type": "string",
            "minLength": 1,
-           "pattern": "\\S"
+           "pattern": "\\S",
+           "x-trim": true
           }
          },
          "required": [
@@ -377,7 +382,8 @@
       "items": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       }
      },
      "extensions": {
@@ -412,7 +418,8 @@
     "check": {
      "type": "string",
      "minLength": 1,
-     "pattern": "\\S"
+     "pattern": "\\S",
+     "x-trim": true
     },
     "tools": {
      "minItems": 1,
@@ -420,7 +427,8 @@
      "items": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      }
     },
     "spec": {
@@ -429,22 +437,32 @@
       "dir": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "rules": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "tool": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       },
       "check": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       }
      },
      "additionalProperties": false
@@ -462,17 +480,26 @@
       "command": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       },
       "dir": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "rules": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "index_max_tokens": {
        "anyOf": [
@@ -533,7 +560,11 @@
      "items": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true,
+      "x-rules": [
+       "relative-path"
+      ]
      }
     },
     "nested_repos": {
@@ -544,7 +575,12 @@
        {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true,
+        "x-rules": [
+         "relative-path",
+         "no-glob"
+        ]
        },
        {
         "type": "object",
@@ -552,12 +588,18 @@
          "dir": {
           "type": "string",
           "minLength": 1,
-          "pattern": "\\S"
+          "pattern": "\\S",
+          "x-trim": true,
+          "x-rules": [
+           "relative-path",
+           "no-glob"
+          ]
          },
          "check": {
           "type": "string",
           "minLength": 1,
-          "pattern": "\\S"
+          "pattern": "\\S",
+          "x-trim": true
          },
          "tools": {
           "minItems": 1,
@@ -565,7 +607,8 @@
           "items": {
            "type": "string",
            "minLength": 1,
-           "pattern": "\\S"
+           "pattern": "\\S",
+           "x-trim": true
           }
          },
          "spec": {
@@ -574,22 +617,32 @@
            "dir": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "\\S",
+            "x-trim": true,
+            "x-rules": [
+             "relative-path"
+            ]
            },
            "rules": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "\\S",
+            "x-trim": true,
+            "x-rules": [
+             "relative-path"
+            ]
            },
            "tool": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "\\S",
+            "x-trim": true
            },
            "check": {
             "type": "string",
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "\\S",
+            "x-trim": true
            }
           },
           "additionalProperties": false
@@ -632,12 +685,14 @@
      "backend": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      },
      "model": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      },
      "model_tier": {
       "type": "string",
@@ -646,7 +701,8 @@
      "effort": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      },
      "context": {
       "type": "array",
@@ -803,7 +859,8 @@
      "model": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      },
      "model_tier": {
       "type": "string",
@@ -812,7 +869,8 @@
      "effort": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      }
     },
     "additionalProperties": false,
@@ -857,7 +915,8 @@
        "model": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true
        },
        "model_tier": {
         "type": "string",
@@ -866,7 +925,8 @@
        "effort": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true
        }
       },
       "additionalProperties": false,

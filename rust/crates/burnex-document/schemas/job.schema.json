@@ -58,7 +58,8 @@
   "effort": {
    "type": "string",
    "minLength": 1,
-   "pattern": "\\S"
+   "pattern": "\\S",
+   "x-trim": true
   },
   "model_tier": {
    "anyOf": [
@@ -1051,7 +1052,8 @@
        "effort": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true
        },
        "model_tier": {
         "anyOf": [
@@ -2531,7 +2533,10 @@
         ]
        },
        "uses": {
-        "type": "string"
+        "type": "string",
+        "x-rules": [
+         "step-name"
+        ]
        },
        "with": {
         "type": "object",

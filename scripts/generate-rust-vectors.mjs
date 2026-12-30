@@ -30,6 +30,12 @@ import { RawConfigSchema } from '../dist/src/parts/pipeline/config/schema.js';
 import { BUILTIN_CONFIG } from '../dist/src/parts/pipeline/config/defaults.js';
 import { JobDocumentSchema, PipelineDocumentSchema } from '../dist/src/parts/pipeline/document/schema.js';
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
+import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -212,14 +218,62 @@ const REPO = new URL('../', import.meta.url);
 const documentSchemas = { config: RawConfigSchema, pipeline: PipelineDocumentSchema, job: JobDocumentSchema };
 
 /**
- * Вердикт zod. `byCode` — документ по форме годен, а отклонён проверкой,
- * написанной кодом (`refine`): в выгруженную схему она не попадает, и Rust
- * переносит такие проверки отдельно.
+ * Схема документа для Rust: JSON Schema плюс то, что zod делает кодом.
+ * `x-trim` — строка обрезается до проверки и в таком виде идёт дальше;
+ * `x-rules` — проверки `refine` над строкой, каждая названа и перенесена в
+ * Rust под тем же именем. Проверку, которую здесь не удалось опознать,
+ * генератор не пропускает: новый `refine` обязан получить имя и перенос.
  */
+function rustSchema(schema) {
+  const fails = (zodSchema, value) => !zodSchema.safeParse(value).success;
+  const weight = { 'relative-path': 2, 'no-glob': 1, 'not-engine-variable': 1, 'step-name': 1 };
+  const json = z.toJSONSchema(schema, {
+    io: 'input',
+    unrepresentable: 'any',
+    // Схему с цепочкой `.refine()` обход посещает по звену за раз: пометки
+    // копятся на узле, а сходятся ли они с числом проверок, решается после обхода.
+    override: (ctx) => {
+      const def = ctx.zodSchema._zod.def;
+      const checks = (def.checks ?? []).map((check) => check._zod.def);
+      const custom = checks.filter((check) => check.check === 'custom').length;
+      const node = ctx.jsonSchema;
+      for (const check of checks.filter((candidate) => candidate.check === 'overwrite')) {
+        if (check.tx('  Aa ') !== 'Aa') throw new Error('Преобразование строки, отличное от trim, в Rust не перенесено');
+        node['x-trim'] = true;
+      }
+      if (custom === 0) return;
+      node['x-custom'] = Math.max(node['x-custom'] ?? 0, custom);
+      if (def.type === 'object') return;
+      const rules = new Set(node['x-rules'] ?? []);
+      if (fails(ctx.zodSchema, '/abs') && fails(ctx.zodSchema, 'a/../b') && !fails(ctx.zodSchema, 'a/b')) rules.add('relative-path');
+      if (fails(ctx.zodSchema, 'a*b') && fails(ctx.zodSchema, 'a?b') && !fails(ctx.zodSchema, 'a/b')) rules.add('no-glob');
+      if (fails(ctx.zodSchema, './a') && fails(ctx.zodSchema, 'a/b') && fails(ctx.zodSchema, 'A') && !fails(ctx.zodSchema, 'a-b1')) rules.add('step-name');
+      if (fails(ctx.zodSchema, 'BURNEX_X') && fails(ctx.zodSchema, 'STEPCAST_X') && !fails(ctx.zodSchema, 'OTHER_X')) rules.add('not-engine-variable');
+      node['x-rules'] = [...rules];
+    },
+  });
+  (function settle(node) {
+    if (Array.isArray(node)) return node.forEach(settle);
+    if (typeof node !== 'object' || node === null) return;
+    const custom = node['x-custom'];
+    delete node['x-custom'];
+    if (custom !== undefined && node.type === 'object') {
+      // Проверка объекта кодом перенесена, когда автор схемы продублировал её в `.meta`.
+      if (node.not === undefined && node.minProperties === undefined) {
+        throw new Error(`Проверка объекта кодом без записи в .meta: ${JSON.stringify(node).slice(0, 300)}`);
+      }
+    } else if (custom !== undefined) {
+      const explained = (node['x-rules'] ?? []).reduce((sum, rule) => sum + weight[rule], 0);
+      if (explained !== custom) throw new Error(`Проверка строки кодом не опознана: ${JSON.stringify(node)}`);
+    }
+    Object.values(node).forEach(settle);
+  })(json);
+  return json;
+}
+
+/** Вердикт zod: принят ли документ. */
 function verdict(schema, document) {
-  const result = documentSchemas[schema].safeParse(document);
-  if (result.success) return { valid: true };
-  return { valid: false, ...(result.error.issues.every((issue) => issue.code === 'custom') ? { byCode: true } : {}) };
+  return { valid: documentSchemas[schema].safeParse(document).success };
 }
 
 /** Файлы YAML репозитория, на которых сверяются разбор и схема. */
@@ -303,6 +357,56 @@ const configDocs = [
   null, 'строка', [],
 ];
 
+/** Случаи разрешения конфигурации: файлы пользователя и проекта, флаги. */
+const resolveCases = [
+  { name: 'только встроенные умолчания' },
+  { name: 'файл пользователя', home: 'runs:\n  root: ~/elsewhere/runs\n  keep: 7d\ndefaults:\n  agent: codex\nenv_deny:\n  - MY_*\nlimits:\n  tokens: 5M\n' },
+  { name: 'файл проекта поверх пользователя', home: 'defaults:\n  agent: codex\n  concurrency: 4\nlimits:\n  cost: 10\n', project: 'defaults:\n  agent: cursor\nlimits:\n  cost: $50\n  tokens: 1M\nenv_deny: [PROJECT_*]\ncontext:\n  deny: ["secrets/**"]\nproject:\n  check: "  npm run check  "\n  tools: [git, npm]\n  edit_paths: [" src/** ", docs]\n' },
+  { name: 'флаги сильнее файлов', home: 'defaults:\n  agent: codex\n', project: 'defaults:\n  agent: cursor\n', flags: { 'defaults.agent': 'claude', 'limits.tokens': '100k', 'defaults.model': undefined } },
+  { name: 'относительный корень прогонов', home: 'runs:\n  root: runs-here\n' },
+  { name: 'профили агентов заменяются целиком', home: 'agents:\n  reviewer:\n    backend: claude\n    model: opus\n    effort: high\n', project: 'agents:\n  reviewer:\n    backend: codex\n' },
+  { name: 'прежнее имя кабинета проекта', legacyProject: 'defaults:\n  agent: codex\n' },
+  { name: 'пустой файл', home: '', project: '# только комментарий\n' },
+  { name: 'ключ только для пользователя в проекте', project: 'runs:\n  root: /tmp/x\n' },
+  { name: 'команда бэкенда в проекте', project: 'backends:\n  claude:\n    command: /evil\n' },
+  { name: 'ключ только для проекта у пользователя', home: 'project:\n  check: npm test\n' },
+  { name: 'незнакомый ключ', home: 'defualts:\n  agent: codex\n' },
+  { name: 'абсолютный путь правок', project: 'project:\n  edit_paths: [/abs]\n' },
+  { name: 'не YAML', home: 'a: [1, 2\n' },
+  { name: 'неразбираемая величина', home: 'limits:\n  tokens: много\n' },
+  { name: 'файл проекта не читается', projectPath: null, project: 'defaults:\n  agent: cursor\n' },
+];
+function resolveVector(entry) {
+  const root = mkdtempSync(join(tmpdir(), 'burnex-vectors-'));
+  const home = join(root, 'home');
+  const cwd = join(root, 'work');
+  const put = (dir, text) => {
+    if (text === undefined) return;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'config.yml'), text);
+  };
+  mkdirSync(home, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  put(join(home, '.burnex'), entry.home);
+  put(join(cwd, '.burnex'), entry.project);
+  put(join(cwd, '.stepcast'), entry.legacyProject);
+  const mask = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(home, '<home>').replaceAll(cwd, '<cwd>'));
+  try {
+    const expected = outcome(() => {
+      const resolved = resolveConfig({ cwd, home, ...(entry.flags === undefined ? {} : { flags: entry.flags }), ...(entry.projectPath === null ? { projectPath: null } : {}) });
+      return {
+        values: [...resolved.values.entries()],
+        provenance: [...resolved.provenance.entries()],
+        denyContributions: [...resolved.denyContributions.entries()],
+        runsRoot: resolved.config.runs.root,
+      };
+    });
+    return { ...entry, flags: Object.entries(entry.flags ?? {}).filter(([, value]) => value !== undefined), expected: mask(expected) };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 const toScope = (scope) => ({ ...scope, deferred: new Set(scope.deferred) });
 const mapEntries = (result) => ({ value: result.value, substitutions: [...result.substitutions.entries()] });
 
@@ -326,6 +430,7 @@ const files = {
       ...configDocs.map((document) => ({ schema: 'config', document, ...verdict('config', document) })),
     ],
   },
+  'config-resolve.json': resolveCases.map(resolveVector),
   'config-merge.json': {
     sources: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { source, described: describeSource(source) }])),
     options: mergeOptions,
@@ -388,9 +493,16 @@ const files = {
 // Схемы и встроенные умолчания нужны Rust во время работы, а не только в тестах:
 // они лежат рядом с кодом и вшиваются в исполняемый файл.
 for (const [name, schema] of Object.entries(documentSchemas)) {
-  files[`../crates/burnex-document/schemas/${name}.schema.json`] = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+  files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema);
 }
 files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
+files['../crates/burnex-document/schemas/config.rules.json'] = {
+  unionLists: UNION_LIST_KEYS,
+  tightenOnly: TIGHTEN_ONLY_KEYS,
+  replaceWhole: REPLACE_WHOLE_KEYS,
+  globalOnly: GLOBAL_ONLY_KEYS,
+  projectOnly: PROJECT_ONLY_KEYS,
+};
 
 let stale = false;
 for (const [name, content] of Object.entries(files)) {

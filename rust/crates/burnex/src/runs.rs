@@ -7,7 +7,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
+use burnex_document::config::merge::Source;
+use burnex_document::config::resolve::{ResolveOptions, resolve_config};
 use burnex_journal::{Run, RunPaths, find_project_root, find_step_dir, report, resolve_run};
 
 /// Разобранный вызов команды чтения.
@@ -42,20 +44,20 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     positional.next().is_none().then_some(call)
 }
 
-/// Корень прогонов: `runs.root` из настроек пользователя, иначе `<дом Burnex>/runs`.
-/// Ключ задаётся только в настройках пользователя, проект его не меняет.
+/// Корень прогонов: `runs.root` действующей конфигурации. Пока ключ не задан,
+/// прогоны лежат в доме Burnex — он может быть не в доме пользователя.
 fn runs_root(home: &Path, cwd: &Path) -> Result<PathBuf> {
-    let file = home.join("config.yml");
-    let Ok(text) = fs::read_to_string(&file) else { return Ok(home.join("runs")) };
-    let config: yaml_serde::Value = yaml_serde::from_str(&text).with_context(|| format!("не разобран {}", file.display()))?;
-    let Some(root) = config.get("runs").and_then(|runs| runs.get("root")).and_then(|root| root.as_str()) else { return Ok(home.join("runs")) };
-    let user = std::env::var_os("HOME").map(PathBuf::from);
-    let expanded = match (root, root.strip_prefix("~/"), user) {
-        ("~", _, Some(user)) => user,
-        (_, Some(rest), Some(user)) => user.join(rest),
-        _ => PathBuf::from(root),
+    let options = ResolveOptions {
+        cwd: cwd.to_path_buf(),
+        home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+        global_path: Some(home.join("config.yml")),
+        ..ResolveOptions::default()
     };
-    Ok(if expanded.is_absolute() { expanded } else { cwd.join(expanded) })
+    let config = resolve_config(&options)?;
+    if config.merged.provenance.get("runs.root") == Some(&Source::Builtin) {
+        return Ok(home.join("runs"));
+    }
+    Ok(config.runs_root()?)
 }
 
 pub fn run(home: &Path, call: Call) -> Result<i32> {

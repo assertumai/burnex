@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+burnex-document = { path = "../burnex-document" }
 burnex-journal = { path = "../burnex-journal" }
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-manifest = { path = "../burnex-manifest" }
@@ -16,7 +17,6 @@ rpassword.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
-yaml_serde.workspace = true
 
 [dev-dependencies]
 burnex-journal = { path = "../burnex-journal" }

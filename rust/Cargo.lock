@@ -149,6 +149,7 @@ name = "burnex"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "burnex-document",
  "burnex-journal",
  "burnex-kernel",
  "burnex-manifest",
@@ -159,7 +160,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "yaml_serde",
 ]
 
 [[package]]
@@ -178,6 +178,7 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+ "tempfile",
  "yaml_serde",
 ]
 

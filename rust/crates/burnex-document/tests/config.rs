@@ -41,3 +41,53 @@ fn config_layers_merge_as_typescript_does() {
         assert_eq!(got, case["expected"], "{case}");
     }
 }
+
+mod resolve {
+    use burnex_document::config::resolve::{ProjectFile, ResolveOptions, resolve_config};
+    use serde_json::{Value, json};
+
+    fn put(dir: std::path::PathBuf, text: &Value) {
+        if let Some(text) = text.as_str() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.yml"), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn config_resolves_as_typescript_does() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/config-resolve.json")).unwrap();
+        assert!(cases.len() > 12);
+        for case in &cases {
+            let root = tempfile::tempdir().unwrap();
+            let (home, cwd) = (root.path().join("home"), root.path().join("work"));
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&cwd).unwrap();
+            put(home.join(".burnex"), &case["home"]);
+            put(cwd.join(".burnex"), &case["project"]);
+            put(cwd.join(".stepcast"), &case["legacyProject"]);
+            let flags = case["flags"].as_array().unwrap().iter().map(|flag| (flag[0].as_str().unwrap().to_string(), flag[1].clone())).collect();
+            let project = if case.get("projectPath").is_some_and(Value::is_null) { ProjectFile::Skip } else { ProjectFile::Cabinet };
+            let got = match resolve_config(&ResolveOptions { cwd: cwd.clone(), home: home.clone(), global_path: None, project, flags }) {
+                Ok(resolved) => json!({ "ok": {
+                    "values": resolved.merged.values.iter().collect::<Vec<_>>(),
+                    "provenance": resolved.merged.provenance.iter().collect::<Vec<_>>(),
+                    "denyContributions": resolved.merged.deny_contributions.iter().collect::<Vec<_>>(),
+                    "runsRoot": resolved.runs_root().unwrap(),
+                } }),
+                Err(fault) => json!({ "error": fault }),
+            };
+            let masked = got.to_string().replace(home.to_str().unwrap(), "<home>").replace(cwd.to_str().unwrap(), "<cwd>");
+            let mut got: Value = serde_json::from_str(&masked).unwrap();
+            let mut expected = case["expected"].clone();
+            // Текст отказа разбора YAML у каждой библиотеки свой: сверяется начало.
+            for side in [&mut got, &mut expected] {
+                if let Some(message) = side.pointer("/error/message").and_then(Value::as_str)
+                    && let Some((head, _)) = message.split_once("YAML: ")
+                {
+                    side["error"]["message"] = json!(head);
+                }
+            }
+            assert_eq!(got, expected, "случай: {}", case["name"]);
+        }
+    }
+}

@@ -1,0 +1,5291 @@
+[
+ {
+  "name": "только встроенные умолчания",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "файл пользователя",
+  "home": "runs:\n  root: ~/elsewhere/runs\n  keep: 7d\ndefaults:\n  agent: codex\nenv_deny:\n  - MY_*\nlimits:\n  tokens: 5M\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/elsewhere/runs"
+     ],
+     [
+      "runs.keep",
+      604800000
+     ],
+     [
+      "defaults.agent",
+      "codex"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      5000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG",
+       "MY_*"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       },
+       {
+        "source": {
+         "kind": "file",
+         "path": "<home>/.burnex/config.yml"
+        },
+        "patterns": [
+         "MY_*"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/elsewhere/runs"
+   }
+  }
+ },
+ {
+  "name": "файл проекта поверх пользователя",
+  "home": "defaults:\n  agent: codex\n  concurrency: 4\nlimits:\n  cost: 10\n",
+  "project": "defaults:\n  agent: cursor\nlimits:\n  cost: $50\n  tokens: 1M\nenv_deny: [PROJECT_*]\ncontext:\n  deny: [\"secrets/**\"]\nproject:\n  check: \"  npm run check  \"\n  tools: [git, npm]\n  edit_paths: [\" src/** \", docs]\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "cursor"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      4
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      1000000
+     ],
+     [
+      "limits.cost",
+      10000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG",
+       "PROJECT_*"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**",
+       "secrets/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ],
+     [
+      "project.check",
+      "npm run check"
+     ],
+     [
+      "project.tools",
+      [
+       "git",
+       "npm"
+      ]
+     ],
+     [
+      "project.edit_paths",
+      [
+       "src/**",
+       "docs"
+      ]
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.check",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "project.tools",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ],
+     [
+      "project.edit_paths",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       },
+       {
+        "source": {
+         "kind": "file",
+         "path": "<cwd>/.burnex/config.yml"
+        },
+        "patterns": [
+         "PROJECT_*"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       },
+       {
+        "source": {
+         "kind": "file",
+         "path": "<cwd>/.burnex/config.yml"
+        },
+        "patterns": [
+         "secrets/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "флаги сильнее файлов",
+  "home": "defaults:\n  agent: codex\n",
+  "project": "defaults:\n  agent: cursor\n",
+  "flags": [
+   [
+    "defaults.agent",
+    "claude"
+   ],
+   [
+    "limits.tokens",
+    "100k"
+   ]
+  ],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      100000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "flag",
+       "name": "--agent"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "flag",
+       "name": "--tokens"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "относительный корень прогонов",
+  "home": "runs:\n  root: runs-here\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "runs-here"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "file",
+       "path": "<home>/.burnex/config.yml"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<cwd>/runs-here"
+   }
+  }
+ },
+ {
+  "name": "профили агентов заменяются целиком",
+  "home": "agents:\n  reviewer:\n    backend: claude\n    model: opus\n    effort: high\n",
+  "project": "agents:\n  reviewer:\n    backend: codex\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ],
+     [
+      "agents.reviewer.backend",
+      "codex"
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "agents.reviewer.backend",
+      {
+       "kind": "file",
+       "path": "<cwd>/.burnex/config.yml"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "прежнее имя кабинета проекта",
+  "legacyProject": "defaults:\n  agent: codex\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "codex"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "file",
+       "path": "<cwd>/.stepcast/config.yml"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "пустой файл",
+  "home": "",
+  "project": "# только комментарий\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ },
+ {
+  "name": "ключ только для пользователя в проекте",
+  "project": "runs:\n  root: /tmp/x\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Ключ runs.root допустим только в глобальной конфигурации",
+    "at": "runs.root",
+    "hint": "Проектный конфиг попадает в репозиторий — перенесите значение в ~/.burnex/config.yml",
+    "file": "<cwd>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "команда бэкенда в проекте",
+  "project": "backends:\n  claude:\n    command: /evil\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Ключ backends.claude.command допустим только в глобальной конфигурации",
+    "at": "backends.claude.command",
+    "hint": "Проектный конфиг попадает в репозиторий — перенесите значение в ~/.burnex/config.yml",
+    "file": "<cwd>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "ключ только для проекта у пользователя",
+  "home": "project:\n  check: npm test\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Ключ project.check допустим только в проектной конфигурации",
+    "at": "project.check",
+    "hint": "Перенесите значение в .burnex/config.yml",
+    "file": "<home>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "незнакомый ключ",
+  "home": "defualts:\n  agent: codex\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Конфигурация не соответствует схеме: неизвестный ключ defualts",
+    "hint": "Неизвестный ключ почти всегда опечатка — сверьтесь с docs/config.md",
+    "file": "<home>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "абсолютный путь правок",
+  "project": "project:\n  edit_paths: [/abs]\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Конфигурация не соответствует схеме: Ожидается относительный путь от корня репозитория",
+    "at": "project.edit_paths.0",
+    "hint": "Неизвестный ключ почти всегда опечатка — сверьтесь с docs/config.md",
+    "file": "<cwd>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "не YAML",
+  "home": "a: [1, 2\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Конфигурация не разбирается как YAML: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\na: [1, 2\n\n^\n",
+    "file": "<home>/.burnex/config.yml"
+   }
+  }
+ },
+ {
+  "name": "неразбираемая величина",
+  "home": "limits:\n  tokens: много\n",
+  "flags": [],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать величину в токенах: много",
+    "at": "limits.tokens",
+    "hint": "Ожидается число с необязательным суффиксом k или M, например 500k или 1.5M"
+   }
+  }
+ },
+ {
+  "name": "файл проекта не читается",
+  "projectPath": null,
+  "project": "defaults:\n  agent: cursor\n",
+  "flags": [],
+  "expected": {
+   "ok": {
+    "values": [
+     [
+      "agent_policy",
+      "force"
+     ],
+     [
+      "runs.root",
+      "~/.burnex/runs"
+     ],
+     [
+      "runs.keep",
+      2592000000
+     ],
+     [
+      "defaults.agent",
+      "claude"
+     ],
+     [
+      "defaults.workspace.mode",
+      "cwd"
+     ],
+     [
+      "defaults.session",
+      "shared"
+     ],
+     [
+      "defaults.concurrency",
+      1
+     ],
+     [
+      "defaults.fail_fast",
+      true
+     ],
+     [
+      "defaults.step_timeout",
+      1800000
+     ],
+     [
+      "defaults.stall_timeout",
+      300000
+     ],
+     [
+      "defaults.max_wait",
+      21600000
+     ],
+     [
+      "limits.tokens",
+      20000000
+     ],
+     [
+      "limits.cost",
+      100000000
+     ],
+     [
+      "limits.wallclock",
+      14400000
+     ],
+     [
+      "limits.concurrency",
+      8
+     ],
+     [
+      "limits.attempts",
+      5
+     ],
+     [
+      "limits.iterations",
+      10
+     ],
+     [
+      "env_deny",
+      [
+       "*_TOKEN",
+       "*_SECRET",
+       "*_PASSWORD",
+       "*_KEY",
+       "*_CREDENTIALS",
+       "AWS_*",
+       "KUBECONFIG"
+      ]
+     ],
+     [
+      "context.inline_threshold",
+      4000
+     ],
+     [
+      "context.max_tokens",
+      120000
+     ],
+     [
+      "context.note_max_tokens",
+      4000
+     ],
+     [
+      "context.deny",
+      [
+       "**/.env*",
+       "**/*.pem",
+       "**/*.key",
+       "**/id_rsa*",
+       "**/.git/**"
+      ]
+     ],
+     [
+      "runners.node.command",
+      [
+       "node"
+      ]
+     ],
+     [
+      "runners.node.extensions",
+      [
+       ".js",
+       ".mjs",
+       ".cjs"
+      ]
+     ],
+     [
+      "runners.node.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.node-ts.command",
+      [
+       "node",
+       "--experimental-strip-types"
+      ]
+     ],
+     [
+      "runners.node-ts.extensions",
+      [
+       ".ts",
+       ".mts"
+      ]
+     ],
+     [
+      "runners.node-ts.wrapper",
+      "burnex:step"
+     ],
+     [
+      "runners.python3.command",
+      [
+       "python3"
+      ]
+     ],
+     [
+      "runners.python3.extensions",
+      [
+       ".py"
+      ]
+     ],
+     [
+      "runners.sh.command",
+      [
+       "sh"
+      ]
+     ],
+     [
+      "runners.sh.extensions",
+      [
+       ".sh"
+      ]
+     ],
+     [
+      "backends.claude.command",
+      "claude"
+     ],
+     [
+      "backends.claude.default_model",
+      "sonnet"
+     ],
+     [
+      "backends.claude.enabled",
+      true
+     ],
+     [
+      "backends.claude.concurrency",
+      2
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      0.1
+     ],
+     [
+      "backends.claude.sessions",
+      true
+     ],
+     [
+      "backends.claude.structured_output",
+      true
+     ],
+     [
+      "backends.claude.strict_permissions",
+      true
+     ],
+     [
+      "backends.claude.mcp",
+      true
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      "1"
+     ],
+     [
+      "ui.port",
+      7717
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      2000
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      1000
+     ],
+     [
+      "project.knowledge.stale_after",
+      1209600000
+     ],
+     [
+      "project.knowledge.timeout",
+      10000
+     ]
+    ],
+    "provenance": [
+     [
+      "agent_policy",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.root",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runs.keep",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.agent",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.workspace.mode",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.session",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.fail_fast",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.step_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.stall_timeout",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "defaults.max_wait",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.cost",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.wallclock",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.attempts",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "limits.iterations",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "env_deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.inline_threshold",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.note_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "context.deny",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.node-ts.wrapper",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.python3.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "runners.sh.extensions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.command",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.default_model",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.enabled",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.concurrency",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.cache_read_weight",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.sessions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.structured_output",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.strict_permissions",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.mcp",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "backends.claude.env.DISABLE_AUTOUPDATER",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "ui.port",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.spec_index_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.unit_max_tokens",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.stale_after",
+      {
+       "kind": "builtin"
+      }
+     ],
+     [
+      "project.knowledge.timeout",
+      {
+       "kind": "builtin"
+      }
+     ]
+    ],
+    "denyContributions": [
+     [
+      "env_deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "*_TOKEN",
+         "*_SECRET",
+         "*_PASSWORD",
+         "*_KEY",
+         "*_CREDENTIALS",
+         "AWS_*",
+         "KUBECONFIG"
+        ]
+       }
+      ]
+     ],
+     [
+      "context.deny",
+      [
+       {
+        "source": {
+         "kind": "builtin"
+        },
+        "patterns": [
+         "**/.env*",
+         "**/*.pem",
+         "**/*.key",
+         "**/id_rsa*",
+         "**/.git/**"
+        ]
+       }
+      ]
+     ]
+    ],
+    "runsRoot": "<home>/.burnex/runs"
+   }
+  }
+ }
+]

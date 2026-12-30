@@ -19,7 +19,8 @@
   "effort": {
    "type": "string",
    "minLength": 1,
-   "pattern": "\\S"
+   "pattern": "\\S",
+   "x-trim": true
   },
   "model_tier": {
    "anyOf": [
@@ -119,7 +120,11 @@
        "path": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true,
+        "x-rules": [
+         "relative-path"
+        ]
        },
        "writeback": {
         "type": "string",
@@ -176,7 +181,10 @@
      },
      "env": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "x-rules": [
+       "not-engine-variable"
+      ]
      }
     },
     "required": [
@@ -354,7 +362,8 @@
     "check": {
      "type": "string",
      "minLength": 1,
-     "pattern": "\\S"
+     "pattern": "\\S",
+     "x-trim": true
     },
     "tools": {
      "minItems": 1,
@@ -362,7 +371,8 @@
      "items": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true
      }
     },
     "spec": {
@@ -371,22 +381,32 @@
       "dir": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "rules": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "tool": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       },
       "check": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       }
      },
      "additionalProperties": false
@@ -404,17 +424,26 @@
       "command": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true
       },
       "dir": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "rules": {
        "type": "string",
        "minLength": 1,
-       "pattern": "\\S"
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
       },
       "index_max_tokens": {
        "anyOf": [
@@ -475,7 +504,11 @@
      "items": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "\\S",
+      "x-trim": true,
+      "x-rules": [
+       "relative-path"
+      ]
      }
     }
    },
@@ -493,7 +526,8 @@
     "effort": {
      "type": "string",
      "minLength": 1,
-     "pattern": "\\S"
+     "pattern": "\\S",
+     "x-trim": true
     },
     "model_tier": {
      "anyOf": [
@@ -692,7 +726,8 @@
        "effort": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true
        },
        "model_tier": {
         "anyOf": [
@@ -1086,7 +1121,8 @@
        "effort": {
         "type": "string",
         "minLength": 1,
-        "pattern": "\\S"
+        "pattern": "\\S",
+        "x-trim": true
        },
        "model_tier": {
         "anyOf": [
@@ -2079,7 +2115,8 @@
             "effort": {
              "type": "string",
              "minLength": 1,
-             "pattern": "\\S"
+             "pattern": "\\S",
+             "x-trim": true
             },
             "model_tier": {
              "anyOf": [
@@ -3559,7 +3596,10 @@
              ]
             },
             "uses": {
-             "type": "string"
+             "type": "string",
+             "x-rules": [
+              "step-name"
+             ]
             },
             "with": {
              "type": "object",
