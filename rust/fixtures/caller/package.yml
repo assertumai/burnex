@@ -1,0 +1,13 @@
+version: 2
+kind: package
+name: caller
+description: Пакет без сети — работает с GitHub только через библиотеку пакета github
+package_version: 0.1.0
+wasm: caller.wasm
+permissions:
+  packages: [github, versioned]
+commands:
+  tag: Спросить метку у пакета versioned
+  whoami: Спросить аккаунт у пакета github
+  pulls: Получить мои PR у пакета github
+  push: Создать PR через пакет github

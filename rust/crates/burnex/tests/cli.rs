@@ -56,7 +56,7 @@ fn builtin_package_can_be_disabled_and_returned_by_the_kernel() {
 }
 
 #[test]
-fn package_with_code_asks_for_consent() {
+fn package_with_code_asks_for_consent_and_must_load() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("packages/gh");
     std::fs::create_dir_all(&dir).unwrap();
@@ -66,11 +66,10 @@ fn package_with_code_asks_for_consent() {
     let asked = burnex(home.path(), &["package", "enable", "gh"]);
     assert_eq!(asked.code, 1);
     assert!(asked.out.contains("сеть через подключения: github") && asked.out.contains("--yes"));
-    let granted = burnex(home.path(), &["package", "enable", "gh", "--yes"]);
-    assert!(granted.out.contains("Пакет «gh» включён: работает"), "{}{}", granted.out, granted.err);
-
+    // Согласие дано, но компонента нет: пакет не включается.
+    let unbuilt = burnex(home.path(), &["package", "enable", "gh", "--yes"]);
+    assert!(unbuilt.err.contains("пакет «gh» не включён") && unbuilt.err.contains("не собран"), "{}", unbuilt.err);
     let json: serde_json::Value = serde_json::from_str(&burnex(home.path(), &["package", "list", "--json"]).out).unwrap();
     let gh = json["packages"].as_array().unwrap().iter().find(|package| package["name"] == "gh").unwrap();
-    assert_eq!(gh["status"], "active");
-    assert!(burnex(home.path(), &["package", "gh", "rm"]).err.contains("Объявлены: whoami"));
+    assert_eq!(gh["status"], "disabled");
 }

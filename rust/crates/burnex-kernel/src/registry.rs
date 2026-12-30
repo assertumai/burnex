@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use burnex_manifest::{PackageManifest, Permissions};
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::access::{AccessLog, Verdict};
 use crate::clock::now_iso;
+use crate::net::{Net, RealTransport, Transport};
 use crate::paths::{Paths, hex};
 use crate::state::{self, Consent, State};
 use crate::KERNEL_CONTRACT;
@@ -20,6 +22,32 @@ pub trait Builtin: Send + Sync {
     fn manifest(&self) -> PackageManifest;
     /// Исполнить команду из манифеста. Возвращает код завершения процесса.
     fn run(&self, command: &str, args: &[String]) -> Result<i32>;
+}
+
+/// Вид части пакета с кодом.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    Command,
+    Step,
+    Endpoint,
+}
+
+impl PartKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PartKind::Command => "command",
+            PartKind::Step => "step",
+            PartKind::Endpoint => "endpoint",
+        }
+    }
+
+    fn declared(self, manifest: &PackageManifest) -> &BTreeMap<String, String> {
+        match self {
+            PartKind::Command => &manifest.commands,
+            PartKind::Step => &manifest.parts.steps,
+            PartKind::Endpoint => &manifest.parts.endpoints,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +86,11 @@ impl Package {
 
     pub fn version(&self) -> String {
         self.manifest.package_version.to_string()
+    }
+
+    /// Ключ пакета на этой машине: у пакета проекта он включает ключ проекта.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 }
 
@@ -128,12 +161,18 @@ pub struct Kernel {
     pub paths: Paths,
     pub access: AccessLog,
     builtins: Vec<Box<dyn Builtin>>,
+    pub(crate) net: Net,
 }
 
 impl Kernel {
     pub fn new(paths: Paths, builtins: Vec<Box<dyn Builtin>>) -> Self {
+        Self::with_transport(paths, builtins, Arc::new(RealTransport::new()))
+    }
+
+    /// Ядро с другим транспортом: заготовленные ответы вместо сети.
+    pub fn with_transport(paths: Paths, builtins: Vec<Box<dyn Builtin>>, transport: Arc<dyn Transport>) -> Self {
         let access = AccessLog::new(paths.access_log());
-        Self { paths, access, builtins }
+        Self { paths, access, builtins, net: Net::new(transport) }
     }
 
     /// Все пакеты и их состояние на этот момент.
@@ -236,8 +275,8 @@ impl Kernel {
         })
     }
 
-    /// Работающий пакет и проверка, что команда объявлена в манифесте.
-    pub fn command_target(&self, name: &str, command: &str) -> Result<Entry> {
+    /// Работающий пакет и проверка, что часть объявлена в манифесте. Иначе код не запускается.
+    pub fn target(&self, name: &str, kind: PartKind, part: &str) -> Result<Entry> {
         let snapshot = self.snapshot()?;
         let entry = find(&snapshot, name)?.clone();
         let package = &entry.package;
@@ -247,11 +286,12 @@ impl Kernel {
             Status::NeedsConsent => bail!("пакет «{name}» ждёт согласия на права. Дать: burnex package enable {name}"),
             Status::Blocked(reason) => bail!("пакет «{name}» не работает: {reason}"),
         }
-        if !package.manifest.commands.contains_key(command) {
-            let declared: Vec<&str> = package.manifest.commands.keys().map(String::as_str).collect();
-            let reason = "команда не объявлена в манифесте";
-            self.access.record(name, &package.version(), &[], "command", command, Verdict::Denied, reason);
-            bail!("у пакета «{name}» нет команды «{command}». Объявлены: {}", declared.join(", "));
+        let declared = kind.declared(&package.manifest);
+        if !declared.contains_key(part) {
+            let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+            let reason = format!("{} не объявлена в манифесте", kind.label());
+            self.access.record(name, &package.version(), &[], kind.label(), part, Verdict::Denied, &reason);
+            bail!("у пакета «{name}» нет части «{part}» ({}). Объявлены: {}", kind.label(), names.join(", "));
         }
         Ok(entry)
     }
@@ -382,7 +422,6 @@ fn cycle_through(packages: &BTreeMap<String, Package>, start: &str) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     struct Shell;
 
@@ -427,7 +466,7 @@ mod tests {
 
         assert_eq!(kernel.disable("shell", false).unwrap(), DisableOutcome::Disabled(vec![]));
         assert_eq!(status(&kernel, "shell"), Status::Disabled);
-        assert!(format!("{:#}", kernel.command_target("shell", "hi").unwrap_err()).contains("отключён"));
+        assert!(format!("{:#}", kernel.target("shell", PartKind::Command, "hi").unwrap_err()).contains("отключён"));
         assert_eq!(kernel.enable("shell", false).unwrap(), EnableOutcome::Enabled(Status::Active));
     }
 
@@ -446,7 +485,7 @@ mod tests {
         // Код меняется свободно, новые права требуют нового согласия.
         write(&packages, "gh", &format!("{CODE}permissions: {{ connections: [github, jira] }}\n"));
         assert_eq!(status(&kernel, "gh"), Status::NeedsConsent);
-        assert!(format!("{:#}", kernel.command_target("gh", "go").unwrap_err()).contains("ждёт согласия"));
+        assert!(format!("{:#}", kernel.target("gh", PartKind::Command, "go").unwrap_err()).contains("ждёт согласия"));
         assert_eq!(kernel.enable("gh", true).unwrap(), EnableOutcome::Enabled(Status::Active));
     }
 
@@ -528,7 +567,7 @@ mod tests {
         assert_eq!(kernel.snapshot().unwrap().entries["extra"].package.scope, Scope::Added);
         assert!(kernel.add(elsewhere.path()).is_err());
 
-        assert!(format!("{:#}", kernel.command_target("shell", "rm").unwrap_err()).contains("Объявлены: hi"));
+        assert!(format!("{:#}", kernel.target("shell", PartKind::Command, "rm").unwrap_err()).contains("Объявлены: hi"));
         let journal = fs::read_to_string(kernel.paths.access_log()).unwrap();
         let line: serde_json::Value = serde_json::from_str(journal.lines().next().unwrap()).unwrap();
         assert_eq!((line["package"].as_str(), line["target"].as_str(), line["verdict"].as_str()), (Some("shell"), Some("rm"), Some("denied")));

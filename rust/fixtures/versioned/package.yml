@@ -1,0 +1,11 @@
+version: 2
+kind: package
+name: versioned
+description: Пакет для проверки замены версии на ходу
+package_version: 0.1.0
+wasm: versioned.wasm
+permissions:
+  connections: [slow]
+commands:
+  tag: Метка сборки
+  slow: Метка сборки после сетевого запроса

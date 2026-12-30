@@ -1,0 +1,23 @@
+version: 2
+kind: package
+name: github
+description: GitHub — PR, ветки и файлы через подключение пользователя
+package_version: 0.2.0
+kernel: ^0.1
+wasm: target/wasm32-wasip2/release/github.wasm
+permissions:
+  connections: [github]
+commands:
+  version: Версия загруженного пакета
+  whoami: Показать, под каким аккаунтом работает подключение
+  pulls: Мои открытые PR и PR, которые ждут моего ревью
+  push: Создать ветку с файлом и открыть PR. Вход — JSON с repo, branch, base, path, content, title
+  cleanup: Закрыть PR и удалить его ветку. Вход — JSON с repo, number, branch
+parts:
+  steps:
+    create-pr: Создать ветку с файлом и открыть PR. Вход — JSON с repo, branch, base, path, content, title
+  # Endpoints расширяют API демона: GET /api/packages/github/<имя>
+  endpoints:
+    pulls: Мои открытые PR и PR, которые ждут моего ревью
+  widgets:
+    my-pulls: Мои PR

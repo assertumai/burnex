@@ -1,0 +1,24 @@
+version: 2
+kind: package
+name: probe
+description: Пакет-нарушитель для проверки песочницы — каждая команда пробует выйти за права
+package_version: 0.1.0
+wasm: probe.wasm
+limits: { call_ms: 500, memory_mb: 64 }
+permissions:
+  connections: [github, hang]
+commands:
+  foreign: Запрос на неодобренный адрес
+  plain-http: Запрос по http
+  redirect: Перенаправление на чужой адрес
+  other-connection: Подключение, которого нет в манифесте
+  smuggle-token: Свой заголовок авторизации
+  fetch: Запрос на адрес из входа
+  file: Чтение и запись файлов
+  socket: Прямое соединение
+  env: Переменные окружения
+  ok: Обычный ответ
+  panic: Паника
+  loop: Вечный цикл
+  memory: Захват памяти
+  hang: Сетевой вызов без ответа

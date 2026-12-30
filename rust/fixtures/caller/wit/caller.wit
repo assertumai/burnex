@@ -1,0 +1,8 @@
+package burnex:caller@0.1.0;
+
+/// Скрипт вне пакета: сети у него нет, GitHub он видит только через `client`.
+world script {
+    import burnex:github/client@0.1.0;
+    import burnex:versioned/api@0.1.0;
+    export run: func(command: string, input: string) -> result<string, string>;
+}

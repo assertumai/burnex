@@ -8,7 +8,9 @@ license.workspace = true
 anyhow.workspace = true
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-manifest = { path = "../burnex-manifest" }
+burnex-sandbox = { path = "../burnex-sandbox" }
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -5,10 +5,12 @@ mod pipelines;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use burnex_kernel::{DisableOutcome, EnableOutcome, Kernel, Paths, Scope, Status};
+use burnex_kernel::{DisableOutcome, EnableOutcome, Kernel, PartKind, Paths, Scope, Status};
 use burnex_manifest::Permissions;
+use burnex_sandbox::Sandbox;
 
 const HELP: &str = "\
 burnex — движок пайплайнов для ИИ-агентов
@@ -19,7 +21,7 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package enable <пакет> [--yes]   Включить пакет; --yes даёт согласие на его права
   burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
   burnex package <пакет> --help           Команды пакета
-  burnex package <пакет> <команда> […]    Исполнить команду пакета
+  burnex package <пакет> <команда> [вход]  Исполнить команду пакета
 
 Короткие команды встроенных пакетов: burnex run, burnex up, burnex status…
 ";
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn kernel() -> Result<Kernel> {
+fn kernel() -> Result<Arc<Kernel>> {
     let home = match std::env::var_os("BURNEX_HOME") {
         Some(home) => PathBuf::from(home),
         None => match std::env::var_os("HOME") {
@@ -45,7 +47,7 @@ fn kernel() -> Result<Kernel> {
     };
     let project = Paths::find_project(&std::env::current_dir()?, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
-    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })]))
+    Ok(Arc::new(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })])))
 }
 
 fn run(args: &[String]) -> Result<i32> {
@@ -99,7 +101,7 @@ fn describe(status: &Status) -> String {
     }
 }
 
-fn list(kernel: &Kernel, json: bool) -> Result<i32> {
+fn list(kernel: &Arc<Kernel>, json: bool) -> Result<i32> {
     let snapshot = kernel.snapshot()?;
     if json {
         let packages: Vec<_> = snapshot
@@ -150,7 +152,7 @@ fn print_permissions(permissions: &Permissions) {
     }
 }
 
-fn enable(kernel: &Kernel, name: &str, yes: bool) -> Result<i32> {
+fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
     let mut outcome = kernel.enable(name, yes)?;
     if let EnableOutcome::NeedsConsent(permissions) = &outcome {
         println!("Пакет «{name}» содержит код и просит:");
@@ -165,16 +167,21 @@ fn enable(kernel: &Kernel, name: &str, yes: bool) -> Result<i32> {
         }
         outcome = kernel.enable(name, true)?;
     }
-    match outcome {
-        EnableOutcome::Enabled(status) => {
-            println!("Пакет «{name}» включён: {}", describe(&status));
-            Ok(i32::from(status != Status::Active))
-        }
-        EnableOutcome::NeedsConsent(_) => bail!("согласие не сохранено"),
+    let EnableOutcome::Enabled(status) = outcome else { bail!("согласие не сохранено") };
+    // Включение пакета с кодом: компонент компилируется, импорты связываются, типы библиотек сверяются.
+    let has_code = kernel.snapshot()?.entries[name].package.manifest.has_code();
+    if has_code
+        && status == Status::Active
+        && let Err(error) = Sandbox::new(kernel.clone())?.check(name)
+    {
+        kernel.disable(name, true)?;
+        bail!("пакет «{name}» не включён: {error:#}");
     }
+    println!("Пакет «{name}» включён: {}", describe(&status));
+    Ok(i32::from(status != Status::Active))
 }
 
-fn disable(kernel: &Kernel, name: &str, yes: bool) -> Result<i32> {
+fn disable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
     let mut outcome = kernel.disable(name, yes)?;
     if let DisableOutcome::Dependents(dependents) = &outcome {
         println!("Вместе с «{name}» перестанут работать: {}", dependents.join(", "));
@@ -204,7 +211,7 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 /// Справка печатается из манифеста: код пакета не запускается.
-fn help(kernel: &Kernel, name: &str) -> Result<i32> {
+fn help(kernel: &Arc<Kernel>, name: &str) -> Result<i32> {
     let snapshot = kernel.snapshot()?;
     let Some(entry) = snapshot.entries.get(name) else { bail!("нет пакета «{name}». Список: burnex package list") };
     let manifest = &entry.package.manifest;
@@ -226,10 +233,15 @@ fn help(kernel: &Kernel, name: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn command_of(kernel: &Kernel, name: &str, command: &str, args: &[String]) -> Result<i32> {
-    let entry = kernel.command_target(name, command)?;
-    match entry.package.scope {
-        Scope::Builtin => kernel.run_builtin(name, command, args),
-        _ => bail!("исполнение кода пакетов в песочнице ещё не подключено"),
+fn command_of(kernel: &Arc<Kernel>, name: &str, command: &str, args: &[String]) -> Result<i32> {
+    let entry = kernel.target(name, PartKind::Command, command)?;
+    if entry.package.scope == Scope::Builtin {
+        return kernel.run_builtin(name, command, args);
     }
+    let input = args.first().map(String::as_str).unwrap_or_default();
+    let sandbox = Sandbox::new(kernel.clone())?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let output = runtime.block_on(sandbox.run(name, PartKind::Command, command, input))?;
+    println!("{output}");
+    Ok(0)
 }

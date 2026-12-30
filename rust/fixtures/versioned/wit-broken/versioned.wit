@@ -1,0 +1,10 @@
+package burnex:versioned@0.1.0;
+
+interface api {
+    tag: func() -> u32;
+}
+
+world lib {
+    include burnex:kernel/command@0.1.0;
+    export api;
+}

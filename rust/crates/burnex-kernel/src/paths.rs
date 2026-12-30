@@ -40,6 +40,16 @@ impl Paths {
         self.kernel_dir().join("packages.json")
     }
 
+    /// Готовые скомпилированные компоненты пакетов.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.kernel_dir().join("cache")
+    }
+
+    /// Подключения пользователя.
+    pub fn connections_file(&self) -> PathBuf {
+        self.kernel_dir().join("connections.yml")
+    }
+
     pub fn access_log(&self) -> PathBuf {
         self.kernel_dir().join("access.jsonl")
     }

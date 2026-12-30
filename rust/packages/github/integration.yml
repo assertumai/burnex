@@ -1,0 +1,5 @@
+# Запрос пакета, а не разрешение: адреса одобряет пользователь в подключении.
+service: github
+auth: bearer
+hosts: [api.github.com]
+check: https://api.github.com/user

@@ -1,0 +1,403 @@
+//! Сетевой вызов ядра: единственный путь пакета в сеть.
+//!
+//! Порядок проверок: пакет просил подключение в манифесте, подключение есть,
+//! пользователь дал его этому пакету. Затем каждый адрес, включая каждое
+//! перенаправление: https и одобренный хост. Авторизацию подставляет ядро.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use burnex_manifest::{Auth, Connection, ConnectionsFile, PackageManifest, TokenSource};
+use reqwest::Url;
+
+use crate::access::Verdict;
+use crate::registry::Kernel;
+
+const MAX_REDIRECTS: usize = 5;
+const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
+/// Заголовки, которые ставит только ядро. От пакета они выбрасываются.
+const KERNEL_HEADERS: &[&str] = &["authorization", "proxy-authorization", "cookie", "host"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Кто обращается к ядру: пакет и цепочка тех, кто его вызвал.
+pub struct Caller<'a> {
+    pub manifest: &'a PackageManifest,
+    pub chain: &'a [String],
+}
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Один запрос без перенаправлений: их разбирает ядро.
+pub trait Transport: Send + Sync {
+    fn send<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Result<HttpResponse, String>>;
+}
+
+pub(crate) struct RealTransport {
+    client: reqwest::Client,
+}
+
+impl RealTransport {
+    pub(crate) fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(PublicResolver))
+            .user_agent(concat!("burnex/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("сетевой клиент");
+        Self { client }
+    }
+}
+
+impl Transport for RealTransport {
+    fn send<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Result<HttpResponse, String>> {
+        Box::pin(async move {
+            let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "метод не разобран".to_string())?;
+            let mut builder = self.client.request(method, &request.url);
+            for (key, value) in &request.headers {
+                builder = builder.header(key, value);
+            }
+            if let Some(body) = &request.body {
+                builder = builder.body(body.clone());
+            }
+            let mut response = builder.send().await.map_err(|error| format!("сеть: {}", chain(&error)))?;
+            let status = response.status().as_u16();
+            let headers = response.headers().iter().map(|(key, value)| (key.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| format!("ответ не прочитан: {}", chain(&error)))? {
+                if body.len() + chunk.len() > MAX_BODY_BYTES {
+                    return Err(format!("ответ больше {} МБ", MAX_BODY_BYTES / 1024 / 1024));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(HttpResponse { status, headers, body })
+        })
+    }
+}
+
+/// Причина сетевой ошибки целиком: reqwest прячет её в цепочке источников.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(inner) = source {
+        text = format!("{text}: {inner}");
+        source = inner.source();
+    }
+    text
+}
+
+/// Разрешение имён, которое не отдаёт адреса локальных и частных сетей.
+/// Одобренное имя не должно привести пакет во внутреннюю сеть пользователя.
+/// Адрес, одобренный цифрами (`127.0.0.1:9443`), сюда не попадает: его пользователь назвал сам.
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let public: Vec<SocketAddr> = found.into_iter().filter(|address| !is_private(address.ip())).collect();
+            if public.is_empty() {
+                return Err(format!("имя {} ведёт в локальную или частную сеть", name.as_str()).into());
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let shared = v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64;
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || shared
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback() || v6.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+/// Заготовленные ответы вместо сети: проверка пакета без настоящего сервиса.
+#[derive(Default)]
+pub struct MockTransport {
+    answers: Mutex<VecDeque<HttpResponse>>,
+    requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl MockTransport {
+    pub fn new(answers: impl IntoIterator<Item = HttpResponse>) -> Self {
+        Self { answers: Mutex::new(answers.into_iter().collect()), requests: Mutex::default() }
+    }
+
+    /// Запросы, которые дошли до транспорта, в порядке отправки.
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Transport for MockTransport {
+    fn send<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Result<HttpResponse, String>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push(request.clone());
+            self.answers.lock().unwrap().pop_front().ok_or_else(|| "заготовленные ответы кончились".to_string())
+        })
+    }
+}
+
+pub(crate) struct Net {
+    transport: Arc<dyn Transport>,
+    /// Токены, прочитанные из хранилища: ключ — источник, чтобы смена источника не отдала старый токен.
+    tokens: Mutex<BTreeMap<String, String>>,
+}
+
+impl Net {
+    pub(crate) fn new(transport: Arc<dyn Transport>) -> Self {
+        Self { transport, tokens: Mutex::default() }
+    }
+}
+
+/// Адрес годится, только если это https и пользователь одобрил его для подключения.
+/// Нестандартный порт должен быть одобрен явно.
+fn check_url(connection: &Connection, url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|_| "адрес не разобран".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("разрешён только https".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("логин и пароль в адресе запрещены".to_string());
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let wanted = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    if !connection.approved_hosts.contains(&wanted) {
+        return Err(format!("адрес {wanted} не одобрен для подключения"));
+    }
+    Ok(parsed)
+}
+
+impl Kernel {
+    /// Подключения пользователя. Читаются при каждом обращении: отозванное подключение перестаёт работать сразу.
+    pub fn connections(&self) -> anyhow::Result<ConnectionsFile> {
+        let file = self.paths.connections_file();
+        match std::fs::read_to_string(&file) {
+            Ok(text) => ConnectionsFile::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConnectionsFile::default()),
+            Err(error) => Err(anyhow::anyhow!("не прочитан {}: {error}", file.display())),
+        }
+    }
+
+    async fn token(&self, source: &TokenSource) -> Result<String, String> {
+        let key = format!("{source:?}");
+        if let Some(token) = self.net.tokens.lock().unwrap().get(&key) {
+            return Ok(token.clone());
+        }
+        let token = match source {
+            TokenSource::Env(name) => std::env::var(name).map_err(|_| format!("переменная окружения {name} не задана"))?,
+            TokenSource::Keychain { service, account } => {
+                let output = tokio::process::Command::new("security")
+                    .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+                    .output()
+                    .await
+                    .map_err(|_| "хранилище токенов недоступно".to_string())?;
+                // Вывод команды в сообщение не идёт: в нём подробности связки ключей.
+                if !output.status.success() {
+                    return Err("токена нет в хранилище".to_string());
+                }
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            }
+        };
+        self.net.tokens.lock().unwrap().insert(key, token.clone());
+        Ok(token)
+    }
+
+    /// Забыть прочитанные токены: после замены или удаления токена.
+    pub fn forget_tokens(&self) {
+        self.net.tokens.lock().unwrap().clear();
+    }
+
+    /// Запрос пакета через подключение. Отказ и успех пишутся в журнал обращений.
+    pub async fn fetch(&self, caller: &Caller<'_>, connection: &str, request: HttpRequest) -> Result<HttpResponse, String> {
+        let method = request.method.to_ascii_uppercase();
+        let target = format!("{connection} {method} {}", request.url);
+        let package = caller.manifest.name.as_str();
+        let version = caller.manifest.package_version.to_string();
+        let record = |verdict: Verdict, reason: &str| self.access.record(package, &version, caller.chain, "http", &target, verdict, reason);
+        match self.fetch_checked(caller.manifest, connection, &method, request).await {
+            Ok(response) => {
+                record(Verdict::Allowed, &format!("статус {}, {} байт", response.status, response.body.len()));
+                Ok(response)
+            }
+            Err(Refusal::Denied(reason)) => {
+                record(Verdict::Denied, &reason);
+                Err(reason)
+            }
+            Err(Refusal::Failed(reason)) => {
+                record(Verdict::Failed, &reason);
+                Err(reason)
+            }
+        }
+    }
+
+    async fn fetch_checked(&self, manifest: &PackageManifest, name: &str, method: &str, request: HttpRequest) -> Result<HttpResponse, Refusal> {
+        let deny = |reason: &str| Refusal::Denied(reason.to_string());
+        if !manifest.permissions.connections.iter().any(|asked| asked == name) {
+            return Err(deny("пакет не просил это подключение в манифесте"));
+        }
+        let mut connections = self.connections().map_err(|error| Refusal::Failed(format!("{error:#}")))?;
+        let Some(connection) = connections.connections.remove(name) else { return Err(deny("такого подключения нет")) };
+        if !connection.packages.contains(&manifest.name) {
+            return Err(deny("пользователь не дал пакету это подключение"));
+        }
+
+        let mut headers: Vec<(String, String)> = request.headers.into_iter().filter(|(key, _)| !KERNEL_HEADERS.contains(&key.to_ascii_lowercase().as_str())).collect();
+        let mut url = check_url(&connection, &request.url).map_err(Refusal::Denied)?;
+        if let Some(source) = &connection.token {
+            let token = self.token(source).await.map_err(Refusal::Failed)?;
+            match connection.auth {
+                Auth::Bearer => headers.push(("authorization".to_string(), format!("Bearer {token}"))),
+            }
+        }
+        let mut outgoing = HttpRequest { method: method.to_string(), url: url.to_string(), headers, body: request.body };
+        for _ in 0..=MAX_REDIRECTS {
+            let response = self.net.transport.send(&outgoing).await.map_err(Refusal::Failed)?;
+            if !(300..400).contains(&response.status) || response.status == 304 {
+                return Ok(response);
+            }
+            let location = response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("location")).map(|(_, value)| value.as_str());
+            let Some(next) = location.and_then(|location| url.join(location).ok()) else { return Err(deny("перенаправление без адреса")) };
+            // Следующий адрес проверяется так же, как первый: токен не уйдёт на неодобренный хост.
+            url = check_url(&connection, next.as_str()).map_err(|reason| Refusal::Denied(format!("перенаправление на {}: {reason}", next.host_str().unwrap_or_default())))?;
+            if response.status != 307 && response.status != 308 {
+                outgoing.method = "GET".to_string();
+                outgoing.body = None;
+            }
+            outgoing.url = url.to_string();
+        }
+        Err(deny("слишком много перенаправлений"))
+    }
+}
+
+enum Refusal {
+    /// Ядро не пустило запрос.
+    Denied(String),
+    /// Запрос разрешён, но не удался.
+    Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+
+    fn manifest(connections: &str) -> PackageManifest {
+        let text = format!("version: 2\nkind: package\nname: gh\ndescription: Тест\npackage_version: 0.1.0\npermissions: {{ connections: [{connections}] }}\n");
+        PackageManifest::parse(&text, "gh").unwrap()
+    }
+
+    fn answer(status: u16, location: Option<&str>) -> HttpResponse {
+        let headers = location.map(|to| vec![("Location".to_string(), to.to_string())]).unwrap_or_default();
+        HttpResponse { status, headers, body: b"ok".to_vec() }
+    }
+
+    fn get(url: &str) -> HttpRequest {
+        HttpRequest { method: "get".into(), url: url.into(), headers: vec![("Authorization".into(), "Bearer подделка".into()), ("Accept".into(), "x".into())], body: None }
+    }
+
+    struct Bench {
+        _home: tempfile::TempDir,
+        kernel: Kernel,
+        mock: Arc<MockTransport>,
+    }
+
+    fn bench(answers: Vec<HttpResponse>) -> Bench {
+        let home = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockTransport::new(answers));
+        let kernel = Kernel::with_transport(Paths::new(home.path(), None), vec![], mock.clone());
+        std::fs::create_dir_all(home.path().join("kernel")).unwrap();
+        // Переменная окружения с именем, которое есть у любого процесса теста.
+        let connections = "version: 1\nconnections:\n  github:\n    token: { env: PATH }\n    approved_hosts: [api.github.com, 'git.example.com:8443']\n    packages: [gh]\n  private:\n    approved_hosts: [api.github.com]\n    packages: [other]\n";
+        std::fs::write(kernel.paths.connections_file(), connections).unwrap();
+        Bench { _home: home, kernel, mock }
+    }
+
+    async fn fetch(bench: &Bench, manifest: &PackageManifest, connection: &str, url: &str) -> Result<HttpResponse, String> {
+        bench.kernel.fetch(&Caller { manifest, chain: &[] }, connection, get(url)).await
+    }
+
+    #[tokio::test]
+    async fn allowed_request_gets_kernel_authorization() {
+        let bench = bench(vec![answer(200, None)]);
+        let response = fetch(&bench, &manifest("github"), "github", "https://api.github.com/user").await.unwrap();
+        assert_eq!(response.status, 200);
+        let sent = &bench.mock.requests()[0];
+        assert_eq!(sent.method, "GET");
+        let auth: Vec<&str> = sent.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case("authorization")).map(|(_, value)| value.as_str()).collect();
+        assert_eq!(auth, [format!("Bearer {}", std::env::var("PATH").unwrap())]);
+        assert!(sent.headers.iter().any(|(key, _)| key == "Accept"));
+        let journal = std::fs::read_to_string(bench.kernel.paths.access_log()).unwrap();
+        assert!(journal.contains("\"verdict\":\"allowed\"") && !journal.contains(&std::env::var("PATH").unwrap()));
+    }
+
+    #[tokio::test]
+    async fn refusals_never_reach_the_network() {
+        let bench = bench(vec![]);
+        let gh = manifest("github");
+        let cases = [
+            (fetch(&bench, &gh, "jira", "https://api.github.com/").await, "не просил это подключение"),
+            (fetch(&bench, &manifest("github, nowhere"), "nowhere", "https://api.github.com/").await, "такого подключения нет"),
+            (fetch(&bench, &manifest("private"), "private", "https://api.github.com/").await, "не дал пакету"),
+            (fetch(&bench, &gh, "github", "https://example.com/").await, "адрес example.com не одобрен"),
+            (fetch(&bench, &gh, "github", "http://api.github.com/").await, "только https"),
+            (fetch(&bench, &gh, "github", "https://api.github.com:8443/").await, "адрес api.github.com:8443 не одобрен"),
+            (fetch(&bench, &gh, "github", "https://git.example.com/").await, "адрес git.example.com не одобрен"),
+            (fetch(&bench, &gh, "github", "https://me:pw@api.github.com/").await, "логин и пароль"),
+            (fetch(&bench, &gh, "github", "https://api.github.com.evil.io/").await, "не одобрен"),
+        ];
+        for (result, expected) in cases {
+            assert!(result.unwrap_err().contains(expected), "{expected}");
+        }
+        assert!(bench.mock.requests().is_empty());
+        let journal = std::fs::read_to_string(bench.kernel.paths.access_log()).unwrap();
+        assert_eq!(journal.lines().filter(|line| line.contains("\"verdict\":\"denied\"")).count(), 9);
+    }
+
+    #[tokio::test]
+    async fn redirect_is_checked_like_the_first_address() {
+        let bench = bench(vec![answer(302, Some("/next")), answer(307, Some("https://git.example.com:8443/x")), answer(302, Some("https://codeload.github.com/zip"))]);
+        let error = fetch(&bench, &manifest("github"), "github", "https://api.github.com/a").await.unwrap_err();
+        assert_eq!(error, "перенаправление на codeload.github.com: адрес codeload.github.com не одобрен для подключения");
+        let urls: Vec<String> = bench.mock.requests().into_iter().map(|request| request.url).collect();
+        assert_eq!(urls, ["https://api.github.com/a", "https://api.github.com/next", "https://git.example.com:8443/x"]);
+    }
+
+    #[test]
+    fn private_addresses_are_recognized() {
+        for address in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1"] {
+            assert!(is_private(address.parse().unwrap()), "{address}");
+        }
+        for address in ["140.82.112.5", "1.1.1.1", "2606:4700::1111"] {
+            assert!(!is_private(address.parse().unwrap()), "{address}");
+        }
+    }
+}
