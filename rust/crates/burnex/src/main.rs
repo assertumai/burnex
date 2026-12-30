@@ -1,0 +1,235 @@
+//! Исполняемый файл Burnex: собирает ядро и встроенные пакеты, разбирает команды ядра.
+
+mod pipelines;
+
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+use burnex_kernel::{DisableOutcome, EnableOutcome, Kernel, Paths, Scope, Status};
+use burnex_manifest::Permissions;
+
+const HELP: &str = "\
+burnex — движок пайплайнов для ИИ-агентов
+
+Пакеты (команды ядра):
+  burnex package list [--json]            Пакеты и их состояние
+  burnex package add <папка>              Зарегистрировать папку как пакет
+  burnex package enable <пакет> [--yes]   Включить пакет; --yes даёт согласие на его права
+  burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
+  burnex package <пакет> --help           Команды пакета
+  burnex package <пакет> <команда> […]    Исполнить команду пакета
+
+Короткие команды встроенных пакетов: burnex run, burnex up, burnex status…
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        Err(error) => {
+            eprintln!("burnex: {error:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn kernel() -> Result<Kernel> {
+    let home = match std::env::var_os("BURNEX_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => match std::env::var_os("HOME") {
+            Some(user) => PathBuf::from(user).join(".burnex"),
+            None => bail!("не задан ни BURNEX_HOME, ни HOME"),
+        },
+    };
+    let project = Paths::find_project(&std::env::current_dir()?, &home);
+    let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
+    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })]))
+}
+
+fn run(args: &[String]) -> Result<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] | ["--help" | "-h" | "help"] => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        ["--version" | "-V"] => {
+            println!("burnex {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        ["package"] | ["package", "--help" | "-h"] => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        ["package", "list", rest @ ..] => list(&kernel()?, rest.contains(&"--json")),
+        ["package", "add", dir] => {
+            let kernel = kernel()?;
+            let name = kernel.add(Path::new(dir))?;
+            let status = kernel.snapshot()?.entries[&name].status.clone();
+            println!("Пакет «{name}» добавлен: {}", describe(&status));
+            if status == Status::Disabled {
+                println!("Включить: burnex package enable {name}");
+            }
+            Ok(0)
+        }
+        ["package", "enable", name, rest @ ..] => enable(&kernel()?, name, rest.contains(&"--yes")),
+        ["package", "disable", name, rest @ ..] => disable(&kernel()?, name, rest.contains(&"--yes")),
+        ["package", word @ ("new" | "remove" | "info"), ..] => bail!("команда «package {word}» ещё не реализована"),
+        ["package", name, "--help" | "-h"] => help(&kernel()?, name),
+        ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
+        ["package", name] => help(&kernel()?, name),
+        [command, ..] => {
+            let kernel = kernel()?;
+            match kernel.short_command_owner(command)? {
+                Some(owner) => command_of(&kernel, &owner, command, &args[1..]),
+                None => bail!("нет команды «{command}». Справка: burnex --help"),
+            }
+        }
+    }
+}
+
+fn describe(status: &Status) -> String {
+    match status {
+        Status::Active => "работает".into(),
+        Status::Disabled => "отключён".into(),
+        Status::NeedsConsent => "ждёт согласия на права".into(),
+        Status::Blocked(reason) => format!("не работает: {reason}"),
+    }
+}
+
+fn list(kernel: &Kernel, json: bool) -> Result<i32> {
+    let snapshot = kernel.snapshot()?;
+    if json {
+        let packages: Vec<_> = snapshot
+            .entries
+            .values()
+            .map(|entry| {
+                let (status, reason) = match &entry.status {
+                    Status::Active => ("active", None),
+                    Status::Disabled => ("disabled", None),
+                    Status::NeedsConsent => ("needs-consent", None),
+                    Status::Blocked(reason) => ("blocked", Some(reason)),
+                };
+                serde_json::json!({
+                    "name": entry.package.name(),
+                    "version": entry.package.version(),
+                    "scope": match entry.package.scope { Scope::Builtin => "builtin", Scope::Home => "home", Scope::Added => "added", Scope::Project => "project" },
+                    "dir": entry.package.dir,
+                    "status": status,
+                    "reason": reason,
+                    "description": entry.package.manifest.description,
+                })
+            })
+            .collect();
+        let broken: Vec<_> = snapshot.broken.iter().map(|broken| serde_json::json!({ "name": broken.name, "dir": broken.dir, "error": broken.error })).collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "packages": packages, "broken": broken }))?);
+        return Ok(0);
+    }
+    let width = snapshot.entries.keys().map(|name| name.chars().count()).max().unwrap_or(0);
+    for entry in snapshot.entries.values() {
+        let package = &entry.package;
+        println!("{:width$}  {:8}  {:11}  {}", package.name(), package.version(), package.scope.label(), describe(&entry.status));
+    }
+    for broken in &snapshot.broken {
+        println!("{:width$}  не читается: {} ({})", broken.name, broken.error, broken.dir.display());
+    }
+    Ok(0)
+}
+
+fn print_permissions(permissions: &Permissions) {
+    if permissions.is_empty() {
+        println!("  ничего: ни сети, ни файлов, ни других пакетов");
+    }
+    if !permissions.connections.is_empty() {
+        println!("  сеть через подключения: {}", permissions.connections.join(", "));
+    }
+    if !permissions.packages.is_empty() {
+        println!("  вызов пакетов: {}", permissions.packages.join(", "));
+    }
+}
+
+fn enable(kernel: &Kernel, name: &str, yes: bool) -> Result<i32> {
+    let mut outcome = kernel.enable(name, yes)?;
+    if let EnableOutcome::NeedsConsent(permissions) = &outcome {
+        println!("Пакет «{name}» содержит код и просит:");
+        print_permissions(permissions);
+        println!("Всё остальное ему запрещено.");
+        if !std::io::stdin().is_terminal() {
+            println!("Дать согласие: burnex package enable {name} --yes");
+            return Ok(1);
+        }
+        if !confirm("Включить?")? {
+            return Ok(1);
+        }
+        outcome = kernel.enable(name, true)?;
+    }
+    match outcome {
+        EnableOutcome::Enabled(status) => {
+            println!("Пакет «{name}» включён: {}", describe(&status));
+            Ok(i32::from(status != Status::Active))
+        }
+        EnableOutcome::NeedsConsent(_) => bail!("согласие не сохранено"),
+    }
+}
+
+fn disable(kernel: &Kernel, name: &str, yes: bool) -> Result<i32> {
+    let mut outcome = kernel.disable(name, yes)?;
+    if let DisableOutcome::Dependents(dependents) = &outcome {
+        println!("Вместе с «{name}» перестанут работать: {}", dependents.join(", "));
+        if !std::io::stdin().is_terminal() {
+            println!("Отключить всё равно: burnex package disable {name} --yes");
+            return Ok(1);
+        }
+        if !confirm("Отключить?")? {
+            return Ok(1);
+        }
+        outcome = kernel.disable(name, true)?;
+    }
+    match outcome {
+        DisableOutcome::Disabled(stopped) if stopped.is_empty() => println!("Пакет «{name}» отключён. Данные и настройки сохранены."),
+        DisableOutcome::Disabled(stopped) => println!("Пакет «{name}» отключён, остановлены: {}. Данные и настройки сохранены.", stopped.join(", ")),
+        DisableOutcome::Dependents(_) => bail!("пакет не отключён"),
+    }
+    Ok(0)
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "д" | "Д"))
+}
+
+/// Справка печатается из манифеста: код пакета не запускается.
+fn help(kernel: &Kernel, name: &str) -> Result<i32> {
+    let snapshot = kernel.snapshot()?;
+    let Some(entry) = snapshot.entries.get(name) else { bail!("нет пакета «{name}». Список: burnex package list") };
+    let manifest = &entry.package.manifest;
+    println!("{} {} — {}", manifest.name, manifest.package_version, manifest.description);
+    println!("Состояние: {}", describe(&entry.status));
+    if manifest.commands.is_empty() {
+        println!("Команд нет.");
+    } else {
+        println!("\nКоманды:");
+        let width = manifest.commands.keys().map(|name| name.chars().count()).max().unwrap_or(0);
+        for (command, description) in &manifest.commands {
+            println!("  {command:width$}  {description}");
+        }
+    }
+    if manifest.has_code() {
+        println!("\nПрава:");
+        print_permissions(&manifest.permissions);
+    }
+    Ok(0)
+}
+
+fn command_of(kernel: &Kernel, name: &str, command: &str, args: &[String]) -> Result<i32> {
+    let entry = kernel.command_target(name, command)?;
+    match entry.package.scope {
+        Scope::Builtin => kernel.run_builtin(name, command, args),
+        _ => bail!("исполнение кода пакетов в песочнице ещё не подключено"),
+    }
+}

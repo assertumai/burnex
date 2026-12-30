@@ -1,0 +1,76 @@
+//! Командная строка целиком: настоящий исполняемый файл и отдельный домашний каталог.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn burnex(home: &Path, args: &[&str]) -> Run {
+    let output = Command::new(env!("CARGO_BIN_EXE_burnex"))
+        .args(args)
+        .env("BURNEX_HOME", home)
+        .env_remove("BURNEX_NODE_BIN")
+        .current_dir(home)
+        .output()
+        .unwrap();
+    Run { code: output.status.code().unwrap(), out: String::from_utf8(output.stdout).unwrap(), err: String::from_utf8(output.stderr).unwrap() }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+}
+
+#[test]
+fn shipped_example_package_of_version_1_works() {
+    let home = tempfile::tempdir().unwrap();
+    let hello = repo().join("examples/packages/hello");
+    let added = burnex(home.path(), &["package", "add", hello.to_str().unwrap()]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    assert!(added.out.contains("Пакет «hello» добавлен: работает"));
+
+    let list = burnex(home.path(), &["package", "list"]);
+    assert!(list.out.lines().any(|line| line.starts_with("hello") && line.contains("добавленный") && line.ends_with("работает")));
+    assert!(list.out.lines().any(|line| line.starts_with("pipelines") && line.contains("встроенный")));
+
+    let help = burnex(home.path(), &["package", "hello", "--help"]);
+    assert!(help.out.contains("hello 0.1.0") && help.out.contains("Команд нет."));
+}
+
+#[test]
+fn builtin_package_can_be_disabled_and_returned_by_the_kernel() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = burnex(home.path(), &["status"]);
+    assert_eq!(missing.code, 1);
+    assert!(missing.err.contains("BURNEX_NODE_BIN"), "{}", missing.err);
+
+    assert_eq!(burnex(home.path(), &["package", "disable", "pipelines"]).code, 0);
+    let off = burnex(home.path(), &["run", "x.yml"]);
+    assert!(off.err.contains("пакет «pipelines» отключён. Включить: burnex package enable pipelines"), "{}", off.err);
+    assert_eq!(burnex(home.path(), &["package", "enable", "pipelines"]).code, 0);
+    assert!(burnex(home.path(), &["run"]).err.contains("BURNEX_NODE_BIN"));
+    assert!(burnex(home.path(), &["nonsense"]).err.contains("нет команды «nonsense»"));
+}
+
+#[test]
+fn package_with_code_asks_for_consent() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("packages/gh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = "version: 2\nkind: package\nname: gh\ndescription: GitHub\npackage_version: 0.1.0\nwasm: gh.wasm\npermissions: { connections: [github] }\ncommands: { whoami: Аккаунт }\n";
+    std::fs::write(dir.join("package.yml"), manifest).unwrap();
+
+    let asked = burnex(home.path(), &["package", "enable", "gh"]);
+    assert_eq!(asked.code, 1);
+    assert!(asked.out.contains("сеть через подключения: github") && asked.out.contains("--yes"));
+    let granted = burnex(home.path(), &["package", "enable", "gh", "--yes"]);
+    assert!(granted.out.contains("Пакет «gh» включён: работает"), "{}{}", granted.out, granted.err);
+
+    let json: serde_json::Value = serde_json::from_str(&burnex(home.path(), &["package", "list", "--json"]).out).unwrap();
+    let gh = json["packages"].as_array().unwrap().iter().find(|package| package["name"] == "gh").unwrap();
+    assert_eq!(gh["status"], "active");
+    assert!(burnex(home.path(), &["package", "gh", "rm"]).err.contains("Объявлены: whoami"));
+}
