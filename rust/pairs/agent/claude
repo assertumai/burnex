@@ -22,6 +22,7 @@
 //   автор          — черновик, переносящий слова задания; ЧЕРНОВИК-КРИВО — негодная нумерация до разбора;
 //                    в защите — ПРИМИ, ПОТОМ-ПРИМИ как у защитника;
 //   агрегатор обсуждения — документ с полями движка.
+//   ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ — ответ судьи: блок json с вердиктом { pass, reason }; ВЕРДИКТ-КРИВОЙ — вердикт не по схеме.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -56,6 +57,9 @@ process.stdin.on('end', () => {
   if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
   if (prompt.includes('ДАЙ-JSON')) text = 'Рассуждение {не json}.\n```json\n{"verdict": "ok", "score": 3}\n```';
   if (prompt.includes('КРИВОЙ-JSON')) text = 'Итог: {"verdict": 5, "inner": {"a": [1, 2]}}';
+  if (prompt.includes('ВЕРДИКТ-ДА')) text = 'Сверено.\n```json\n{"pass": true, "reason": "утверждение верно"}\n```';
+  if (prompt.includes('ВЕРДИКТ-НЕТ')) text = 'Сверено.\n```json\n{"pass": false, "reason": "утверждение неверно"}\n```';
+  if (prompt.includes('ВЕРДИКТ-КРИВОЙ')) text = '```json\n{"pass": "да"}\n```';
   const result = {
     type: 'result',
     subtype: 'success',
@@ -67,6 +71,9 @@ process.stdin.on('end', () => {
     result.permission_denials = [{ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, { tool_name: 'Write', tool_input: 'notes.md' }];
     result.rate_limits = { five_hour: { used_percentage: 12, resets_at: 1900000000 } };
   }
+  // Вердикт судьи бэкенд со своей схемой выдаёт структурой; без неё движок берёт его из текста.
+  if (text.startsWith('Сверено.')) result.structured_output = JSON.parse(text.split('\n')[2]);
+  if (prompt.includes('ВЕРДИКТ-КРИВОЙ')) result.structured_output = { pass: 'да' };
   if (prompt.includes('ОКНО')) {
     Object.assign(result, { is_error: true, api_error_status: 429, result: 'usage limit reached' });
   }

@@ -12,6 +12,7 @@ mod context;
 mod decision;
 mod discuss;
 mod job;
+mod judge;
 mod late;
 mod note;
 mod panel;
@@ -125,6 +126,18 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
         for step in &job.steps {
             let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
+            // Судья — вызов агента: исполнитель зовёт его у бэкенда claude.
+            for predicate in &step.common.expect {
+                let Predicate::Judge { agent, .. } = predicate else { continue };
+                let name = agent.as_deref().unwrap_or(&config.defaults.agent);
+                let Some(backend) = config.backends.get(name).filter(|_| name == "claude") else { return at(&format!("судья на бэкенде {name}")) };
+                if backend.permissions.as_ref().is_some_and(|permissions| permissions["enforce"] == "strict") {
+                    return at(&format!("судья при строгих правах (enforce: strict) у бэкенда {name}"));
+                }
+                if !backend.credentials.is_empty() {
+                    return at("учётные данные бэкенда (credentials)");
+                }
+            }
             match &step.body {
                 StepBody::Run { .. } => {}
                 StepBody::Agent { agent, output_schema_path, mcp, profile_context, permissions, effort, .. } => {

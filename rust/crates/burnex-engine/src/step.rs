@@ -35,8 +35,6 @@ pub(crate) struct StepDone {
 /// Умеет ли исполнитель эту проверку.
 pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
     match predicate {
-        // Судья — дело шагов агентов.
-        Predicate::Judge { .. } => false,
         Predicate::Matches { pattern } | Predicate::NotMatches { pattern } => compile(pattern).is_some(),
         _ => true,
     }
@@ -568,7 +566,11 @@ impl Engine<'_> {
         let (mut status, mut reason, mut cause) = ("failed", None, "expect_failed");
         let mut number = 0;
         let mut script_calls = 0;
-        while number < max && status == "failed" {
+        let mut judge_calls = 0;
+        // Отказ бэкенда добирается до командного шага только через судью.
+        let mut refused: Option<crate::backend::Refusal> = None;
+        let mut exceeded: Option<Exceeded> = None;
+        while number < max && status == "failed" && refused.is_none() {
             number += 1;
             let env = self.attempt_env(run, step, step_dir, number)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
@@ -643,7 +645,17 @@ impl Engine<'_> {
                         None => {
                             let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls, structured: structured.as_ref() };
                             let mut results = self.evaluate_step(&common.expect, check)?;
-                            results.extend(contract);
+                            match contract {
+                                // Судьи по промаху контракта не зовутся: отказ попытки уже решён.
+                                Some(contract) => results.push(contract),
+                                None if common.expect.iter().any(|predicate| matches!(predicate, Predicate::Judge { .. })) => {
+                                    // Командный шаг сам расхода не несёт: расход попытки — расход её судей.
+                                    let judge_env = self.step_env(run, Some(step), Some(step_dir), number).0;
+                                    let trial = crate::judge::Trial { run, step, started, dir: step_dir, task: crate::judge::describe_task(step), text: &text, structured: structured.clone().or_else(|| Some(Value::String(text.clone()))), attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), env: &judge_env };
+                                    (results, refused) = self.judge_pass(&trial, &common.expect, results, &mut judge_calls, &mut None, &mut exceeded)?;
+                                }
+                                None => {}
+                            }
                             results
                         }
                     }
@@ -684,8 +696,11 @@ impl Engine<'_> {
             attempt["exit_code"] = json!(exit_code);
             attempts.push(attempt);
         }
-        // Командный шаг сам расхода не несёт: потолок мог перейти его проверяющий либо время.
-        let exceeded = self.exceeded(run, Some((step, started)), None);
+        // Командный шаг сам расхода не несёт: потолок мог перейти его судья либо время.
+        let exceeded = exceeded.or_else(|| self.exceeded(run, Some((step, started)), None));
+        if let Some(refusal) = &refused {
+            (status, reason, cause) = self.backend_refused(job_id, step_id, number, refusal)?;
+        }
         Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") })
     }
 
@@ -804,7 +819,8 @@ impl Engine<'_> {
                         result
                     }
                 },
-                Predicate::Judge { .. } => bail!("проверка не поддержана исполнителем"),
+                // Судью зовёт второй проход попытки; у проверки цикла его нет.
+                Predicate::Judge { claim, .. } => crate::judge::placeholder(claim),
             });
         }
         Ok(results)

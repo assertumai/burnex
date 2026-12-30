@@ -45,7 +45,7 @@ impl Sessions {
 }
 
 /// Случайный идентификатор сессии (UUID версии 4).
-fn uuid() -> String {
+pub(crate) fn uuid() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("источник случайности");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -56,14 +56,14 @@ fn uuid() -> String {
 
 /// Расход попытки, как он пишется в запись шага.
 #[derive(Clone, Default)]
-struct Usage {
-    backend: String,
-    model: Option<String>,
+pub(crate) struct Usage {
+    pub backend: String,
+    pub model: Option<String>,
     tokens: [Option<f64>; 4],
-    wallclock_ms: f64,
+    pub wallclock_ms: f64,
     rate_limits: Option<Value>,
-    reported_cost_usd: Option<f64>,
-    session_cost_usd: Option<f64>,
+    pub reported_cost_usd: Option<f64>,
+    pub session_cost_usd: Option<f64>,
     peak_prefix_tokens: Option<f64>,
     /// Как бэкенд считает вход и по какому тарифу: от этого зависит цена по каталогу.
     pricing: Option<Value>,
@@ -91,6 +91,12 @@ impl Usage {
             }
         }
         self.pricing = patch.get("pricing").cloned().or(self.pricing.take());
+        self.peak(patch);
+    }
+
+    /// Пик префикса по расходу одного сообщения.
+    fn peak(&mut self, patch: &Map<String, Value>) {
+        let read = |field: &str| patch.get(field).and_then(Value::as_f64);
         // Префикс сообщения: всё, что модель прочла на этом ходу. Счёт входа за диалог префиксом не является.
         let per_request = patch.get("pricing").and_then(|pricing| pricing["input_scope"].as_str()).is_none_or(|scope| scope == "request");
         if per_request && (read("tokens_in").is_some() || read("cache_read").is_some() || read("cache_write").is_some()) {
@@ -99,7 +105,7 @@ impl Usage {
         }
     }
 
-    fn document(&self, prices: &Prices) -> Value {
+    pub(crate) fn document(&self, prices: &Prices) -> Value {
         let mut usage = json!({ "backend": self.backend });
         if let Some(pricing) = &self.pricing {
             usage["pricing"] = pricing.clone();
@@ -144,11 +150,11 @@ impl Usage {
 
 /// Что попытка узнала из потока бэкенда.
 #[derive(Default)]
-struct Stream {
-    usage: Usage,
-    text: Option<String>,
+pub(crate) struct Stream {
+    pub usage: Usage,
+    pub text: Option<String>,
     init: Option<Value>,
-    refusal: Option<Refusal>,
+    pub refusal: Option<Refusal>,
     /// Отказы в правах: инструмент и его вход.
     denials: Vec<(String, Option<Value>)>,
     observed: BTreeSet<Vec<u16>>,
@@ -159,12 +165,19 @@ struct Stream {
     /// Строки ответа бэкенда, пишущего простым текстом.
     pieces: Vec<String>,
     /// Структура по схеме, выданная бэкендом.
-    structured: Option<Value>,
+    pub structured: Option<Value>,
+    /// Расход сообщения замещает накопленный, а не прибавляется: так его считает судья.
+    pub replacing: bool,
 }
 
 impl Stream {
+    /// Поток вызова судьи: расход сообщения замещает накопленный.
+    pub(crate) fn judging(backend: &str, model: Option<&str>) -> Self {
+        Self { usage: Usage { backend: backend.to_string(), model: model.map(str::to_string), ..Usage::default() }, replacing: true, ..Self::default() }
+    }
+
     /// Учесть запись потока; `true` — запись принесла расход.
-    fn apply(&mut self, event: Event) -> bool {
+    pub(crate) fn apply(&mut self, event: Event) -> bool {
         match event {
             Event::Ignored => false,
             Event::Unparsed(line) => {
@@ -208,6 +221,11 @@ impl Stream {
 
     /// Расход сообщения: одно сообщение приходит несколькими записями и считается однажды.
     fn spend(&mut self, delta: Delta) -> bool {
+        if self.replacing {
+            self.usage.merge(&delta.usage);
+            self.usage.peak(&delta.usage);
+            return true;
+        }
         if let Some(id) = delta.message
             && !self.seen_messages.insert(id)
         {
@@ -218,7 +236,7 @@ impl Stream {
     }
 
     /// Ответ бэкенда: его итог, иначе строки простого текста без пустых краёв.
-    fn answer(&self) -> Option<String> {
+    pub(crate) fn answer(&self) -> Option<String> {
         if self.text.is_some() {
             return self.text.clone();
         }
@@ -229,7 +247,7 @@ impl Stream {
 }
 
 /// Раздел запроса: какую форму ответа ждёт движок.
-fn schema_section(schema: &Path) -> String {
+pub(crate) fn schema_section(schema: &Path) -> String {
     let text = fs::read_to_string(schema).unwrap_or_default();
     format!("## Формат итогового ответа\n\nЗакончи ответ одним блоком ```json с JSON-значением, которое проходит эту JSON Schema.\nПосле блока ничего не пиши: движок возьмёт последний JSON-блок ответа и проверит его схемой.\n\n```json\n{}\n```", text.trim())
 }
@@ -288,7 +306,7 @@ fn extract_last_json(text: &str) -> Option<Value> {
 }
 
 /// Структура из итогового текста и результат её проверки схемой вызова.
-fn structured_from_text(schema: &Path, text: Option<&str>) -> (Option<Value>, Value) {
+pub(crate) fn structured_from_text(schema: &Path, text: Option<&str>) -> (Option<Value>, Value) {
     let expected = schema.to_string_lossy();
     let Some(found) = text.and_then(extract_last_json) else {
         return (None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": "итоговый ответ не содержит JSON: закончи ответ блоком ```json по схеме" }));
@@ -333,6 +351,21 @@ impl Engine<'_> {
         state.context_sent.insert(alias.to_string());
     }
 
+    /// Отказ бэкенда — самого шага либо судьи в нём: событие и исход шага.
+    /// Повтором он не лечится: аутентификацию чинит человек, окно подписки — время.
+    pub(crate) fn backend_refused(&self, job_id: &str, step_id: &str, attempt: u32, refusal: &Refusal) -> Result<(&'static str, Option<String>, &'static str)> {
+        let mut event = json!({ "kind": "backend.refused", "job": job_id, "step": step_id, "attempt": attempt, "class": refusal.class });
+        if let Some(code) = refusal.status_code {
+            event["status_code"] = json!(code);
+        }
+        event["message"] = json!(refusal.message);
+        self.event(event)?;
+        Ok(match refusal.class {
+            "unauthenticated" => ("failed", Some(refusal.describe()), "backend_unauthenticated"),
+            _ => ("budget_exceeded", Some(format!("{job_id}/{step_id}: упор в окно лимита подписки бэкенда — {}", refusal.message)), "backend_rate_limited"),
+        })
+    }
+
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
         self.perform_call(place, None)
@@ -374,6 +407,7 @@ impl Engine<'_> {
         let mut last = Stream::default();
         let mut refused: Option<Refusal> = None;
         let mut script_calls = 0;
+        let mut judge_calls = 0;
         let mut number = 0;
         // Потолок, перейдённый расходом попытки: попытка обрывается, новых не будет.
         let mut exceeded: Option<Exceeded> = None;
@@ -535,6 +569,8 @@ impl Engine<'_> {
                 self.event(json!({ "kind": "mcp_server.unavailable", "job": job_id, "step": step_id, "attempt": number, "server": server }))?;
             }
             let outcome = |predicate: &str, detail: String| vec![json!({ "predicate": predicate, "passed": false, "hard": true, "detail": detail })];
+            // Отказ бэкенда, в который упёрся судья попытки.
+            let mut judge_refusal: Option<Refusal> = None;
             let code_text = || exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string());
             let results: Vec<Value> = match ended {
                 Ended::Timeout { .. } => outcome("timeout", format!("Шаг не завершился за {} мс", js_number(common.timeout_ms.0))),
@@ -556,7 +592,13 @@ impl Engine<'_> {
                     let check_env = self.step_env(run, Some(step), Some(step_dir), 1).0;
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
                     let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: structured.as_ref() };
-                    self.evaluate_step(&common.expect, check)?
+                    let first = self.evaluate_step(&common.expect, check)?;
+                    // Судьи — второй проход: их расход прибавляется к расходу самого шага.
+                    let judge_env = self.step_env(run, Some(step), Some(step_dir), number).0;
+                    let trial = crate::judge::Trial { run, step, started, dir: step_dir, task: prompt.clone(), text: stream.text.as_deref().unwrap_or_default(), structured: structured.clone(), attempt: number, timeout, env: &judge_env };
+                    let (results, refusal) = self.judge_pass(&trial, &common.expect, first, &mut judge_calls, &mut Some(usage.clone()), &mut exceeded)?;
+                    judge_refusal = refusal;
+                    results
                 }
             };
             // Проверка схемы движка — первым результатом завершившегося вызова: её провал и есть причина повтора.
@@ -594,7 +636,7 @@ impl Engine<'_> {
             attempt["usage"] = usage;
             attempt["permission_denials"] = json!(stream.denials.len());
             attempts.push(attempt);
-            refused = stream.refusal.take();
+            refused = stream.refusal.take().or(judge_refusal);
             last = stream;
         }
 
@@ -606,18 +648,8 @@ impl Engine<'_> {
             }
         }
 
-        // Отказ бэкенда повтором не лечится: аутентификацию чинит человек, окно подписки — время.
         if let Some(refusal) = &refused {
-            let mut event = json!({ "kind": "backend.refused", "job": job_id, "step": step_id, "attempt": number, "class": refusal.class });
-            if let Some(code) = refusal.status_code {
-                event["status_code"] = json!(code);
-            }
-            event["message"] = json!(refusal.message);
-            self.event(event)?;
-            (status, reason, cause) = match refusal.class {
-                "unauthenticated" => ("failed", Some(refusal.describe()), "backend_unauthenticated"),
-                _ => ("budget_exceeded", Some(format!("{job_id}/{step_id}: упор в окно лимита подписки бэкенда — {}", refusal.message)), "backend_rate_limited"),
-            };
+            (status, reason, cause) = self.backend_refused(job_id, step_id, number, refusal)?;
         }
 
         let mut extra = Vec::new();
