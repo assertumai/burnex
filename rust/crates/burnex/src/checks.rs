@@ -24,7 +24,8 @@ pub enum Call {
     Lint { target: Option<String>, inputs: Map<String, Value> },
     /// Прогон исполнителем на Rust. `strict` — исполнитель назван явно (`BURNEX_EXECUTOR=rust`):
     /// пайплайн, который он не умеет, получает отказ. Без него такой пайплайн исполняет движок.
-    Run { target: Option<String>, inputs: Map<String, Value>, strict: bool },
+    /// `dry_run` — только проверка, `quiet` — без строк хода прогона.
+    Run { target: Option<String>, inputs: Map<String, Value>, strict: bool, dry_run: bool, quiet: bool },
     /// Возобновление прогона, который вёл исполнитель на Rust: прогон Node возобновляет Node.
     Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
     /// `pipeline` — раскрыть пайплайн и показать агента, модель и effort каждого шага.
@@ -39,7 +40,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let mut flags = Vec::new();
     let mut out = None;
     let mut pipeline = None;
-    let (mut from, mut dry_run) = (None, false);
+    let (mut from, mut dry_run, mut quiet) = (None, false, false);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let (name, inline) = match arg.strip_prefix("--").map(|flag| flag.split_once('=')) {
@@ -54,7 +55,8 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
         let mut value = || inline.clone().or_else(|| rest.next().cloned());
         match (command, name) {
             ("resume", "from") => from = Some(value()?),
-            ("resume", "dry-run") if inline.is_none() => dry_run = true,
+            ("resume" | "run", "dry-run") if inline.is_none() => dry_run = true,
+            ("run", "quiet") if inline.is_none() => quiet = true,
             ("lint" | "run", "input") | ("resume", "set") => {
                 let pair = value()?;
                 let (key, text) = pair.split_once('=')?;
@@ -85,7 +87,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
             if target.as_ref().is_some_and(|target| target.contains(':') && !target.contains('/')) {
                 return None;
             }
-            if command == "run" { Call::Run { target, inputs, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust") } } else { Call::Lint { target, inputs } }
+            if command == "run" { Call::Run { target, inputs, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust"), dry_run, quiet } } else { Call::Lint { target, inputs } }
         }
         "resume" => Call::Resume { run: positional.next(), inputs, from, dry_run },
         "config" => Call::Config { flags, pipeline },
@@ -152,18 +154,23 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 }
 
 /// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
-fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>, strict: bool) -> Result<Option<i32>> {
+fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>, (strict, dry_run, quiet): (bool, bool, bool)) -> Result<Option<i32>> {
     let target = target.unwrap_or_else(|| default_target(place.cwd));
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
-    if !strict && burnex_engine::unsupported(&expanded, &place.resolved.config).is_some() {
+    // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
+    if !strict && !dry_run && burnex_engine::unsupported(&expanded, &place.resolved.config).is_some() {
         return Ok(None);
     }
     diagnostics.iter().for_each(print);
     if has_errors(&diagnostics) {
         return Ok(Some(CONFIG_ERROR));
     }
-    launch(place, burnex_home, node_bin, &expanded, None).map(Some)
+    if dry_run {
+        println!("ok: {target} — проверка пройдена, прогон не запускался");
+        return Ok(Some(0));
+    }
+    launch(place, burnex_home, node_bin, &expanded, None, quiet).map(Some)
 }
 
 fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
@@ -209,11 +216,11 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
         println!("пробный запуск: ничего не исполнено, прогон не создан");
         return Ok(Some(0));
     }
-    launch(place, burnex_home, node_bin, &expanded, Some(&plan)).map(Some)
+    launch(place, burnex_home, node_bin, &expanded, Some(&plan), false).map(Some)
 }
 
 /// Запустить прогон раскрытого пайплайна.
-fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>) -> Result<i32> {
+fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>, quiet: bool) -> Result<i32> {
     let Place { resolved, cwd, .. } = *place;
     let runs_root = runs_root(resolved, burnex_home)?;
     // Первый SIGINT или SIGTERM просит прогон остановиться; второй обрывает процесс, как обычно.
@@ -225,6 +232,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
     // Запись манифеста о встроенном плагине бэкенда: имя, версия и модуль в поставке движка.
     let modules = node_bin.canonicalize().ok().and_then(|bin| bin.parent().map(|dir| dir.join("parts/backends"))).unwrap_or_default();
     let plugins = resolved.shipped_plugins.iter().filter_map(|module| module.rsplit('/').next()).map(|name| serde_json::json!({ "name": name, "version": "0.1.0", "source": modules.join(name).join("index.js").to_string_lossy() })).collect();
+    let mut intro = 0;
     burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded,
         resume,
@@ -236,7 +244,13 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
-        progress: Box::new(|line| println!("{line}")),
+        // `--quiet` оставляет только итог: без двух вводных строк (прогон и журнал) и без строк хода `+ч:мм:сс`.
+        progress: Box::new(move |line| {
+            intro += 1;
+            if !(quiet && (intro <= 2 || line.starts_with('+'))) {
+                println!("{line}");
+            }
+        }),
         cancel: &cancel,
     })
 }
@@ -367,12 +381,12 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
             let Some(engine) = engine_root(node_bin) else { return Ok(None) };
             Ok(Some(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs)))
         }
-        Call::Run { target, inputs, strict } => {
+        Call::Run { target, inputs, strict, dry_run, quiet } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else {
                 anyhow::ensure!(!strict, "исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN");
                 return Ok(None);
             };
-            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs, strict)
+            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs, (strict, dry_run, quiet))
         }
         Call::Resume { run, inputs, from, dry_run } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { return Ok(None) };
