@@ -1,0 +1,1391 @@
+{
+ "sources": {
+  "builtin": {
+   "source": {
+    "kind": "builtin"
+   },
+   "described": "встроенное умолчание"
+  },
+  "plugin": {
+   "source": {
+    "kind": "plugin",
+    "name": "jira"
+   },
+   "described": "plugin:jira"
+  },
+  "home": {
+   "source": {
+    "kind": "file",
+    "path": "/home/u/.burnex/config.yml"
+   },
+   "described": "/home/u/.burnex/config.yml"
+  },
+  "project": {
+   "source": {
+    "kind": "file",
+    "path": "/work/.burnex/config.yml"
+   },
+   "described": "/work/.burnex/config.yml"
+  },
+  "flag": {
+   "source": {
+    "kind": "flag",
+    "name": "--agent"
+   },
+   "described": "--agent (флаг)"
+  }
+ },
+ "options": {
+  "unionLists": [
+   "env_deny",
+   "context.deny"
+  ],
+  "tightenOnly": [
+   "limits.tokens",
+   "limits.cost",
+   "limits.wallclock"
+  ],
+  "replaceWhole": [
+   "backends.*.permissions",
+   "model_tiers.*",
+   "runners.**"
+  ]
+ },
+ "merges": [
+  {
+   "layers": [
+    {
+     "source": "builtin",
+     "values": {
+      "runs": {
+       "root": "~/.burnex/runs",
+       "keep": "30d"
+      },
+      "defaults": {
+       "agent": "claude",
+       "step_timeout": "30m"
+      },
+      "env_deny": [
+       "*_TOKEN"
+      ],
+      "limits": {
+       "tokens": "2M"
+      }
+     }
+    },
+    {
+     "source": "home",
+     "values": {
+      "runs": {
+       "keep": "7d"
+      },
+      "env_deny": [
+       "AWS_*",
+       "*_TOKEN"
+      ],
+      "limits": {
+       "tokens": "5M",
+       "cost": 10
+      }
+     }
+    },
+    {
+     "source": "project",
+     "values": {
+      "defaults": {
+       "agent": "codex"
+      },
+      "env_deny": [],
+      "limits": {
+       "tokens": "500k",
+       "cost": "$20",
+       "wallclock": "2h"
+      },
+      "context": {
+       "deny": [
+        "secrets/**"
+       ],
+       "max_tokens": "100k"
+      }
+     }
+    },
+    {
+     "source": "flag",
+     "values": {
+      "defaults": {
+       "agent": "cursor"
+      }
+     }
+    }
+   ],
+   "expected": {
+    "ok": {
+     "values": [
+      [
+       "runs.root",
+       "~/.burnex/runs"
+      ],
+      [
+       "runs.keep",
+       604800000
+      ],
+      [
+       "defaults.agent",
+       "cursor"
+      ],
+      [
+       "defaults.step_timeout",
+       1800000
+      ],
+      [
+       "env_deny",
+       [
+        "*_TOKEN",
+        "AWS_*"
+       ]
+      ],
+      [
+       "limits.tokens",
+       500000
+      ],
+      [
+       "limits.cost",
+       10000000
+      ],
+      [
+       "limits.wallclock",
+       7200000
+      ],
+      [
+       "context.deny",
+       [
+        "secrets/**"
+       ]
+      ],
+      [
+       "context.max_tokens",
+       100000
+      ]
+     ],
+     "provenance": [
+      [
+       "runs.root",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "runs.keep",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "defaults.agent",
+       {
+        "kind": "flag",
+        "name": "--agent"
+       }
+      ],
+      [
+       "defaults.step_timeout",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "env_deny",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "limits.tokens",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "limits.cost",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "limits.wallclock",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "context.deny",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "context.max_tokens",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ]
+     ],
+     "denyContributions": [
+      [
+       "env_deny",
+       [
+        {
+         "source": {
+          "kind": "builtin"
+         },
+         "patterns": [
+          "*_TOKEN"
+         ]
+        },
+        {
+         "source": {
+          "kind": "file",
+          "path": "/home/u/.burnex/config.yml"
+         },
+         "patterns": [
+          "AWS_*",
+          "*_TOKEN"
+         ]
+        }
+       ]
+      ],
+      [
+       "context.deny",
+       [
+        {
+         "source": {
+          "kind": "file",
+          "path": "/work/.burnex/config.yml"
+         },
+         "patterns": [
+          "secrets/**"
+         ]
+        }
+       ]
+      ]
+     ],
+     "tree": {
+      "runs": {
+       "root": "~/.burnex/runs",
+       "keep": 604800000
+      },
+      "defaults": {
+       "agent": "cursor",
+       "step_timeout": 1800000
+      },
+      "env_deny": [
+       "*_TOKEN",
+       "AWS_*"
+      ],
+      "limits": {
+       "tokens": 500000,
+       "cost": 10000000,
+       "wallclock": 7200000
+      },
+      "context": {
+       "deny": [
+        "secrets/**"
+       ],
+       "max_tokens": 100000
+      }
+     }
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "builtin",
+     "values": {
+      "backends": {
+       "claude": {
+        "command": "claude",
+        "permissions": {
+         "mode": "auto",
+         "allow": [
+          "Read"
+         ]
+        }
+       }
+      },
+      "model_tiers": {
+       "deep": {
+        "claude": "opus",
+        "codex": "gpt"
+       }
+      }
+     }
+    },
+    {
+     "source": "home",
+     "values": {
+      "backends": {
+       "claude": {
+        "permissions": {
+         "enforce": "strict"
+        }
+       },
+       "codex": {
+        "command": "codex"
+       }
+      },
+      "model_tiers": {
+       "deep": {
+        "claude": "fable"
+       }
+      }
+     }
+    }
+   ],
+   "expected": {
+    "ok": {
+     "values": [
+      [
+       "backends.claude.command",
+       "claude"
+      ],
+      [
+       "backends.claude.permissions.enforce",
+       "strict"
+      ],
+      [
+       "backends.codex.command",
+       "codex"
+      ],
+      [
+       "model_tiers.deep.claude",
+       "fable"
+      ]
+     ],
+     "provenance": [
+      [
+       "backends.claude.command",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "backends.claude.permissions.enforce",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "backends.codex.command",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "model_tiers.deep.claude",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ]
+     ],
+     "denyContributions": [],
+     "tree": {
+      "backends": {
+       "claude": {
+        "command": "claude",
+        "permissions": {
+         "enforce": "strict"
+        }
+       },
+       "codex": {
+        "command": "codex"
+       }
+      },
+      "model_tiers": {
+       "deep": {
+        "claude": "fable"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "builtin",
+     "values": {
+      "runners": {
+       "node": {
+        "command": [
+         "node"
+        ],
+        "extensions": [
+         ".js",
+         ".mjs"
+        ]
+       },
+       "python": {
+        "command": [
+         "python3"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "source": "plugin",
+     "values": {
+      "runners": {
+       "deno": {
+        "command": [
+         "deno",
+         "run"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "source": "project",
+     "values": {
+      "project": {
+       "tools": [
+        "git",
+        "npm"
+       ],
+       "nothing": null,
+       "empty": {},
+       "deep": {
+        "a": {
+         "b": {
+          "c": 1
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expected": {
+    "ok": {
+     "values": [
+      [
+       "runners.node.command",
+       [
+        "node"
+       ]
+      ],
+      [
+       "runners.node.extensions",
+       [
+        ".js",
+        ".mjs"
+       ]
+      ],
+      [
+       "runners.python.command",
+       [
+        "python3"
+       ]
+      ],
+      [
+       "runners.deno.command",
+       [
+        "deno",
+        "run"
+       ]
+      ],
+      [
+       "project.tools",
+       [
+        "git",
+        "npm"
+       ]
+      ],
+      [
+       "project.nothing",
+       null
+      ],
+      [
+       "project.deep.a.b.c",
+       1
+      ]
+     ],
+     "provenance": [
+      [
+       "runners.node.command",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "runners.node.extensions",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "runners.python.command",
+       {
+        "kind": "builtin"
+       }
+      ],
+      [
+       "runners.deno.command",
+       {
+        "kind": "plugin",
+        "name": "jira"
+       }
+      ],
+      [
+       "project.tools",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "project.nothing",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "project.deep.a.b.c",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ]
+     ],
+     "denyContributions": [],
+     "tree": {
+      "runners": {
+       "node": {
+        "command": [
+         "node"
+        ],
+        "extensions": [
+         ".js",
+         ".mjs"
+        ]
+       },
+       "python": {
+        "command": [
+         "python3"
+        ]
+       },
+       "deno": {
+        "command": [
+         "deno",
+         "run"
+        ]
+       }
+      },
+      "project": {
+       "tools": [
+        "git",
+        "npm"
+       ],
+       "nothing": null,
+       "deep": {
+        "a": {
+         "b": {
+          "c": 1
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "home",
+     "values": {
+      "limits": {
+       "wallclock": "1h"
+      }
+     }
+    },
+    {
+     "source": "project",
+     "values": {
+      "limits": {
+       "wallclock": "1h"
+      }
+     }
+    },
+    {
+     "source": "flag",
+     "values": {
+      "limits": {
+       "wallclock": "59m",
+       "tokens": null
+      }
+     }
+    }
+   ],
+   "expected": {
+    "ok": {
+     "values": [
+      [
+       "limits.wallclock",
+       3540000
+      ],
+      [
+       "limits.tokens",
+       null
+      ]
+     ],
+     "provenance": [
+      [
+       "limits.wallclock",
+       {
+        "kind": "flag",
+        "name": "--agent"
+       }
+      ],
+      [
+       "limits.tokens",
+       {
+        "kind": "flag",
+        "name": "--agent"
+       }
+      ]
+     ],
+     "denyContributions": [],
+     "tree": {
+      "limits": {
+       "wallclock": 3540000,
+       "tokens": null
+      }
+     }
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "home",
+     "values": {
+      "limits": {
+       "tokens": "5 штук"
+      }
+     }
+    }
+   ],
+   "expected": {
+    "error": {
+     "message": "Не удалось разобрать величину в токенах: 5 штук",
+     "at": "limits.tokens",
+     "hint": "Ожидается число с необязательным суффиксом k или M, например 500k или 1.5M"
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "home",
+     "values": {
+      "runs": {
+       "keep": "5w"
+      }
+     }
+    }
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестный суффикс длительности: w",
+     "at": "runs.keep",
+     "hint": "Допустимые суффиксы: s, m, h, d"
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "home",
+     "values": {
+      "limits": {
+       "cost": "€5"
+      }
+     }
+    }
+   ],
+   "expected": {
+    "error": {
+     "message": "Не удалось разобрать денежную величину: €5",
+     "at": "limits.cost",
+     "hint": "Ожидается число долларов с необязательным знаком $, например 12.50 или \"$12.50\". Иная валюта не поддерживается."
+    }
+   }
+  },
+  {
+   "layers": [
+    {
+     "source": "home",
+     "values": {
+      "a": 1
+     }
+    },
+    {
+     "source": "project",
+     "values": {
+      "a": {
+       "b": 2
+      }
+     }
+    },
+    {
+     "source": "flag",
+     "values": {
+      "a": {
+       "b": {
+        "c": 3
+       }
+      }
+     }
+    }
+   ],
+   "expected": {
+    "ok": {
+     "values": [
+      [
+       "a",
+       1
+      ],
+      [
+       "a.b",
+       2
+      ],
+      [
+       "a.b.c",
+       3
+      ]
+     ],
+     "provenance": [
+      [
+       "a",
+       {
+        "kind": "file",
+        "path": "/home/u/.burnex/config.yml"
+       }
+      ],
+      [
+       "a.b",
+       {
+        "kind": "file",
+        "path": "/work/.burnex/config.yml"
+       }
+      ],
+      [
+       "a.b.c",
+       {
+        "kind": "flag",
+        "name": "--agent"
+       }
+      ]
+     ],
+     "denyContributions": [],
+     "tree": {
+      "a": {
+       "b": {
+        "c": 3
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "layers": [],
+   "expected": {
+    "ok": {
+     "values": [],
+     "provenance": [],
+     "denyContributions": [],
+     "tree": {}
+    }
+   }
+  }
+ ],
+ "flatten": [
+  {
+   "values": {
+    "runs": {
+     "root": "~/.burnex/runs",
+     "keep": "30d"
+    },
+    "defaults": {
+     "agent": "claude",
+     "step_timeout": "30m"
+    },
+    "env_deny": [
+     "*_TOKEN"
+    ],
+    "limits": {
+     "tokens": "2M"
+    }
+   },
+   "expected": [
+    [
+     "runs.root",
+     "~/.burnex/runs"
+    ],
+    [
+     "runs.keep",
+     "30d"
+    ],
+    [
+     "defaults.agent",
+     "claude"
+    ],
+    [
+     "defaults.step_timeout",
+     "30m"
+    ],
+    [
+     "env_deny",
+     [
+      "*_TOKEN"
+     ]
+    ],
+    [
+     "limits.tokens",
+     "2M"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "runs": {
+     "keep": "7d"
+    },
+    "env_deny": [
+     "AWS_*",
+     "*_TOKEN"
+    ],
+    "limits": {
+     "tokens": "5M",
+     "cost": 10
+    }
+   },
+   "expected": [
+    [
+     "runs.keep",
+     "7d"
+    ],
+    [
+     "env_deny",
+     [
+      "AWS_*",
+      "*_TOKEN"
+     ]
+    ],
+    [
+     "limits.tokens",
+     "5M"
+    ],
+    [
+     "limits.cost",
+     10
+    ]
+   ]
+  },
+  {
+   "values": {
+    "defaults": {
+     "agent": "codex"
+    },
+    "env_deny": [],
+    "limits": {
+     "tokens": "500k",
+     "cost": "$20",
+     "wallclock": "2h"
+    },
+    "context": {
+     "deny": [
+      "secrets/**"
+     ],
+     "max_tokens": "100k"
+    }
+   },
+   "expected": [
+    [
+     "defaults.agent",
+     "codex"
+    ],
+    [
+     "env_deny",
+     []
+    ],
+    [
+     "limits.tokens",
+     "500k"
+    ],
+    [
+     "limits.cost",
+     "$20"
+    ],
+    [
+     "limits.wallclock",
+     "2h"
+    ],
+    [
+     "context.deny",
+     [
+      "secrets/**"
+     ]
+    ],
+    [
+     "context.max_tokens",
+     "100k"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "defaults": {
+     "agent": "cursor"
+    }
+   },
+   "expected": [
+    [
+     "defaults.agent",
+     "cursor"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "backends": {
+     "claude": {
+      "command": "claude",
+      "permissions": {
+       "mode": "auto",
+       "allow": [
+        "Read"
+       ]
+      }
+     }
+    },
+    "model_tiers": {
+     "deep": {
+      "claude": "opus",
+      "codex": "gpt"
+     }
+    }
+   },
+   "expected": [
+    [
+     "backends.claude.command",
+     "claude"
+    ],
+    [
+     "backends.claude.permissions.mode",
+     "auto"
+    ],
+    [
+     "backends.claude.permissions.allow",
+     [
+      "Read"
+     ]
+    ],
+    [
+     "model_tiers.deep.claude",
+     "opus"
+    ],
+    [
+     "model_tiers.deep.codex",
+     "gpt"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "backends": {
+     "claude": {
+      "permissions": {
+       "enforce": "strict"
+      }
+     },
+     "codex": {
+      "command": "codex"
+     }
+    },
+    "model_tiers": {
+     "deep": {
+      "claude": "fable"
+     }
+    }
+   },
+   "expected": [
+    [
+     "backends.claude.permissions.enforce",
+     "strict"
+    ],
+    [
+     "backends.codex.command",
+     "codex"
+    ],
+    [
+     "model_tiers.deep.claude",
+     "fable"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "runners": {
+     "node": {
+      "command": [
+       "node"
+      ],
+      "extensions": [
+       ".js",
+       ".mjs"
+      ]
+     },
+     "python": {
+      "command": [
+       "python3"
+      ]
+     }
+    }
+   },
+   "expected": [
+    [
+     "runners.node.command",
+     [
+      "node"
+     ]
+    ],
+    [
+     "runners.node.extensions",
+     [
+      ".js",
+      ".mjs"
+     ]
+    ],
+    [
+     "runners.python.command",
+     [
+      "python3"
+     ]
+    ]
+   ]
+  },
+  {
+   "values": {
+    "runners": {
+     "deno": {
+      "command": [
+       "deno",
+       "run"
+      ]
+     }
+    }
+   },
+   "expected": [
+    [
+     "runners.deno.command",
+     [
+      "deno",
+      "run"
+     ]
+    ]
+   ]
+  },
+  {
+   "values": {
+    "project": {
+     "tools": [
+      "git",
+      "npm"
+     ],
+     "nothing": null,
+     "empty": {},
+     "deep": {
+      "a": {
+       "b": {
+        "c": 1
+       }
+      }
+     }
+    }
+   },
+   "expected": [
+    [
+     "project.tools",
+     [
+      "git",
+      "npm"
+     ]
+    ],
+    [
+     "project.nothing",
+     null
+    ],
+    [
+     "project.deep.a.b.c",
+     1
+    ]
+   ]
+  },
+  {
+   "values": {
+    "limits": {
+     "wallclock": "1h"
+    }
+   },
+   "expected": [
+    [
+     "limits.wallclock",
+     "1h"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "limits": {
+     "wallclock": "1h"
+    }
+   },
+   "expected": [
+    [
+     "limits.wallclock",
+     "1h"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "limits": {
+     "wallclock": "59m",
+     "tokens": null
+    }
+   },
+   "expected": [
+    [
+     "limits.wallclock",
+     "59m"
+    ],
+    [
+     "limits.tokens",
+     null
+    ]
+   ]
+  },
+  {
+   "values": {
+    "limits": {
+     "tokens": "5 штук"
+    }
+   },
+   "expected": [
+    [
+     "limits.tokens",
+     "5 штук"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "runs": {
+     "keep": "5w"
+    }
+   },
+   "expected": [
+    [
+     "runs.keep",
+     "5w"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "limits": {
+     "cost": "€5"
+    }
+   },
+   "expected": [
+    [
+     "limits.cost",
+     "€5"
+    ]
+   ]
+  },
+  {
+   "values": {
+    "a": 1
+   },
+   "expected": [
+    [
+     "a",
+     1
+    ]
+   ]
+  },
+  {
+   "values": {
+    "a": {
+     "b": 2
+    }
+   },
+   "expected": [
+    [
+     "a.b",
+     2
+    ]
+   ]
+  },
+  {
+   "values": {
+    "a": {
+     "b": {
+      "c": 3
+     }
+    }
+   },
+   "expected": [
+    [
+     "a.b.c",
+     3
+    ]
+   ]
+  }
+ ],
+ "patterns": [
+  {
+   "path": "runs.root",
+   "pattern": "runs.root",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "runs.keep",
+   "pattern": "runs.root",
+   "expected": {
+    "ok": false
+   }
+  },
+  {
+   "path": "backends.claude.command",
+   "pattern": "backends.*.command",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "backends.claude.env",
+   "pattern": "backends.*.command",
+   "expected": {
+    "ok": false
+   }
+  },
+  {
+   "path": "backends.claude",
+   "pattern": "backends.*.command",
+   "expected": {
+    "ok": false
+   }
+  },
+  {
+   "path": "backends.claude.credentials.token.env",
+   "pattern": "backends.*.credentials.**",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "backends.claude.credentials",
+   "pattern": "backends.*.credentials.**",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "backends.claude",
+   "pattern": "backends.*.credentials.**",
+   "expected": {
+    "ok": false
+   }
+  },
+  {
+   "path": "a.b.c",
+   "pattern": "**",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "a",
+   "pattern": "**",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "a.b",
+   "pattern": "*",
+   "expected": {
+    "ok": false
+   }
+  },
+  {
+   "path": "a",
+   "pattern": "*",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "a.b.c",
+   "pattern": "a.**.c",
+   "expected": {
+    "error": {
+     "message": "Форма ** допустима только хвостом шаблона ключей: a.**.c"
+    }
+   }
+  },
+  {
+   "path": "a.b",
+   "pattern": "**.b",
+   "expected": {
+    "error": {
+     "message": "Форма ** допустима только хвостом шаблона ключей: **.b"
+    }
+   }
+  },
+  {
+   "path": "",
+   "pattern": "",
+   "expected": {
+    "ok": true
+   }
+  },
+  {
+   "path": "a..b",
+   "pattern": "a.*.b",
+   "expected": {
+    "ok": true
+   }
+  }
+ ]
+}

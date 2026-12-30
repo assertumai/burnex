@@ -21,6 +21,8 @@ import { matchesAnyGlob, matchesGlob } from '../dist/src/parts/pipeline/domain/c
 import { compileNameGlob } from '../dist/src/parts/pipeline/domain/lint.js';
 import { needsVarName, parseJobOutputs } from '../dist/src/parts/pipeline/run/jobOutputs.js';
 
+import { describeSource, flatten, matchesKeyPattern, mergeLayers, unflatten } from '../dist/src/parts/pipeline/config/merge.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -154,6 +156,51 @@ const outputTexts = [
 ];
 const jobIds = ['build', 'deploy-prod', 'сборка.x', 'A_b9'];
 
+const sources = {
+  builtin: { kind: 'builtin' },
+  plugin: { kind: 'plugin', name: 'jira' },
+  home: { kind: 'file', path: '/home/u/.burnex/config.yml' },
+  project: { kind: 'file', path: '/work/.burnex/config.yml' },
+  flag: { kind: 'flag', name: '--agent' },
+};
+const mergeOptions = {
+  unionLists: ['env_deny', 'context.deny'],
+  tightenOnly: ['limits.tokens', 'limits.cost', 'limits.wallclock'],
+  replaceWhole: ['backends.*.permissions', 'model_tiers.*', 'runners.**'],
+};
+const mergeCases = [
+  [
+    { source: 'builtin', values: { runs: { root: '~/.burnex/runs', keep: '30d' }, defaults: { agent: 'claude', step_timeout: '30m' }, env_deny: ['*_TOKEN'], limits: { tokens: '2M' } } },
+    { source: 'home', values: { runs: { keep: '7d' }, env_deny: ['AWS_*', '*_TOKEN'], limits: { tokens: '5M', cost: 10 } } },
+    { source: 'project', values: { defaults: { agent: 'codex' }, env_deny: [], limits: { tokens: '500k', cost: '$20', wallclock: '2h' }, context: { deny: ['secrets/**'], max_tokens: '100k' } } },
+    { source: 'flag', values: { defaults: { agent: 'cursor' } } },
+  ],
+  [
+    { source: 'builtin', values: { backends: { claude: { command: 'claude', permissions: { mode: 'auto', allow: ['Read'] } } }, model_tiers: { deep: { claude: 'opus', codex: 'gpt' } } } },
+    { source: 'home', values: { backends: { claude: { permissions: { enforce: 'strict' } }, codex: { command: 'codex' } }, model_tiers: { deep: { claude: 'fable' } } } },
+  ],
+  [
+    { source: 'builtin', values: { runners: { node: { command: ['node'], extensions: ['.js', '.mjs'] }, python: { command: ['python3'] } } } },
+    { source: 'plugin', values: { runners: { deno: { command: ['deno', 'run'] } } } },
+    { source: 'project', values: { project: { tools: ['git', 'npm'], nothing: null, empty: {}, deep: { a: { b: { c: 1 } } } } } },
+  ],
+  [
+    { source: 'home', values: { limits: { wallclock: '1h' } } },
+    { source: 'project', values: { limits: { wallclock: '1h' } } },
+    { source: 'flag', values: { limits: { wallclock: '59m', tokens: null } } },
+  ],
+  [{ source: 'home', values: { limits: { tokens: '5 штук' } } }],
+  [{ source: 'home', values: { runs: { keep: '5w' } } }],
+  [{ source: 'home', values: { limits: { cost: '€5' } } }],
+  [{ source: 'home', values: { a: 1 } }, { source: 'project', values: { a: { b: 2 } } }, { source: 'flag', values: { a: { b: { c: 3 } } } }],
+  [],
+];
+const keyPatterns = [
+  ['runs.root', 'runs.root'], ['runs.keep', 'runs.root'], ['backends.claude.command', 'backends.*.command'], ['backends.claude.env', 'backends.*.command'],
+  ['backends.claude', 'backends.*.command'], ['backends.claude.credentials.token.env', 'backends.*.credentials.**'], ['backends.claude.credentials', 'backends.*.credentials.**'],
+  ['backends.claude', 'backends.*.credentials.**'], ['a.b.c', '**'], ['a', '**'], ['a.b', '*'], ['a', '*'], ['a.b.c', 'a.**.c'], ['a.b', '**.b'], ['', ''], ['a..b', 'a.*.b'],
+];
+
 const toScope = (scope) => ({ ...scope, deferred: new Set(scope.deferred) });
 const mapEntries = (result) => ({ value: result.value, substitutions: [...result.substitutions.entries()] });
 
@@ -167,6 +214,24 @@ const files = {
     }),
   })),
   'expr-scope.json': exprScope,
+  'config-merge.json': {
+    sources: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { source, described: describeSource(source) }])),
+    options: mergeOptions,
+    merges: mergeCases.map((layers) => ({
+      layers,
+      expected: outcome(() => {
+        const merged = mergeLayers(layers.map((layer) => ({ source: sources[layer.source], values: layer.values })), mergeOptions);
+        return {
+          values: [...merged.values.entries()],
+          provenance: [...merged.provenance.entries()],
+          denyContributions: [...merged.denyContributions.entries()],
+          tree: unflatten(merged.values),
+        };
+      }),
+    })),
+    flatten: mergeCases.flat().map((layer) => ({ values: layer.values, expected: flatten(layer.values) })),
+    patterns: keyPatterns.map(([path, pattern]) => ({ path, pattern, expected: outcome(() => matchesKeyPattern(path, pattern)) })),
+  },
   'cron.json': cronSources.map((source) => {
     const parsed = parseCron(source);
     return { source, expected: parsed.ok ? { ok: { mask: cronMask(parsed.mask), satisfiable: isSatisfiable(parsed.mask) } } : { error: parsed.reason } };

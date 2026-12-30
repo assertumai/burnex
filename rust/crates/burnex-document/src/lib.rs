@@ -2,6 +2,7 @@
 //! расписания, шаблоны, выходы работ. Каждая сверяется с реализацией TypeScript
 //! общими векторами из `rust/vectors`.
 
+pub mod config;
 pub mod cron;
 pub mod expr;
 pub mod glob;

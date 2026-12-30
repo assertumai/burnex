@@ -175,6 +175,7 @@ name = "burnex-document"
 version = "0.1.0"
 dependencies = [
  "burnex-base",
+ "indexmap",
  "serde",
  "serde_json",
 ]

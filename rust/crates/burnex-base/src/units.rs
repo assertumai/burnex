@@ -25,6 +25,11 @@ pub fn to_fixed(value: f64, digits: usize) -> String {
     if digits == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
 }
 
+/// Число значением JSON: целое пишется целым, как в JSON из JavaScript.
+pub fn json_number(value: f64) -> serde_json::Value {
+    if value.fract() == 0.0 && value.abs() < 9e15 { serde_json::Value::from(value as i64) } else { serde_json::Value::from(value) }
+}
+
 /// `Math.round`: половина округляется к плюс бесконечности.
 pub fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
