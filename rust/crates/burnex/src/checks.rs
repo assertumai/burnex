@@ -22,8 +22,9 @@ const CONFIG_ERROR: i32 = 2;
 /// Разобранный вызов.
 pub enum Call {
     Lint { target: Option<String>, inputs: Map<String, Value> },
-    /// Прогон исполнителем на Rust: только по явной просьбе (`BURNEX_EXECUTOR=rust`).
-    Run { target: Option<String>, inputs: Map<String, Value> },
+    /// Прогон исполнителем на Rust. `strict` — исполнитель назван явно (`BURNEX_EXECUTOR=rust`):
+    /// пайплайн, который он не умеет, получает отказ. Без него такой пайплайн исполняет движок.
+    Run { target: Option<String>, inputs: Map<String, Value>, strict: bool },
     /// Возобновление прогона, который вёл исполнитель на Rust: прогон Node возобновляет Node.
     Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
     Config { flags: Vec<(String, Value)> },
@@ -66,14 +67,15 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let call = match command {
         // Адрес `пакет:имя` и `burnex:имя` разрешает движок.
         "lint" | "run" => {
-            if command == "run" && std::env::var("BURNEX_EXECUTOR").as_deref() != Ok("rust") {
+            // Исполнитель по умолчанию — Rust; `BURNEX_EXECUTOR=node` оставляет прогон движку.
+            if command == "run" && std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("node") {
                 return None;
             }
             let target = positional.next();
             if target.as_ref().is_some_and(|target| target.contains(':') && !target.contains('/')) {
                 return None;
             }
-            if command == "run" { Call::Run { target, inputs } } else { Call::Lint { target, inputs } }
+            if command == "run" { Call::Run { target, inputs, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust") } } else { Call::Lint { target, inputs } }
         }
         "resume" => Call::Resume { run: positional.next(), inputs, from, dry_run },
         "config" => Call::Config { flags },
@@ -140,14 +142,18 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 }
 
 /// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
-fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>) -> Result<i32> {
+fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>, strict: bool) -> Result<Option<i32>> {
     let target = target.unwrap_or_else(|| default_target(place.cwd));
-    let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(CONFIG_ERROR) };
+    let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
+    // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
+    if !strict && burnex_engine::unsupported(&expanded, &place.resolved.config).is_some() {
+        return Ok(None);
+    }
     diagnostics.iter().for_each(print);
     if has_errors(&diagnostics) {
-        return Ok(CONFIG_ERROR);
+        return Ok(Some(CONFIG_ERROR));
     }
-    launch(place, burnex_home, node_bin, &expanded, None)
+    launch(place, burnex_home, node_bin, &expanded, None).map(Some)
 }
 
 fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
@@ -346,9 +352,12 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
             let Some(engine) = engine_root(node_bin) else { return Ok(None) };
             Ok(Some(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs)))
         }
-        Call::Run { target, inputs } => {
-            let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { anyhow::bail!("исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN") };
-            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs).map(Some)
+        Call::Run { target, inputs, strict } => {
+            let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else {
+                anyhow::ensure!(!strict, "исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN");
+                return Ok(None);
+            };
+            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs, strict)
         }
         Call::Resume { run, inputs, from, dry_run } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { return Ok(None) };
@@ -377,8 +386,10 @@ mod tests {
         assert!(matches!(parse("lint", &words(&["./dir:x/a.yml"])), Some(Call::Lint { .. })));
         assert!(matches!(parse("config", &words(&["--model", "opus"])), Some(Call::Config { flags }) if flags[0].0 == "defaults.model"));
         assert!(matches!(parse("schema", &words(&["--out=dir"])), Some(Call::Schema { out: Some(_) })));
+        // Прогон по умолчанию берёт исполнитель на Rust.
+        assert!(matches!(parse("run", &words(&["a.yml"])), Some(Call::Run { target: Some(_), .. })));
         // Адрес пакета, раскрытие пайплайна в отчёте, справка и лишние слова — движку.
-        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec!["a.yml"]), ("status", vec![])] {
+        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec!["burnex:feature"]), ("run", vec!["--help"]), ("status", vec![])] {
             assert!(parse(command, &words(&args)).is_none(), "{command} {args:?}");
         }
     }
