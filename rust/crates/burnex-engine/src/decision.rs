@@ -12,6 +12,7 @@ use anyhow::Result;
 use burnex_base::units::{Amount, parse_duration};
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms, parse_iso};
+use burnex_journal::decision::Proposed;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -35,19 +36,9 @@ pub(crate) fn unsupported(fields: &Value) -> Option<&'static str> {
     outcomes_of(fields).values().any(|outcome| outcome["effect"] == "restart").then_some("исход restart у шага decision")
 }
 
-/// Предложенное решение, проверенное по перечню ожидания.
+/// Предложенное решение, проверенное по перечню ожидания; отказ — текстом для события.
 fn validate(outcomes: &Map<String, Value>, outcome: &str, reason: Option<&str>) -> Result<Value, String> {
-    let Some(spec) = outcomes.get(outcome) else {
-        return Err(format!("Исход {outcome} не входит в перечень ожидания"));
-    };
-    if spec["effect"] == "reject" && reason.is_none_or(|reason| reason.trim().is_empty()) {
-        return Err("Отклонение требует причины".to_string());
-    }
-    let mut decision = json!({ "outcome": outcome, "effect": spec["effect"] });
-    if let Some(reason) = reason {
-        decision["reason"] = json!(reason);
-    }
-    Ok(decision)
+    burnex_journal::decision::validate(outcomes, Proposed { outcome, reason, restart_from: None }, None).map_err(|refusal| refusal.message)
 }
 
 impl Engine<'_> {

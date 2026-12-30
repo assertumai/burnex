@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+pub mod decide;
 pub mod schedule;
 
 use anyhow::{Context, Result};
@@ -391,6 +392,31 @@ async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: 
     forward(&app, method, uri, headers, body).await
 }
 
+/// Решение с экрана: проверку ведёт Rust, запись — отсоединённая команда `burnex decide` в каталоге проекта.
+async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(place) = app.pipelines.clone() else { return forward(&app, method, uri, headers, body).await };
+    if !own_origin(&headers, app.port) {
+        return fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+    }
+    // Проверка читает файлы прогона: вне потока, который обслуживает соединения.
+    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| decide::accept(&runs_root, &body))).await;
+    let launch = match accepted {
+        Ok(Some(Ok(launch))) => launch,
+        Ok(Some(Err((status, message)))) => return fail(status, message),
+        _ => return fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+    };
+    let spawned = std::env::current_exe().and_then(|burnex| {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new(burnex).args(&launch.args).current_dir(&launch.cwd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0).spawn()
+    });
+    match spawned {
+        // Команда отсоединена; её завершение забирает отдельный поток.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(error) => eprintln!("burnex decide не запустился: {error}"),
+    }
+    (StatusCode::ACCEPTED, axum::Json(json!({ "ok": true }))).into_response()
+}
+
 pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipelines: Option<schedule::Place>) -> Result<Router> {
     let app = Arc::new(App {
         sandbox: Sandbox::new(kernel.clone())?,
@@ -416,6 +442,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
         .nest("/api/kernel", kernel_routes)
         .route("/api/packages/{*parts}", any(package_endpoint))
         .route("/api/schedule", get(schedule_screen).fallback(forward_any))
+        .route("/api/run/decision", post(run_decision).fallback(forward_any))
         .fallback(forward_any)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))

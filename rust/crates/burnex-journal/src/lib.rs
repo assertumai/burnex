@@ -5,6 +5,7 @@
 
 pub mod alive;
 pub mod clock;
+pub mod decision;
 mod locate;
 pub mod report;
 pub mod schema;

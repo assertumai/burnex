@@ -35,12 +35,12 @@ impl Place {
     }
 }
 
-fn read_json(file: &Path) -> Option<Value> {
+pub(crate) fn read_json(file: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
 }
 
 /// Показанные проекты: ключ и путь. Список — добавленные вручную, без него — все, у кого есть прогоны.
-fn shown_projects(runs_root: &Path) -> Vec<(String, Option<String>)> {
+pub(crate) fn shown_projects(runs_root: &Path) -> Vec<(String, Option<String>)> {
     if let Some(Value::Object(registry)) = read_json(&runs_root.join("added-projects.json")) {
         let mut shown: Vec<(String, Option<String>)> = registry.iter().filter_map(|(key, entry)| Some((key.clone(), Some(entry.get("path")?.as_str()?.to_string())))).collect();
         shown.sort();
@@ -212,10 +212,15 @@ fn project_view(place: &Place, runs_root: &Path, key: &str, path: &str, now_ms: 
     Some(view)
 }
 
+/// Корень прогонов демона: `~/.burnex/runs`, если домашняя конфигурация не называет другой.
+pub(crate) fn runs_root(place: &Place) -> Option<PathBuf> {
+    let resolved = place.resolve(&place.user_home).ok()?;
+    if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Some(place.burnex_home.join("runs")) } else { resolved.runs_root().ok() }
+}
+
 /// Модель экрана на момент `now_ms`; `None` — экран ведёт движок на Node.
 pub fn build_schedule(place: &Place, now_ms: i64) -> Option<Value> {
-    let resolved = place.resolve(&place.user_home).ok()?;
-    let runs_root = if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { place.burnex_home.join("runs") } else { resolved.runs_root().ok()? };
+    let runs_root = runs_root(place)?;
     let mut projects = Vec::new();
     for (key, path) in shown_projects(&runs_root) {
         let Some(path) = path.filter(|path| Path::new(path).exists()) else { continue };
