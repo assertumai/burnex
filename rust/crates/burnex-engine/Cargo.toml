@@ -9,6 +9,7 @@ anyhow.workspace = true
 burnex-base = { path = "../burnex-base" }
 burnex-document = { path = "../burnex-document" }
 burnex-journal = { path = "../burnex-journal" }
+burnex-lanes = { path = "../burnex-lanes" }
 getrandom.workspace = true
 indexmap.workspace = true
 regress = "0.12.0"

@@ -186,6 +186,8 @@ impl Stream {
             }
             Event::Usage(delta) => self.spend(delta),
             Event::Result(outcome) => {
+                // Запись без счётчиков расход не меняет: учитывать её — значит объявить счётчики несообщёнными.
+                let counted = outcome.usage.is_some();
                 self.text = outcome.text.or(self.text.take());
                 if let Some(usage) = &outcome.usage {
                     self.usage.merge(usage);
@@ -195,7 +197,7 @@ impl Stream {
                 self.refusal = outcome.refusal.or(self.refusal.take());
                 self.denials.extend(outcome.denials);
                 self.structured = outcome.structured.or(self.structured.take());
-                true
+                counted
             }
             Event::Text(line) => {
                 self.pieces.push(line);
@@ -311,7 +313,7 @@ impl Engine<'_> {
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
-        let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, .. } = &step.body else { bail!("шаг не агентский") };
+        let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, mcp, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let caps = backend::capabilities(agent, config);
         let common = &step.common;
@@ -419,7 +421,7 @@ impl Engine<'_> {
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
             std::io::Write::write_all(&mut file, text.as_bytes())?;
 
-            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema };
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref() };
             let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
             env.extend(launch.env);
@@ -492,11 +494,25 @@ impl Engine<'_> {
             } else if native_schema.is_some() {
                 structured = stream.structured.take().or_else(|| stream.text.as_deref().map(str::trim).filter(|text| agent == "codex" && text.starts_with(['{', '['])).and_then(|text| serde_json::from_str(text).ok()));
             }
+            // Состав поднятых серверов сообщает запись `init`; несообщённый или непонятный состав сличения не запускает.
+            let connected: Option<Vec<&str>> = stream.init.as_ref().and_then(|init| init["mcp_servers"].as_array()).and_then(|servers| {
+                let known: Option<Vec<(&str, &str)>> = servers.iter().map(|server| Some((server["name"].as_str()?, server["status"].as_str()?))).collect();
+                Some(known?.into_iter().filter(|(_, status)| *status == "connected").map(|(name, _)| name).collect())
+            });
+            let missing_servers: Vec<&String> = match (mcp.as_deref(), &connected, &ended) {
+                (Some(declared), Some(connected), Ended::Exited(_)) if agent == "claude" => declared.keys().filter(|name| !connected.contains(&name.as_str())).collect(),
+                _ => Vec::new(),
+            };
+            for server in &missing_servers {
+                self.event(json!({ "kind": "mcp_server.unavailable", "job": job_id, "step": step_id, "attempt": number, "server": server }))?;
+            }
             let outcome = |predicate: &str, detail: String| vec![json!({ "predicate": predicate, "passed": false, "hard": true, "detail": detail })];
             let code_text = || exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string());
             let results: Vec<Value> = match ended {
                 Ended::Timeout { .. } => outcome("timeout", format!("Шаг не завершился за {} мс", js_number(common.timeout_ms.0))),
                 Ended::Canceled | Ended::Aborted(_) => outcome("canceled", "Прогон отменён".to_string()),
+                // Объявленный сервер не поднялся — попытка отказывает этим одним, не доходя до проверок.
+                _ if !missing_servers.is_empty() => missing_servers.iter().map(|server| json!({ "predicate": "mcp_server_unavailable", "passed": false, "hard": true, "detail": format!("MCP-сервер {server} не поднялся"), "actual": { "server": server } })).collect(),
                 _ if stream.refusal.is_some() => {
                     let refusal = stream.refusal.as_ref().expect("отказ");
                     vec![json!({ "predicate": "backend_refusal", "passed": false, "hard": true, "detail": refusal.describe(), "actual": refusal.document() })]

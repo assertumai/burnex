@@ -30,7 +30,14 @@ process.stdin.on('end', () => {
     lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { ...usage, input_tokens: 900 }, content: [{ type: 'tool_use', name: 'Glob', input: { pattern: '*.md' } }] } }));
     lines.push('не JSON, а строка журнала');
   }
-  let text = `принято: ${first.trim()}`;
+  // Серверы MCP шага: запись init называет их состав, ответ повторяет полученную конфигурацию. Сервер с именем broken* не поднялся.
+  const mcpAt = process.argv.indexOf('--mcp-config');
+  const mcpConfig = mcpAt === -1 ? undefined : process.argv[mcpAt + 1];
+  if (mcpConfig !== undefined) {
+    const servers = Object.keys(JSON.parse(mcpConfig).mcpServers).map((name) => ({ name, status: name.startsWith('broken') ? 'failed' : 'connected' }));
+    lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', mcp_servers: servers }));
+  }
+  let text = `принято: ${first.trim()}${mcpConfig === undefined ? '' : ` | серверы ${mcpConfig}`}`;
   if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
   if (prompt.includes('ДАЙ-JSON')) text = 'Рассуждение {не json}.\n```json\n{"verdict": "ok", "score": 3}\n```';
   if (prompt.includes('КРИВОЙ-JSON')) text = 'Итог: {"verdict": 5, "inner": {"a": [1, 2]}}';

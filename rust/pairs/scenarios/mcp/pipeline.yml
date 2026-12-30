@@ -1,0 +1,42 @@
+version: 1
+kind: pipeline
+name: mcp
+fail_fast: false
+mcp:
+  docs:
+    command: [docs-server, --stdio, 'два слова']
+    env: { DOCS_ROOT: ./docs, MODE: fast }
+jobs:
+  inherited:
+    steps:
+      - id: ask
+        prompt: Серверы пайплайна.
+      - id: bare
+        prompt: Без серверов.
+        mcp: {}
+  own:
+    mcp:
+      tracker:
+        url: https://tracker.example/mcp
+        headers: { X-Team: core }
+      plain: { command: [plain] }
+    steps:
+      - id: ask
+        prompt: Серверы работы.
+      - id: codex
+        agent: codex
+        model: gpt-5
+        prompt: Серверы у кодекса.
+        mcp:
+          odd_name: { command: [odd, -v], env: { K: 'v w' } }
+          web: { url: 'https://web.example/mcp' }
+  broken:
+    steps:
+      - id: ask
+        prompt: Сервер не поднимется.
+        attempts: { max: 2 }
+        mcp:
+          broken-one: { command: [nope] }
+          fine: { command: [fine] }
+      - id: after
+        run: [echo, после]

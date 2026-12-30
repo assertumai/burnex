@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use burnex_document::config::typed::BackendConfig;
-use burnex_document::model::Permissions;
+use burnex_document::model::{McpServers, Permissions};
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Map, Value, json};
 
@@ -111,7 +111,34 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
             if let Some(schema) = invocation.schema {
                 push(&["--output-schema", &schema.to_string_lossy()]);
             }
-            push(&["-c", "approval_policy=\"never\"", "-"]);
+            push(&["-c", "approval_policy=\"never\""]);
+            // Серверы шага — переопределениями `mcp_servers.<имя>.*`: флага с файлом серверов у `codex exec` нет.
+            for (name, server) in invocation.mcp.into_iter().flatten().filter(|_| config.mcp) {
+                let bare = !name.is_empty() && name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_' || sign == '-');
+                let prefix = format!("mcp_servers.{}", if bare { name.clone() } else { json!(name).to_string() });
+                let table = |entries: &Value| format!("{{ {} }}", entries.as_object().into_iter().flatten().map(|(key, value)| format!("{} = {value}", json!(key))).collect::<Vec<_>>().join(", "));
+                let mut entries: Vec<(&str, String)> = Vec::new();
+                if let Some(argv) = server["command"].as_array() {
+                    entries.push(("command", argv.first().cloned().unwrap_or_else(|| json!("")).to_string()));
+                    if argv.len() > 1 {
+                        entries.push(("args", json!(argv[1..]).to_string()));
+                    }
+                    if server.get("env").is_some() {
+                        entries.push(("env", table(&server["env"])));
+                    }
+                } else {
+                    entries.push(("url", server["url"].to_string()));
+                    if server.get("headers").is_some() {
+                        entries.push(("http_headers", table(&server["headers"])));
+                    }
+                }
+                for (key, value) in entries {
+                    push(&["-c", &format!("{prefix}.{key}={value}")]);
+                }
+                // Объявленный сервер обещан шагу: без него codex обязан отказать.
+                push(&["-c", &format!("{prefix}.required=true")]);
+            }
+            push(&["-"]);
             prompt_on_stdin = true;
         }
         "cursor-agent" => {
@@ -448,6 +475,8 @@ pub(crate) struct Invocation<'i> {
     pub scratch: &'i Path,
     /// Схема ответа, которую получает сам бэкенд.
     pub schema: Option<&'i Path>,
+    /// Серверы MCP, объявленные шагу.
+    pub mcp: Option<&'i McpServers>,
 }
 
 /// Команда запуска `claude` и переменные, которые она добавляет окружению.
@@ -499,6 +528,32 @@ fn launch_claude(config: &BackendConfig, invocation: &Invocation) -> (Vec<String
     if let Some(deny) = permissions.as_ref().and_then(|policy| policy.deny.as_ref()).filter(|deny| !deny.is_empty()) {
         push(&["--disallowedTools", &deny.join(" ")]);
     }
+    // Серверы шага — в виде, который принимает `--mcp-config`: argv делится на `command` и `args`.
+    if let Some(servers) = invocation.mcp.filter(|_| config.mcp) {
+        let servers: serde_json::Map<String, Value> = servers
+            .iter()
+            .map(|(name, server)| {
+                let mut entry = serde_json::Map::new();
+                if let Some(argv) = server["command"].as_array() {
+                    entry.insert("command".into(), argv.first().cloned().unwrap_or(Value::Null));
+                    if argv.len() > 1 {
+                        entry.insert("args".into(), json!(argv[1..]));
+                    }
+                    if let Some(env) = server.get("env") {
+                        entry.insert("env".into(), env.clone());
+                    }
+                } else {
+                    entry.insert("type".into(), json!("http"));
+                    entry.insert("url".into(), server["url"].clone());
+                    if let Some(headers) = server.get("headers") {
+                        entry.insert("headers".into(), headers.clone());
+                    }
+                }
+                (name.clone(), Value::Object(entry))
+            })
+            .collect();
+        push(&["--mcp-config", &json!({ "mcpServers": servers }).to_string()]);
+    }
     let mut env = Vec::new();
     if !config.user_mcp {
         if !strict_mcp {
@@ -537,7 +592,7 @@ mod tests {
 
     #[test]
     fn launch_starts_a_session_with_the_default_model() {
-        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch"), schema: None };
+        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None };
         let (command, env) = launch_claude(&backend(), &invocation);
         assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
         assert!(env.is_empty());
@@ -547,7 +602,7 @@ mod tests {
     fn launch_resumes_under_strict_permissions_without_user_connectors() {
         let config = BackendConfig { user_mcp: false, permissions: Some(json!({ "enforce": "strict" })), env: IndexMap::from([("X".to_string(), "1".to_string())]), ..backend() };
         let declared = Permissions { mode: None, allow: Some(vec!["Read".into()]), deny: Some(vec!["WebFetch".into(), "Write".into()]), enforce: None };
-        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None };
+        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None, mcp: None };
         let (command, env) = launch_claude(&config, &invocation);
         let expected = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort", "high", "--resume", "s-2", "--setting-sources", "project", "--permission-mode", "manual", "--add-dir", "/scratch", "--strict-mcp-config", "--allowedTools", "Read Bash(burnex data *)", "--disallowedTools", "WebFetch Write"];
         assert_eq!(command, expected);
@@ -557,7 +612,7 @@ mod tests {
     #[test]
     fn other_backends_launch_with_the_prompt_where_they_read_it() {
         let config = |command: &str| BackendConfig { command: command.into(), default_model: None, ..backend() };
-        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch"), schema: None };
+        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None };
         let codex = launch("codex", &config("codex"), &invocation(Some("t-1"), true)).unwrap();
         assert_eq!(codex.command, ["codex", "exec", "resume", "t-1", "--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\"", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-c", "approval_policy=\"never\"", "-"]);
         assert!(codex.prompt_on_stdin);

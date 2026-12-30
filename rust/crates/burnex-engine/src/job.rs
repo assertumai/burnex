@@ -148,12 +148,25 @@ impl Engine<'_> {
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
         let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::new(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd))?, ..Trail::default() };
+        // Живые файлы публикации кладутся поверх дерева работы и возвращаются в каталог запуска, если работа их сменила.
+        let live = self.pipeline.publication.as_ref().map_or(&[][..], |publication| &publication.live_files[..]);
+        let worded = |error: anyhow::Error| error.downcast_ref::<burnex_base::Fault>().map_or_else(|| error.to_string(), |fault| fault.message.clone());
+        let snapshot = match burnex_lanes::live::sync_live_files(self.cwd, &cwd, live) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Ok(Outcome::failed(format!("живые файлы в рабочую директорию перенести не удалось: {}", worded(error)), "spawn_failed")),
+        };
         let outcome = self.run_attempts(job, declared, &job_dir, &cwd, pass, &mut trail);
         self.with_trees(|trees, context| {
             trees.completed.insert(job.id.clone(), Completed { dir: cwd.clone(), anchor: trail.last.clone() });
             trees.job_completed(context, job);
         })?;
-        outcome
+        let outcome = outcome?;
+        if let Err(error) = burnex_lanes::live::writeback_live_files(self.cwd, &cwd, &live.iter().collect::<Vec<_>>(), &snapshot) {
+            let detail = worded(error);
+            self.event(json!({ "kind": "job.errored", "job": job.id, "detail": detail }))?;
+            return Ok(Outcome::failed(format!("живые файлы вернуть в исходное дерево не удалось: {detail}"), "spawn_failed"));
+        }
+        Ok(outcome)
     }
 
     /// Служебное действие прогона вне работ: отказ записывается событием и прогон не останавливает.

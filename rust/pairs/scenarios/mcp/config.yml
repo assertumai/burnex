@@ -1,0 +1,6 @@
+version: 1
+plugins:
+  - burnex/backends/codex
+backends:
+  codex:
+    mcp: true

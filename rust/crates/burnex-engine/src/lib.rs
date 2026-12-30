@@ -88,9 +88,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if config.project.nested_repos.as_ref().is_some_and(|repos| !repos.is_empty()) {
         return Some("вложенные репозитории (project.nested_repos)".to_string());
     }
-    if pipeline.publication.as_ref().is_some_and(|publication| !publication.live_files.is_empty()) {
-        return Some("живые файлы публикации (live_files)".to_string());
-    }
     if !pipeline.secrets.is_empty() {
         return Some("секреты".to_string());
     }
@@ -156,8 +153,9 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
                         return at(&format!("output_schema у бэкенда {agent}"));
                     }
-                    if mcp.is_some() {
-                        return at("серверы MCP шага агента");
+                    // Серверы шага переводят в свои флаги claude и codex; отказ бэкенда, не знающего MCP, печатает движок.
+                    if mcp.as_ref().is_some_and(|servers| !servers.is_empty() && !(backend.mcp && matches!(agent.as_str(), "claude" | "codex"))) {
+                        return at(&format!("серверы MCP шага агента у бэкенда {agent}"));
                     }
                     if let Some(what) = profile_context.as_deref().and_then(uncollectable) {
                         return at(what);

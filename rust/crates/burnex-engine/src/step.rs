@@ -486,8 +486,10 @@ impl Engine<'_> {
         let raw: Map<String, Value> = fs::read_to_string(run.job_dir.join("data.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let key_fits = |key: &str| !key.is_empty() && key.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_' || sign == '-');
         let (data, rejected): (Vec<_>, Vec<_>) = raw.into_iter().filter(|(key, value)| value.is_string() && key_fits(key)).partition(|(key, _)| job.data.contains(key));
-        if !data.is_empty() {
-            self.state().records.get_mut(&job.id).map(|record| record["data"] = Value::Object(data.into_iter().collect()));
+        if !data.is_empty()
+            && let Some(record) = self.state().records.get_mut(&job.id)
+        {
+            record["data"] = Value::Object(data.into_iter().collect());
         }
         let (key, _) = rejected.first()?;
         let declared = if job.data.is_empty() { "объявленный состав пуст".to_string() } else { format!("объявлены {}", job.data.join(", ")) };

@@ -215,6 +215,7 @@ dependencies = [
  "burnex-base",
  "burnex-document",
  "burnex-journal",
+ "burnex-lanes",
  "getrandom 0.3.4",
  "indexmap",
  "regress",
