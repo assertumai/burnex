@@ -1,0 +1,275 @@
+//! Команды `lint`, `config` и `schema`: их исполняет Rust. Вызов, которого эта
+//! часть не умеет, уходит движку на Node: незнакомый флаг, пайплайн по адресу
+//! пакета, `config --pipeline`, проект с плагинами (их вклады знает только
+//! загрузчик плагинов движка), конфигурация, которая не разрешилась.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use burnex_base::units::{format_columns, format_duration, format_money, format_tokens, js_number};
+use burnex_document::config::merge::describe_source;
+use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, resolve_config};
+use burnex_document::expand::{ExpandOptions, expand_pipeline};
+use burnex_document::lint::{Diagnostic, LintOptions, Severity, adapters, has_errors, lint_pipeline, published_schemas};
+use burnex_document::packages::build_package_index;
+use serde_json::{Map, Value};
+
+const CONFIG_ERROR: i32 = 2;
+
+/// Разобранный вызов.
+pub enum Call {
+    Lint { target: Option<String>, inputs: Map<String, Value> },
+    Config { flags: Vec<(String, Value)> },
+    Schema { out: Option<String> },
+}
+
+/// Вызов, если Rust умеет исполнить его целиком; иначе `None`.
+pub fn parse(command: &str, args: &[String]) -> Option<Call> {
+    let mut positional = Vec::new();
+    let mut inputs = Map::new();
+    let mut flags = Vec::new();
+    let mut out = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, inline) = match arg.strip_prefix("--").map(|flag| flag.split_once('=')) {
+            Some(Some((name, value))) => (name, Some(value.to_string())),
+            Some(None) => (&arg[2..], None),
+            None if arg.starts_with('-') => return None,
+            None => {
+                positional.push(arg.clone());
+                continue;
+            }
+        };
+        let mut value = || inline.clone().or_else(|| rest.next().cloned());
+        match (command, name) {
+            ("lint", "input") => {
+                let pair = value()?;
+                let (key, text) = pair.split_once('=')?;
+                inputs.insert(key.to_string(), Value::String(text.to_string()));
+            }
+            ("config", "model" | "agent") => flags.push((format!("defaults.{name}"), Value::String(value()?))),
+            ("schema", "out") => out = Some(value()?),
+            _ => return None,
+        }
+    }
+    let mut positional = positional.into_iter();
+    let call = match command {
+        // Адрес `пакет:имя` и `burnex:имя` разрешает движок.
+        "lint" => {
+            let target = positional.next();
+            if target.as_ref().is_some_and(|target| target.contains(':') && !target.contains('/')) {
+                return None;
+            }
+            Call::Lint { target, inputs }
+        }
+        "config" => Call::Config { flags },
+        "schema" => Call::Schema { out },
+        _ => return None,
+    };
+    positional.next().is_none().then_some(call)
+}
+
+fn has_subdirs(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir()))
+}
+
+/// Участвуют ли в проекте плагины: ключ `plugins`, каталоги плагинов, патчи состава, плагины пакетов.
+fn has_plugins(resolved: &Resolved, cwd: &Path) -> bool {
+    let home = resolved.global_path.parent().unwrap_or(Path::new("")).to_path_buf();
+    let cabinet = cabinet_dir(cwd);
+    if !resolved.foreign_plugins.is_empty() || !resolved.shipped_plugins.is_empty() {
+        return true;
+    }
+    if [&home, &cabinet].iter().any(|dir| has_subdirs(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {
+        return true;
+    }
+    let index = build_package_index(Some(&cwd.to_string_lossy()), &resolved.global_path.to_string_lossy());
+    index.packages.iter().any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
+}
+
+fn format_diagnostic(diagnostic: &Diagnostic) -> Vec<String> {
+    let label = if diagnostic.severity == Severity::Error { "ошибка" } else { "предупреждение" };
+    let mut lines = vec![format!("{label}: {}", diagnostic.message)];
+    let location: Vec<&str> = [&diagnostic.file, &diagnostic.at].into_iter().flatten().map(String::as_str).collect();
+    if !location.is_empty() {
+        lines.push(format!("  где: {}", location.join(": ")));
+    }
+    if let Some(hint) = &diagnostic.hint {
+        lines.push(format!("  {hint}"));
+    }
+    lines
+}
+
+/// Корень поставки движка: каталог с `package.json` над его `bin.js`.
+fn engine_root(node_bin: Option<&Path>) -> Option<PathBuf> {
+    node_bin?.canonicalize().ok()?.ancestors().find(|dir| dir.join("package.json").is_file()).map(Path::to_path_buf)
+}
+
+fn lint(resolved: &Resolved, cwd: &Path, user_home: &Path, engine: &Path, target: Option<String>, inputs: &Map<String, Value>) -> i32 {
+    let legacy = !cwd.join(".burnex").exists() && cwd.join(".stepcast").exists();
+    let target = target.unwrap_or_else(|| if !cwd.join("burnex.yml").exists() && cwd.join("stepcast.yml").exists() { "stepcast.yml" } else { "burnex.yml" }.to_string());
+    let base = cwd.to_string_lossy();
+    let print = |diagnostic: &Diagnostic| format_diagnostic(diagnostic).iter().for_each(|line| println!("{line}"));
+    let expanded = match expand_pipeline(&ExpandOptions {
+        pipeline_path: &burnex_document::paths::resolve(&base, &target),
+        config: &resolved.config,
+        inputs,
+        engine_root: &engine.to_string_lossy(),
+        home: &user_home.to_string_lossy(),
+        project_root: None,
+    }) {
+        Ok(expanded) => expanded,
+        Err(fault) => {
+            print(&Diagnostic { severity: Severity::Error, message: fault.message, file: fault.file, at: fault.at, hint: fault.hint });
+            return CONFIG_ERROR;
+        }
+    };
+    let mut diagnostics = lint_pipeline(&expanded, &LintOptions { config: &resolved.config, cwd: Some(&base), adapters: &adapters(&resolved.shipped_plugins) });
+    if legacy {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            message: "кабинет проекта называется .stepcast/ — прежним именем; читается последний выпуск".to_string(),
+            file: Some(cwd.join(".stepcast").to_string_lossy().into_owned()),
+            at: None,
+            hint: Some("Переименуйте каталог: git mv .stepcast .burnex".to_string()),
+        });
+    }
+    diagnostics.iter().for_each(print);
+    let errors = diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).count();
+    let warnings = diagnostics.len() - errors;
+    if has_errors(&diagnostics) {
+        println!("{target}: ошибок {errors}, предупреждений {warnings}");
+        return CONFIG_ERROR;
+    }
+    println!("{}", if warnings == 0 { format!("ok: {target}") } else { format!("ok: {target} (предупреждений {warnings})") });
+    0
+}
+
+/// Значение так, как его печатает `String(value)` в JavaScript.
+fn js_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => js_number(number.as_f64().unwrap_or(f64::NAN)),
+        Value::Array(items) => items.iter().map(js_text).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+    }
+}
+
+fn describe_nested_repo(item: &Value) -> String {
+    let Some(raw) = item.as_object() else { return js_text(item) };
+    let word = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
+    let spec = raw.get("spec");
+    let parts: Vec<String> = [("check", word(raw.get("check"))), ("spec.dir", word(spec.and_then(|spec| spec.get("dir")))), ("spec.rules", word(spec.and_then(|spec| spec.get("rules")))), ("spec.tool", word(spec.and_then(|spec| spec.get("tool")))), ("spec.check", word(spec.and_then(|spec| spec.get("check"))))]
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name}: {}", value?)))
+        .collect();
+    let dir = word(raw.get("dir")).unwrap_or_else(|| "?".to_string());
+    if parts.is_empty() { dir } else { format!("{dir} ({})", parts.join(", ")) }
+}
+
+fn render_value(path: &str, value: Option<&Value>) -> String {
+    let Some(value) = value else { return "undefined".to_string() };
+    if let Some(number) = value.as_f64() {
+        // Перечни ключей — те же, что у отчёта прежнего движка.
+        match path {
+            "limits.tokens" | "context.inline_threshold" | "context.max_tokens" | "context.note_max_tokens" => return format_tokens(number),
+            "runs.keep" | "defaults.step_timeout" | "defaults.stall_timeout" | "defaults.max_wait" | "limits.wallclock" => return format_duration(number),
+            "limits.cost" => return format_money(number),
+            _ => {}
+        }
+    }
+    if let Some(items) = value.as_array() {
+        let joined = |separator: &str| items.iter().map(js_text).collect::<Vec<_>>().join(separator);
+        return match path {
+            "project.tools" | "project.edit_paths" => joined(", "),
+            "project.nested_repos" => items.iter().map(describe_nested_repo).collect::<Vec<_>>().join(", "),
+            _ if path.starts_with("runners.") => joined(if path.ends_with(".command") { " " } else { ", " }),
+            _ => format!("{} шаблонов", items.len()),
+        };
+    }
+    js_text(value)
+}
+
+/// Действующая конфигурация: ключ, значение, источник.
+pub fn config_report(resolved: &Resolved) -> Vec<String> {
+    let merged = &resolved.merged;
+    let mut paths: Vec<&String> = merged.provenance.keys().collect();
+    paths.sort();
+    let rows: Vec<Vec<String>> = paths
+        .into_iter()
+        .map(|path| match merged.deny_contributions.get(path) {
+            Some(contributions) => {
+                let breakdown: Vec<String> = contributions.iter().map(|item| format!("{} ({})", describe_source(&item.source), item.patterns.len())).collect();
+                let total: usize = contributions.iter().map(|item| item.patterns.len()).sum();
+                vec![path.clone(), format!("{total} шаблонов"), breakdown.join(" + ")]
+            }
+            None => vec![path.clone(), render_value(path, merged.values.get(path)), merged.provenance.get(path).map(describe_source).unwrap_or_default()],
+        })
+        .collect();
+    format_columns(&rows)
+}
+
+fn schema(cwd: &Path, out: Option<String>) -> Result<i32> {
+    let dir = match out {
+        Some(out) => PathBuf::from(burnex_document::paths::resolve(&cwd.to_string_lossy(), &out)),
+        None => cabinet_dir(cwd).join("schema"),
+    };
+    std::fs::create_dir_all(&dir)?;
+    for name in ["pipeline", "job"] {
+        let path = dir.join(format!("{name}.schema.json"));
+        std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&published_schemas()[name])?))?;
+        println!("записано: {}", path.display());
+    }
+    println!("плагинных предикатов и видов шага нет: схема совпадает с поставляемой пакетом");
+    Ok(0)
+}
+
+/// Исполнить вызов. `None` — команду ведёт движок.
+pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Option<i32>> {
+    let cwd = std::env::current_dir()?;
+    let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let flags = match &call {
+        Call::Config { flags } => flags.clone(),
+        _ => Vec::new(),
+    };
+    let options = ResolveOptions { cwd: cwd.clone(), home: user_home.clone(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() };
+    let Ok(resolved) = resolve_config(&options) else { return Ok(None) };
+    if has_plugins(&resolved, &cwd) {
+        return Ok(None);
+    }
+    match call {
+        Call::Lint { target, inputs } => {
+            let Some(engine) = engine_root(node_bin) else { return Ok(None) };
+            Ok(Some(lint(&resolved, &cwd, &user_home, &engine, target, &inputs)))
+        }
+        Call::Config { .. } => {
+            config_report(&resolved).iter().for_each(|line| println!("{line}"));
+            Ok(Some(0))
+        }
+        Call::Schema { out } => schema(&cwd, out).map(Some),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn rust_takes_only_the_calls_it_can_finish() {
+        assert!(matches!(parse("lint", &words(&[])), Some(Call::Lint { target: None, .. })));
+        assert!(matches!(parse("lint", &words(&["a.yml", "--input", "who=все", "--input=n=1"])), Some(Call::Lint { target: Some(_), inputs }) if inputs.len() == 2));
+        assert!(matches!(parse("lint", &words(&["./dir:x/a.yml"])), Some(Call::Lint { .. })));
+        assert!(matches!(parse("config", &words(&["--model", "opus"])), Some(Call::Config { flags }) if flags[0].0 == "defaults.model"));
+        assert!(matches!(parse("schema", &words(&["--out=dir"])), Some(Call::Schema { out: Some(_) })));
+        // Адрес пакета, раскрытие пайплайна в отчёте, справка и лишние слова — движку.
+        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec![])] {
+            assert!(parse(command, &words(&args)).is_none(), "{command} {args:?}");
+        }
+    }
+}

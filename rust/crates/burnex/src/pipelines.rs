@@ -1,5 +1,5 @@
-//! Встроенный пакет «пайплайны» переходного периода: чтение прогонов ведёт Rust
-//! (`runs.rs`), остальные команды исполняет нынешний движок на Node. Пакет остаётся отключаемым, как любой другой.
+//! Встроенный пакет «пайплайны» переходного периода: чтение прогонов (`runs.rs`) и
+//! проверки `lint`, `config`, `schema` (`checks.rs`) ведёт Rust, остальные команды исполняет нынешний движок на Node. Пакет остаётся отключаемым, как любой другой.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -41,6 +41,11 @@ impl Builtin for Pipelines {
         // Чтение прогонов ведёт Rust; остальное и то, чего он не умеет, — движок.
         if let Some(call) = crate::runs::parse(command, args) {
             return crate::runs::run(&kernel.paths.home, call);
+        }
+        if let Some(call) = crate::checks::parse(command, args)
+            && let Some(code) = crate::checks::run(&kernel.paths.home, self.node_bin.as_deref(), call)?
+        {
+            return Ok(code);
         }
         let Some(bin) = &self.node_bin else {
             bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");

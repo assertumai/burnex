@@ -149,6 +149,7 @@ name = "burnex"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "burnex-base",
  "burnex-document",
  "burnex-journal",
  "burnex-kernel",

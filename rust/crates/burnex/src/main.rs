@@ -1,5 +1,6 @@
 //! Исполняемый файл Burnex: собирает ядро и встроенные пакеты, разбирает команды ядра.
 
+mod checks;
 mod connection;
 mod develop;
 mod marketplace;

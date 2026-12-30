@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
 burnex-document = { path = "../burnex-document" }
 burnex-journal = { path = "../burnex-journal" }
 burnex-kernel = { path = "../burnex-kernel" }
