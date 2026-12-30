@@ -19,6 +19,8 @@ use crate::{Engine, document, make_dir};
 /// В каких обстоятельствах идут шаги работы.
 pub(crate) struct JobRun<'j> {
     pub job: &'j Job,
+    /// Определение работы до позднего раскрытия: на нём держится ключ шага.
+    pub declared: &'j Job,
     pub job_dir: PathBuf,
     /// Рабочая директория работы.
     pub cwd: PathBuf,
@@ -39,6 +41,10 @@ pub(crate) struct Trail {
     start: Option<Anchor>,
     /// Последнее снятое состояние.
     pub last: Option<Anchor>,
+    /// Структурированный выход последнего шага, который его дал: шаг и значение.
+    pub structured: Option<(String, Value)>,
+    /// Выход шага, названного `output.from` работы.
+    pub structured_from: Option<Value>,
 }
 
 impl Trail {
@@ -103,8 +109,8 @@ impl Engine<'_> {
     }
 
     /// Исполнить работу. Ошибка самого исполнителя — отказ работы, а не прогона.
-    pub(crate) fn execute(&self, job: &Job, pass: Option<&Pass>) -> Result<Outcome> {
-        let outcome = self.run_job(job, pass);
+    pub(crate) fn execute(&self, job: &Job, pass: Option<&Pass>, jobs: &Value) -> Result<Outcome> {
+        let outcome = self.run_job(job, pass, jobs);
         self.with_trees(|trees, _| trees.end(&job.id))?;
         match outcome {
             Ok(outcome) => Ok(outcome),
@@ -116,7 +122,8 @@ impl Engine<'_> {
         }
     }
 
-    fn run_job(&self, job: &Job, pass: Option<&Pass>) -> Result<Outcome> {
+    fn run_job(&self, declared: &Job, pass: Option<&Pass>, jobs: &Value) -> Result<Outcome> {
+        let job = declared;
         let job_dir = self.job_dir(&job.id);
         let reseed = pass.filter(|pass| pass.iteration > 1).and_then(|pass| self.loop_reseed(job, pass));
         let placed = self.with_trees(|trees, context| trees.place(context, job, reseed.as_ref().map(|(source, dir)| (source.as_str(), dir.as_path()))))?;
@@ -127,11 +134,19 @@ impl Engine<'_> {
         let cwd = placement.dir;
         self.update_record(&job.id, |record| record["workspace"] = placement.record);
         self.refresh("running")?;
+        // Отложенные подстановки раскрываются после подготовки дерева: его путь входит в область как `run.workspace`.
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let scope = json!({ "id": self.run_id, "dir": text(&self.run_dir), "workspace": text(&cwd), "scratch": text(&job_dir.join("scratch")) });
+        let resolved = match crate::late::resolve_late(declared, jobs, scope, &json!(declared.env)) {
+            Ok(resolved) => resolved,
+            Err(detail) => return Ok(Outcome::failed(format!("подстановку раскрыть не удалось: {detail}"), "spawn_failed")),
+        };
+        let job = &resolved;
         atomic_write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
         let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::new(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd))?, ..Trail::default() };
-        let outcome = self.run_attempts(job, &job_dir, &cwd, pass, &mut trail);
+        let outcome = self.run_attempts(job, declared, &job_dir, &cwd, pass, &mut trail);
         self.with_trees(|trees, context| {
             trees.completed.insert(job.id.clone(), Completed { dir: cwd.clone(), anchor: trail.last.clone() });
             trees.job_completed(context, job);
@@ -164,10 +179,10 @@ impl Engine<'_> {
     }
 
     /// Попытки работы: отказ повторяется с дерева, каким оно было до первого шага.
-    fn run_attempts(&self, job: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
+    fn run_attempts(&self, job: &Job, declared: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
         let limit = job.attempts.max.0 as u32;
         let started = std::time::Instant::now();
-        let run = |attempt| JobRun { job, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass, started };
+        let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass, started };
         if limit <= 1 {
             return self.run_iterations(run(None), trail);
         }
@@ -245,7 +260,7 @@ impl Engine<'_> {
             // Проверки цикла видят окружение работы, без шага.
             let (env, _) = self.step_env(&run, None, None, 1);
             let timeout = std::time::Duration::from_millis(self.config.defaults.step_timeout_ms.0 as u64);
-            let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed: None, dir: &run.job_dir, attempt: 1, timeout, calls: &mut script_calls };
+            let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed: None, dir: &run.job_dir, attempt: 1, timeout, calls: &mut script_calls, structured: None };
             let results = self.evaluate(&until.check, check)?;
             let passed = results.iter().all(|result| result["passed"] == true || result["hard"] == false);
             self.event(json!({ "kind": "iteration.finished", "job": job.id, "iteration": iteration, "passed": passed }))?;
@@ -270,8 +285,15 @@ impl Engine<'_> {
             trail.start = start;
         }
         let mut steps: Vec<Value> = Vec::new();
+        (trail.structured, trail.structured_from) = (None, None);
         for step in &job.steps {
             let done = self.run_step(run, step, &mut steps, trail)?;
+            if let Some((from, value)) = &trail.structured
+                && job.output.as_ref().is_some_and(|output| output.from.as_ref() == Some(from))
+                && from == &step.common.id
+            {
+                trail.structured_from = Some(value.clone());
+            }
             let detail = || format!("шаг {}: {}", step.common.id, done.reason.clone().unwrap_or_default());
             match done.status {
                 "violation" => return Ok(Outcome { status: "failed", reason: done.reason, terminal: true, ..Outcome::default() }),
@@ -283,10 +305,24 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        if job.until.is_some() {
-            return Ok(Outcome::success());
+        if job.until.is_none()
+            && let Some(unpublished) = self.unpublished_outputs(job)
+        {
+            return Ok(unpublished);
         }
-        Ok(self.unpublished_outputs(job).unwrap_or_else(Outcome::success))
+        // Выход работы: результат названного шага либо последний структурированный выход.
+        let published = job.output.as_ref().and_then(|_| trail.structured_from.clone().or_else(|| trail.structured.as_ref().map(|(_, value)| value.clone())));
+        let Some(published) = published else { return Ok(Outcome::success()) };
+        let path = self.run_dir.join("artifacts").join(format!("{}.json", job.id));
+        atomic_write(&path, &document(&published))?;
+        let path = path.to_string_lossy().into_owned();
+        {
+            let mut state = self.state();
+            state.outputs.retain(|(owner, ..)| owner != &job.id);
+            state.outputs.push((job.id.clone(), path.clone(), published.clone()));
+        }
+        self.update_record(&job.id, |record| record["output"] = json!(path));
+        Ok(Outcome { output: Some(published), ..Outcome::success() })
     }
 
     /// Отказ работы, не опубликовавшей объявленный выход.

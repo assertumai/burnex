@@ -17,7 +17,7 @@ use burnex_document::graph::execution_order;
 use burnex_document::lock::{job_lock_hash, parse_lock, step_key};
 use burnex_document::model::{ExpandedPipeline, Job, Step, StepBody};
 use burnex_journal::short_run_id;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::anchor::{Anchor, Anchorer, Kind};
 use crate::graph_of;
@@ -153,7 +153,14 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         return Some(what);
     }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
+    // Значения подстановок и выходы работ движок переносит из исходного прогона; исполнитель этого не умеет.
+    if expanded.substitutions.values().flatten().any(|item| item.deferred) {
+        return Some("возобновление пайплайна с подстановками, раскрываемыми в ходе прогона (${jobs.…})".to_string());
+    }
     for item in &pipeline.jobs {
+        if item.output.is_some() {
+            return job("работа публикует выход (output)", item);
+        }
         // Решение, не применённое прошлым прогоном, движок переносит в новый; исполнитель этого не умеет.
         if item.steps.iter().any(|step| matches!(step.body, StepBody::Plugin { .. })) {
             return job("есть шаг decision", item);
@@ -486,7 +493,7 @@ impl Question<'_> {
             StepBody::Agent { agent, .. } => self.config.backends.get(agent).map(|backend| backend.command.as_str()),
             _ => None,
         };
-        let key = step_key(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), backend_command, self.engine_root);
+        let key = step_key(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), backend_command, &json!([]), self.engine_root);
         let key_changed = previous["key"].as_str() != Some(&key);
         let nothing = HashSet::new();
         let touched = tree.touched(self.job, self.produced_after.unwrap_or(&nothing));

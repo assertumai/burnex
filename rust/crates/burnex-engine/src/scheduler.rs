@@ -29,6 +29,8 @@ pub(crate) struct Outcome {
     pub last_check: Option<Vec<Value>>,
     /// Отказ, который повтор работы не исправит.
     pub terminal: bool,
+    /// Выход работы, опубликованный её `output`.
+    pub output: Option<Value>,
 }
 
 impl Outcome {
@@ -153,7 +155,11 @@ impl<'a> Scheduler<'_, 'a> {
     }
 
     fn job_entry(outcome: &Outcome) -> Value {
-        json!({ "status": outcome.status })
+        let mut entry = json!({ "status": outcome.status });
+        if let Some(output) = outcome.output.as_ref().filter(|_| outcome.status == "success") {
+            entry["output"] = output.clone();
+        }
+        entry
     }
 
     fn condition_scope(&self, job: Option<&str>) -> Value {
@@ -315,7 +321,8 @@ impl<'a> Scheduler<'_, 'a> {
                     engine.begin_job(job)?;
                     running.insert(&job.id, shared_tree_of(job));
                     let sender = sender.clone();
-                    scope.spawn(move || drop(sender.send((job, engine.execute(job, pass.as_ref())))));
+                    let jobs = self.condition_scope(Some(&job.id))["jobs"].take();
+                    scope.spawn(move || drop(sender.send((job, engine.execute(job, pass.as_ref(), &jobs)))));
                 }
                 if running.is_empty() {
                     break;

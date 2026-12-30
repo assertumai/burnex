@@ -14,6 +14,8 @@ pub(crate) struct Sources<'a> {
     pub workspace: &'a Path,
     /// Уровни по порядку: имя уровня и его записи.
     pub levels: Vec<(&'static str, &'a [ContextEntry])>,
+    /// Выходы работ выше по графу: путь артефакта и его текст.
+    pub upstream: Vec<(String, String)>,
     pub exclude: &'a [String],
     pub deny: &'a [String],
     pub inline_threshold: f64,
@@ -156,6 +158,12 @@ fn strength(mode: &str, tokens: f64, inline_threshold: f64) -> u8 {
 pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<Assembled> {
     let mut items: Vec<Item> = Vec::new();
     let mut denied_keys: HashSet<PathBuf> = HashSet::new();
+    for (path, content) in &sources.upstream {
+        if items.iter().any(|item| item.path.as_deref() == Some(path.as_str())) {
+            continue;
+        }
+        items.push(Item { origin: "upstream", origins: vec!["upstream"], path: Some(path.clone()), content: content.clone(), tokens: estimate_tokens(content), pinned: false, inline: true });
+    }
     for (origin, entries) in &sources.levels {
         for entry in *entries {
             let (pattern, mode, required) = match entry {
@@ -223,7 +231,7 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
     let mut last_origin = None;
     for item in &items {
         if last_origin != Some(item.origin) {
-            blocks.push(format!("## {}", match item.origin { "pipeline" => "Контекст пайплайна", "job" => "Контекст работы", _ => "Контекст шага" }));
+            blocks.push(format!("## {}", match item.origin { "upstream" => "Результаты предыдущих работ", "pipeline" => "Контекст пайплайна", "job" => "Контекст работы", _ => "Контекст шага" }));
             last_origin = Some(item.origin);
         }
         blocks.push(match &item.path {

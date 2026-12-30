@@ -135,7 +135,7 @@ impl Engine<'_> {
             // Отмену прогона движок записывает отказом исполнителя вида шага: попытка failed, шаг canceled.
             let reason = "Исполнитель вида шага decision отказал: прогон отменён";
             atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [] })))?;
-            return Ok(Performed { status: "canceled", reason: Some(reason.to_string()), cause: "canceled", attempts: attempt("failed", Some(reason)), number: 1, extra: vec![plugin_step], exceeded: None });
+            return Ok(Performed { status: "canceled", reason: Some(reason.to_string()), cause: "canceled", attempts: attempt("failed", Some(reason)), number: 1, extra: vec![plugin_step], exceeded: None, structured: None });
         };
 
         let mut applied = json!({ "kind": "decision.applied", "wait_id": wait_id, "job": job_id, "step": step_id, "outcome": decision["outcome"], "effect": decision["effect"], "by": by });
@@ -156,12 +156,12 @@ impl Engine<'_> {
             atomic_write(&dir.join("output.json"), &document(&decision))?;
             atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [{ "predicate": "exit_code", "passed": true, "hard": true, "expected": 0, "actual": 0 }] })))?;
             let exceeded = self.exceeded(run, Some((step, started)));
-            return Ok(Performed { status: "success", reason: None, cause: "", attempts: attempt("success", None), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded });
+            return Ok(Performed { status: "success", reason: None, cause: "", attempts: attempt("success", None), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded, structured: None });
         }
         // Отклонение останавливает прогон целиком.
         self.cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
         let reason = format!("решение пользователя: отклонено — {}", decision["reason"].as_str().unwrap_or_default());
         atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [] })))?;
-        Ok(Performed { status: "canceled", reason: Some(reason.clone()), cause: "canceled", attempts: attempt("canceled", Some(&reason)), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded: None })
+        Ok(Performed { status: "canceled", reason: Some(reason.clone()), cause: "canceled", attempts: attempt("canceled", Some(&reason)), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded: None, structured: None })
     }
 }

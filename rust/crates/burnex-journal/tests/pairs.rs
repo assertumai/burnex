@@ -236,7 +236,8 @@ fn collect(run_dir: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BTreeMa
         let content = fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&content);
         let value = if name.ends_with(".json") {
-            norm.value(serde_json::from_str(&text).unwrap_or_else(|error| panic!("{relative}: не JSON: {error}")))
+            // Файл выхода пишет скрипт сценария: негодный JSON сверяется как текст.
+            serde_json::from_str(&text).map_or_else(|_| Value::String(norm.text(&text)), |value| norm.value(value))
         } else if name.ends_with(".ndjson") || name.ends_with(".jsonl") {
             Value::Array(text.lines().filter(|line| !line.trim().is_empty()).map(|line| norm.value(serde_json::from_str(line).unwrap())).collect())
         } else if name.ends_with(".yml") {

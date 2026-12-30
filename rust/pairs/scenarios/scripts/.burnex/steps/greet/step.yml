@@ -1,0 +1,11 @@
+version: 1
+kind: step
+name: greet
+description: Приветствие
+file: ./greet.sh
+params:
+  type: object
+  required: [who]
+  properties:
+    who: { type: string }
+    loud: { type: boolean, default: false }

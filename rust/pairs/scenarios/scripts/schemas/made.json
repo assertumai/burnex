@@ -1,0 +1,1 @@
+{ "type": "object", "required": ["slug"], "properties": { "slug": { "type": "string" } }, "additionalProperties": true }

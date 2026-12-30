@@ -11,6 +11,7 @@ mod backend;
 mod context;
 mod decision;
 mod job;
+mod late;
 mod prices;
 mod process;
 pub mod resume;
@@ -92,9 +93,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if !pipeline.secrets.is_empty() {
         return Some("секреты".to_string());
     }
-    if expanded.substitutions.values().flatten().any(|item| item.deferred) {
-        return Some("подстановки, раскрываемые в ходе прогона (${jobs.…})".to_string());
-    }
     // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
     let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some());
     // Денежный потолок при бэкенде, который цену не сообщает, движок сопровождает прогнозом и предупреждениями.
@@ -117,9 +115,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
         if agentic && limited(&job.budget) {
             return at("потолок окна лимитов (budget.rate_limit)");
-        }
-        if job.output.is_some() {
-            return at("выход работы (output)");
         }
         // Следующей итерации агент получает заметку о непрошедшей проверке — это сборка контекста.
         if agentic && job.until.is_some() {
@@ -191,10 +186,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         return at("проверки и повторы у шага decision");
                     }
                 }
+                StepBody::Script { .. } => {}
                 other => return at(&format!("шаг вида {}", other.kind())),
-            }
-            if matches!(&step.body, StepBody::Run { output_schema_path: Some(_), .. }) {
-                return at("output_schema командного шага");
             }
         }
     }
@@ -283,6 +276,8 @@ pub(crate) struct State<'a> {
     pub reported_denials: HashSet<String>,
     /// Диалоги, уже получившие контекст пайплайна и работы.
     pub context_sent: HashSet<String>,
+    /// Выходы завершившихся работ: работа, путь артефакта, значение.
+    pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
     /// Отрезки ожидания решения: в бюджет времени они не входят.
@@ -615,7 +610,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;

@@ -289,7 +289,18 @@ impl Engine<'_> {
             let noted = if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
             let own: Vec<ContextEntry> = noted.into_iter().map(|text| ContextEntry::Text { text }).chain(common.context.iter().cloned()).collect();
             let levels = if common.context_inherit { vec![("pipeline", if first { &self.pipeline.context[..] } else { &[] }), ("job", if first { &run.job.context[..] } else { &[] }), ("step", &own[..])] } else { vec![("step", &own[..])] };
-            let sources = context::Sources { workspace: &run.cwd, levels, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0 };
+            // Выходы работ выше по графу диалог получает вместе с контекстом работы.
+            let upstream: Vec<(String, String)> = if first {
+                let selected = &run.job.context_upstream;
+                self.upstream_outputs(job_id).into_iter().filter(|(owner, ..)| match selected.as_ref() {
+                    Value::String(mode) => mode == "all",
+                    Value::Array(names) => names.iter().any(|name| name.as_str() == Some(owner)),
+                    _ => true,
+                }).map(|(_, path, value)| (path, serde_json::to_string_pretty(&value).unwrap_or_default())).collect()
+            } else {
+                Vec::new()
+            };
+            let sources = context::Sources { workspace: &run.cwd, levels, upstream, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0 };
             let mut note = |note: context::Note| match note {
                 context::Note::Denied(path, pattern) => self.event(json!({ "kind": "context.denied", "job": job_id, "step": step_id, "path": path, "pattern": pattern })),
                 context::Note::Downgraded(path, tokens) => self.event(json!({ "kind": "context.downgraded", "job": job_id, "step": step_id, "path": path, "tokens": Num(tokens) })),
@@ -392,7 +403,7 @@ impl Engine<'_> {
                 _ => {
                     let check_env = self.step_env(run, Some(step), Some(step_dir), 1).0;
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
-                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls };
+                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: None };
                     self.evaluate_step(&common.expect, check)?
                 }
             };
@@ -458,7 +469,7 @@ impl Engine<'_> {
         }
         // Шаг, остановленный отказом бэкенда, записывается без наблюдений вызова — как у движка.
         if refused.is_some() {
-            return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded });
+            return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None });
         }
         if !last.observed.is_empty() {
             extra.push(("observed_inputs", json!(last.observed.iter().map(|path| String::from_utf16_lossy(path)).collect::<Vec<_>>())));
@@ -466,7 +477,7 @@ impl Engine<'_> {
         if let Some(init) = last.init {
             extra.push(("backend_init", init));
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded })
+        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None })
     }
 }
 

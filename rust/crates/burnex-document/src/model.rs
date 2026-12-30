@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use burnex_base::units::Num;
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::interpolate::Substitution;
@@ -23,7 +23,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,7 +40,7 @@ pub struct Workspace {
     pub tree: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFile {
     pub path: String,
@@ -48,7 +48,7 @@ pub struct LiveFile {
     pub commit_on_success: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Publication {
     pub source: String,
@@ -56,7 +56,7 @@ pub struct Publication {
     pub live_files: Vec<LiveFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,7 +74,7 @@ pub struct Budget {
     pub declared_on_exceed: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum KnowledgeSelector {
     Index,
@@ -82,7 +82,7 @@ pub enum KnowledgeSelector {
     Id { id: Vec<String> },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContextEntry {
     Path {
@@ -105,7 +105,7 @@ pub enum ContextEntry {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedScript {
     pub absolute_path: String,
@@ -121,7 +121,7 @@ pub struct ResolvedScript {
 
 /// Почему скрипт или переиспользуемый шаг не разрешён. Не отказ раскрытия:
 /// диагностику даёт `lint`, а прогон отказывает шагу названно.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum ScriptUnresolved {
     FileNotFound {
@@ -174,14 +174,14 @@ pub enum ScriptUnresolved {
 }
 
 /// Скрипт: разрешённый либо причина, почему не вышло.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScriptOutcome {
     Resolved(ResolvedScript),
     Unresolved(ScriptUnresolved),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Predicate {
     ExitCode {
@@ -221,7 +221,7 @@ pub enum Predicate {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EscalationStep {
     pub include_failure: bool,
@@ -229,18 +229,18 @@ pub struct EscalationStep {
     pub model: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attempts {
     pub max: Num,
     pub escalation: Vec<EscalationStep>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobAttempts {
     pub max: Num,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepCommon {
     pub id: String,
@@ -268,7 +268,7 @@ pub struct StepCommon {
 /// Объявление MCP-серверов: имя → описание как в документе.
 pub type McpServers = IndexMap<String, Value>;
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Permissions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -280,14 +280,14 @@ pub struct Permissions {
     pub enforce: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnFail {
     pub analyze: String,
     pub prompt: String,
 }
 
 /// Происхождение шага `uses`: что было написано и чем разрешилось.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsesOrigin {
     pub name: String,
@@ -307,14 +307,14 @@ pub struct UsesOrigin {
     pub params_schema: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImplementerRef {
     pub job: String,
     pub step: String,
 }
 
 /// Участник стратегии, уже раскрытый в агента.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Participant {
     pub id: String,
@@ -326,7 +326,7 @@ pub struct Participant {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Профиль объявлен в `profiles` стратегии, а не в настройках.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub local_profile: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_context: Option<Vec<ContextEntry>>,
@@ -339,7 +339,7 @@ pub struct Participant {
 }
 
 /// Откуда пришла стратегия.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StrategyOrigin {
     /// Значение ключа шага — имя либо путь, как написано.
     #[serde(rename = "ref")]
@@ -354,7 +354,7 @@ pub struct StrategyOrigin {
     pub fingerprint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum StrategyUnresolved {
     NotFound {
@@ -374,7 +374,7 @@ pub enum StrategyUnresolved {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum StepBody {
     #[serde(rename_all = "camelCase")]
@@ -496,7 +496,7 @@ impl StepBody {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     #[serde(flatten)]
     pub common: StepCommon,
@@ -504,7 +504,7 @@ pub struct Step {
     pub body: StepBody,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,14 +513,14 @@ pub struct JobOutput {
     pub schema_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Until {
     pub max_iterations: Num,
     pub check: Vec<Predicate>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
     pub id: String,
@@ -566,7 +566,7 @@ pub struct Job {
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleTrigger {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cron: Option<String>,
@@ -574,12 +574,12 @@ pub struct ScheduleTrigger {
     pub timezone: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Triggers {
     pub schedule: Vec<ScheduleTrigger>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretDeclaration {
     pub name: String,
     pub provider: String,
@@ -588,7 +588,7 @@ pub struct SecretDeclaration {
     pub params: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Loop {
     pub id: String,
@@ -633,7 +633,7 @@ pub struct Pipeline {
 }
 
 /// Звено цепочки, давшее агента шага.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentOrigin {
     pub layer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -643,7 +643,7 @@ pub struct AgentOrigin {
 }
 
 /// Явная модель документа, отброшенная как чужая агенту пользователя.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DroppedModel {
     pub model: String,
     pub layer: String,
@@ -651,7 +651,7 @@ pub struct DroppedModel {
 
 /// Звено цепочки, давшее модель или effort шага. Поля — по слою:
 /// `tier` несёт бэкенд, уровень и слой уровня, запись пользователя — файл.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChoiceOrigin {
     pub layer: String,
@@ -663,7 +663,7 @@ pub struct ChoiceOrigin {
     pub tier_layer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub fallback: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dropped: Option<DroppedModel>,
@@ -671,7 +671,7 @@ pub struct ChoiceOrigin {
     pub profile: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEntryReason {
     Lost { to: String, policy: crate::config::typed::AgentPolicy },
@@ -684,7 +684,7 @@ pub enum AgentEntryReason {
 }
 
 /// Запись выбора пользователя, не повлиявшая ни на один шаг, и причина.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnusedAgentEntry {
     pub key: String,
     pub kind: String,

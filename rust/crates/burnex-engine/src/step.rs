@@ -72,6 +72,43 @@ fn glob_matches(glob: &str, path: &str) -> bool {
     step(&glob.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
 }
 
+/// Разобрать JSON; отказ звучит как у `JSON.parse` движка V8 — в объёме частых случаев:
+/// пустой текст и неожиданный знак. Остальные отказы называют знак по месту, где встал разбор.
+pub(crate) fn parse_json(text: &str) -> std::result::Result<Value, String> {
+    let error = match serde_json::from_str::<Value>(text) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    // Место отказа: строка и столбец разбора, пересчитанные в знаки.
+    let line_start: usize = text.split_inclusive('\n').take(error.line().saturating_sub(1)).map(|line| line.encode_utf16().count()).sum();
+    let before = text.split_inclusive('\n').nth(error.line().saturating_sub(1)).unwrap_or_default();
+    let column = before.char_indices().take_while(|(offset, _)| *offset < error.column().saturating_sub(1)).map(|(_, char)| char.len_utf16()).sum::<usize>();
+    let position = line_start + column;
+    if error.is_eof() || position >= units.len() {
+        return Err("Unexpected end of JSON input".to_string());
+    }
+    let token = char::decode_utf16(units[position..].iter().copied()).next().and_then(|unit| unit.ok()).unwrap_or('\u{fffd}');
+    const AROUND: usize = 10;
+    let shown = if units.len() <= AROUND * 2 {
+        format!("\"{text}\"")
+    } else {
+        let (from, to) = (position.saturating_sub(AROUND), (position + AROUND).min(units.len()));
+        format!("{}\"{}\"{}", if from > 0 { "..." } else { "" }, String::from_utf16_lossy(&units[from..to]), if to < units.len() { "..." } else { "" })
+    };
+    Err(format!("Unexpected token '{token}', {shown} is not valid JSON"))
+}
+
+/// Замечания схемы из файла к значению, как их пишет движок; `None` — значение проходит.
+pub(crate) fn schema_remarks(path: &Path, value: &Value) -> Option<String> {
+    let schema: Value = match fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())) {
+        Ok(schema) => schema,
+        Err(error) => return Some(format!("Не удалось прочитать схему {}: {error}", path.display())),
+    };
+    let remarks = burnex_document::ajv::validate(&schema, value);
+    (!remarks.is_empty()).then(|| remarks.iter().map(|remark| format!("{}: {}", if remark.path.is_empty() { "/" } else { &remark.path }, remark.message)).collect::<Vec<_>>().join("\n"))
+}
+
 /// Чем кончились попытки шага.
 pub(crate) struct Performed {
     pub status: &'static str,
@@ -84,6 +121,8 @@ pub(crate) struct Performed {
     pub extra: Vec<(&'static str, Value)>,
     /// Потолок, перейдённый по ходу шага.
     pub exceeded: Option<Exceeded>,
+    /// Структурированный выход шага: разобранный stdout либо файл выхода скрипта.
+    pub structured: Option<Value>,
 }
 
 /// Где исполняется шаг.
@@ -113,6 +152,8 @@ pub(crate) struct Check<'c> {
     pub timeout: Duration,
     /// Сквозной счётчик вызовов предиката `script`.
     pub calls: &'c mut u32,
+    /// Структурированный выход шага, если он есть.
+    pub structured: Option<&'c Value>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -209,11 +250,22 @@ impl Engine<'_> {
         injected.push(("WORKSPACE", text(&run.cwd)));
         injected.push(("ARTIFACTS", text(&self.run_dir.join("artifacts"))));
         injected.push(("SCRATCH", text(&run.job_dir.join("scratch"))));
-        if let Some(Step { body: StepBody::Run { skip_exit_code, .. }, .. }) = step {
-            if let Some(code) = skip_exit_code {
-                injected.push(("SKIP_EXIT_CODE", js_number(code.0)));
+        match (step, step_dir) {
+            (Some(Step { body: StepBody::Run { skip_exit_code, .. }, .. }), _) => {
+                if let Some(code) = skip_exit_code {
+                    injected.push(("SKIP_EXIT_CODE", js_number(code.0)));
+                }
+                injected.push(("JOB_OUTPUTS", text(&run.job_dir.join("outputs.env"))));
             }
-            injected.push(("JOB_OUTPUTS", text(&run.job_dir.join("outputs.env"))));
+            // Шаг `script` публикует через свой контракт: файлы входа и выхода.
+            (Some(Step { body: StepBody::Script { skip_exit_code, .. }, .. }), Some(step_dir)) => {
+                injected.push(("INPUT", text(&step_dir.join("input.json"))));
+                injected.push(("OUTPUT", text(&step_dir.join("output.json"))));
+                if let Some(code) = skip_exit_code {
+                    injected.push(("SKIP_EXIT_CODE", js_number(code.0)));
+                }
+            }
+            _ => {}
         }
         // Переменные движка идут под обоими именами: нынешним и прежним.
         for (name, value) in injected {
@@ -278,9 +330,9 @@ impl Engine<'_> {
 
         let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started };
         // Шаг, перед которым потолок уже перейдён, не запускается.
-        let Performed { status, reason, cause, attempts, number, extra, exceeded } = match (self.exceeded(run, Some((step, started))), &step.body) {
-            (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found) },
-            (None, StepBody::Run { .. }) => self.perform_run(&place)?,
+        let Performed { status, reason, cause, attempts, number, extra, exceeded, structured } = match (self.exceeded(run, Some((step, started))), &step.body) {
+            (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found), structured: None },
+            (None, StepBody::Run { .. } | StepBody::Script { .. }) => self.perform_run(&place)?,
             (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
             (None, StepBody::Plugin { name, fields }) if name == "decision" => self.perform_decision(&place, fields)?,
             (None, other) => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
@@ -296,11 +348,13 @@ impl Engine<'_> {
             atomic_write(&step_dir.join("diff.patch"), &patch)?;
         }
         // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
-        let backend_command = match &step.body {
+        // Оба входа ключа нераскрытые: раскрытие подставляет величины пространства `run`, свои у каждого прогона.
+        let declared_step = run.declared.steps.iter().find(|declared| declared.common.id == *step_id).unwrap_or(step);
+        let backend_command = match &declared_step.body {
             StepBody::Agent { agent, .. } => self.config.backends.get(agent).map(|backend| backend.command.as_str()),
             _ => None,
         };
-        let key = step_key(&job_lock_hash(self.pipeline, run.job, self.engine_root), job_id, step, fingerprint.as_ref().map(|(value, _)| value.as_str()), backend_command, self.engine_root);
+        let key = step_key(&job_lock_hash(self.pipeline, run.declared, self.engine_root), job_id, declared_step, fingerprint.as_ref().map(|(value, _)| value.as_str()), backend_command, &self.upstream_for_key(job_id), self.engine_root);
         let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": key, "status": status });
         match &tree_after {
             Some(anchor) => {
@@ -351,6 +405,13 @@ impl Engine<'_> {
         };
         atomic_write(&step_dir.join("step.json"), &document(&record))?;
         steps.push(record);
+        // Файл выхода скрипт пишет сам; остальным видам его пишет исполнитель.
+        if let Some(value) = structured {
+            if !matches!(step.body, StepBody::Script { .. } | StepBody::Plugin { .. }) {
+                atomic_write(&step_dir.join("output.json"), &document(&value))?;
+            }
+            trail.structured = Some((step_id.clone(), value));
+        }
         self.record_steps(job_id, steps)?;
 
         let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": number, "status": status });
@@ -365,6 +426,19 @@ impl Engine<'_> {
             return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
         }
         Ok(StepDone { status, reason, cause })
+    }
+
+    /// Выходы работ выше по графу, как они входят в ключ шага: по порядку имён.
+    pub(crate) fn upstream_for_key(&self, job: &str) -> Value {
+        let mut above: Vec<Value> = self.upstream_outputs(job).into_iter().map(|(job, _, value)| json!({ "job": job, "value": value })).collect();
+        above.sort_by(|left, right| left["job"].as_str().cmp(&right["job"].as_str()));
+        Value::Array(above)
+    }
+
+    /// Выходы работ выше по графу, в порядке их публикации.
+    pub(crate) fn upstream_outputs(&self, job: &str) -> Vec<(String, String, Value)> {
+        let Some(above) = self.graph.upstream.get(job) else { return Vec::new() };
+        self.state().outputs.iter().filter(|(owner, ..)| above.contains(owner)).cloned().collect()
     }
 
     /// Перенести шаг прошлого прогона: его запись, выходы и состояние дерева после него.
@@ -406,15 +480,68 @@ impl Engine<'_> {
     /// Попытки командного шага.
     fn perform_run(&self, place: &Place) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
-        let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
         let root = &run.cwd;
-        let (argv, through_shell): (Vec<String>, bool) = match (command.as_str(), shell.as_ref().filter(|shell| !shell.is_empty())) {
-            (Some(text), Some(shell)) => (shell.iter().cloned().chain([text.to_string()]).collect(), false),
-            (Some(text), None) => (vec![text.to_string()], true),
-            (None, _) => (command.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(), false),
+        let output_path = step_dir.join("output.json");
+        let mut extra: Vec<(&'static str, Value)> = Vec::new();
+        // Отказ до запуска процесса: одна окончательная попытка, повтор значения не исправит.
+        let refused = |predicate: &str, reason: String| -> Result<Performed> {
+            let now = iso(now_ms());
+            let results = json!([{ "predicate": predicate, "passed": false, "hard": true, "detail": reason }]);
+            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
+            let attempt = json!({ "attempt": 1, "status": "failed", "reason": reason, "started_at": now, "finished_at": iso(now_ms()), "exit_code": null });
+            Ok(Performed { status: "failed", reason: Some(reason), cause: "spawn_failed", attempts: vec![attempt], number: 1, extra: Vec::new(), exceeded: None, structured: None })
         };
+        let (argv, through_shell, skip_exit_code, schema_path, script): (Vec<String>, bool, _, _, Option<&burnex_document::model::ResolvedScript>) = match &step.body {
+            StepBody::Run { command, shell, skip_exit_code, output_schema_path, .. } => {
+                let (argv, through_shell) = match (command.as_str(), shell.as_ref().filter(|shell| !shell.is_empty())) {
+                    (Some(text), Some(shell)) => (shell.iter().cloned().chain([text.to_string()]).collect(), false),
+                    (Some(text), None) => (vec![text.to_string()], true),
+                    (None, _) => (command.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(), false),
+                };
+                (argv, through_shell, skip_exit_code, output_schema_path, None)
+            }
+            StepBody::Script { path, skip_exit_code, input, output_schema_path, outcome, uses, .. } => {
+                let resolved = match outcome {
+                    ScriptOutcome::Unresolved(unresolved) => return refused("spawn_failed", describe_script_unresolved(unresolved, uses.as_ref())),
+                    ScriptOutcome::Resolved(resolved) => resolved,
+                };
+                let input = input.clone().unwrap_or_else(|| json!({}));
+                // Параметры `uses` проверяются по окончательным значениям.
+                if let Some(uses) = uses
+                    && let Some(schema) = &uses.params_schema
+                {
+                    let remarks = burnex_document::ajv::validate(schema, &input);
+                    if !remarks.is_empty() {
+                        let detail = remarks.iter().map(|remark| format!("{}: {}", if remark.path.is_empty() { "/" } else { &remark.path }, remark.message)).collect::<Vec<_>>().join("\n");
+                        let unresolved = burnex_document::model::ScriptUnresolved::ParamsInvalid { name: uses.name.clone(), manifest_path: uses.manifest_path.clone().unwrap_or_default(), detail };
+                        return refused("params_schema", describe_script_unresolved(&unresolved, None));
+                    }
+                }
+                atomic_write(&step_dir.join("input.json"), &document(&input))?;
+                let mut record = json!({ "path": path, "layer": resolved.layer });
+                if let Some(package) = &resolved.package {
+                    record["package"] = json!(package);
+                }
+                record["absolute_path"] = json!(resolved.absolute_path);
+                record["runner"] = json!(resolved.runner);
+                record["argv"] = json!(resolved.argv);
+                extra.push(("script", record));
+                if let Some(uses) = uses {
+                    let mut record = json!({ "name": uses.name });
+                    for (key, value) in [("layer", &uses.layer), ("package", &uses.package), ("manifest_path", &uses.manifest_path)] {
+                        if let Some(value) = value {
+                            record[key] = json!(value);
+                        }
+                    }
+                    extra.push(("uses", record));
+                }
+                (resolved.argv.clone(), false, skip_exit_code, output_schema_path, Some(resolved))
+            }
+            _ => bail!("шаг не командный"),
+        };
+        let mut structured: Option<Value> = None;
         if argv.first().is_none_or(String::is_empty) {
             bail!("Пустая команда шага");
         }
@@ -430,6 +557,11 @@ impl Engine<'_> {
             let env = self.attempt_env(run, step, step_dir, number)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let started_at = iso(now_ms());
+            // Выход прошлой попытки не должен выдаться за результат нынешней.
+            structured = None;
+            if script.is_some() {
+                let _ = fs::remove_file(&output_path);
+            }
             let ended = run_process(
                 &Spawn {
                     argv: &argv,
@@ -454,7 +586,13 @@ impl Engine<'_> {
                 _ if skip.is_some() => vec![json!({ "predicate": "skip_exit_code", "passed": true, "hard": true, "expected": skip, "actual": exit_code })],
                 Ended::Timeout { force_killed } => outcome("timeout", format!("Шаг не завершился за {} мс{}", js_number(common.timeout_ms.0), if force_killed { " и был добит" } else { "" })),
                 Ended::Canceled | Ended::Aborted(_) => outcome("canceled", "Прогон отменён".to_string()),
-                Ended::SpawnFailed => outcome("spawn_failed", "Процесс шага не удалось запустить: проверьте команду и её доступность".to_string()),
+                Ended::SpawnFailed => outcome(
+                    "spawn_failed",
+                    match script {
+                        Some(script) => format!("Раннер {runner} не удалось запустить: команда «{}» недоступна. Установите {runner} либо объявите runners.{runner}.command", script.argv.first().unwrap_or(&script.runner), runner = script.runner),
+                        None => "Процесс шага не удалось запустить: проверьте команду и её доступность".to_string(),
+                    },
+                ),
                 Ended::Exited(_) => {
                     // Проверки видят окружение первой попытки, как у движка.
                     let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(step_dir), 1).0 };
@@ -462,8 +600,37 @@ impl Engine<'_> {
                     // Изменённые пути нужны только проверке границ.
                     let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
-                    let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls };
-                    self.evaluate_step(&common.expect, check)?
+                    let failure = |detail: String| json!({ "predicate": "output_schema", "passed": false, "hard": true, "detail": detail });
+                    // Промах контракта скрипта дописывается к проверкам последним: причиной остаётся настоящий отказ.
+                    let mut contract = None;
+                    let mut unparsed = None;
+                    match (script, schema_path) {
+                        (None, Some(_)) => match parse_json(text.trim()) {
+                            Ok(value) => structured = Some(value),
+                            Err(error) => unparsed = Some(failure(format!("шаг {step_id} объявляет output_schema, но stdout не разбирается как JSON: {error}"))),
+                        },
+                        (Some(_), _) => match (fs::read_to_string(&output_path), schema_path) {
+                            (Err(_), None) => {}
+                            (Err(_), Some(_)) => contract = Some(failure(format!("шаг {step_id} объявляет output_schema, но файл выхода не записан"))),
+                            (Ok(written), _) => match parse_json(&written) {
+                                Err(error) => contract = Some(failure(format!("шаг {step_id} записал файл выхода, не разбираемый как JSON: {error}"))),
+                                Ok(value) => match schema_path.as_ref().and_then(|path| schema_remarks(Path::new(path), &value)) {
+                                    Some(detail) => contract = Some(failure(format!("шаг {step_id} записал выход не по output_schema:\n{detail}"))),
+                                    None => structured = Some(value),
+                                },
+                            },
+                        },
+                        (None, None) => {}
+                    }
+                    match unparsed {
+                        Some(unparsed) => vec![unparsed],
+                        None => {
+                            let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls, structured: structured.as_ref() };
+                            let mut results = self.evaluate_step(&common.expect, check)?;
+                            results.extend(contract);
+                            results
+                        }
+                    }
                 }
             };
             let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
@@ -503,7 +670,7 @@ impl Engine<'_> {
         }
         // Командный шаг сам расхода не несёт: потолок мог перейти его проверяющий либо время.
         let exceeded = self.exceeded(run, Some((step, started)));
-        Ok(Performed { status, reason, cause, attempts, number, extra: Vec::new(), exceeded })
+        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") })
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.
@@ -538,7 +705,13 @@ impl Engine<'_> {
                 }
                 Predicate::FileExists { path } => verdict("file_exists", cwd.join(path).exists(), json!(path), &|| format!("файл не найден: {path}")),
                 // Структурированного вывода у командного шага без `output_schema` нет.
-                Predicate::Schema { path } => verdict("schema", false, json!(path), &|| "шаг не произвёл структурированного вывода".to_string()),
+                Predicate::Schema { path } => match check.structured {
+                    None => verdict("schema", false, json!(path), &|| "шаг не произвёл структурированного вывода".to_string()),
+                    Some(value) => {
+                        let remarks = schema_remarks(&cwd.join(path), value);
+                        verdict("schema", remarks.is_none(), json!(path), &|| remarks.clone().unwrap_or_default())
+                    }
+                },
                 Predicate::Matches { pattern } => {
                     let found = compile(pattern).context("выражение предиката не разобрано")?.find(check.text).is_some();
                     verdict("matches", found, json!(pattern), &|| format!("в выводе нет совпадения с {pattern}"))
