@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::anchor::{Anchor, Kind};
-use crate::workspace::{OpenTree, Seed, discard_tree_dir, open_tree_dir, tree_dir_path};
+use crate::workspace::{OpenTree, Part, Seed, discard_tree_dir, open_tree_dir, tree_dir_path};
 
 const OWN_TREE: &str = "own";
 const DEFAULT_TREE: &str = "main";
@@ -92,6 +92,8 @@ struct Slot {
     opener: Option<String>,
     seed: Option<Value>,
     failed: Option<String>,
+    /// Вложенные репозитории, выложенные в каталоге собственными рабочими деревьями.
+    parts: Vec<Part>,
 }
 
 /// Чем занята подготовка деревьев: общие сведения прогона.
@@ -101,7 +103,10 @@ pub(crate) struct TreeContext<'a> {
     pub cwd: &'a Path,
     pub run_dir: &'a Path,
     pub anchor_kind: Kind,
-    pub source_commit: Option<&'a str>,
+    /// Объявленный состав вложенных репозиториев.
+    pub nested: &'a [String],
+    /// Коммиты начала прогона: `.` у корня и относительный путь у каждой части.
+    pub source_commits: &'a IndexMap<String, String>,
 }
 
 /// Каталог, выданный работе, и запись о нём для `status.json`.
@@ -173,6 +178,10 @@ impl RunTrees {
         match (&slot.seed, slot.opener.as_deref() == Some(job.id.as_str())) {
             (Some(seed), true) => record["seed"] = seed.clone(),
             _ => record["continued"] = json!(true),
+        }
+        // Пишется до первого шага: уборка обязана снять учётные записи частей и после отказа.
+        if !slot.parts.is_empty() {
+            record["nested"] = slot.parts.iter().map(|(dir, repo)| json!({ "dir": dir, "repo": repo.to_string_lossy() })).collect();
         }
         Ok(Placement { dir: slot.dir.clone(), record })
     }
@@ -251,7 +260,7 @@ impl RunTrees {
         if slot.failed.is_some() {
             return;
         }
-        let failures = discard_tree_dir(&slot.mode, &slot.dir, context.cwd, context.run_dir).unwrap_or_else(|error| vec![format!("{error:#}")]);
+        let failures = discard_tree_dir(&slot.mode, &slot.dir, &slot.parts, context.cwd, context.run_dir).unwrap_or_else(|error| vec![format!("{error:#}")]);
         for detail in failures {
             self.events.push(json!({ "kind": "bookkeeping.failed", "operation": "снятие неиспользованного каталога дерева", "detail": detail }));
         }
@@ -268,13 +277,14 @@ impl RunTrees {
             cwd: context.cwd,
             run_dir: context.run_dir,
             seed,
-            source_commit: context.source_commit,
+            nested: context.nested,
+            source_commits: context.source_commits,
             anchor_kind: context.anchor_kind,
             anchors_dir: &context.run_dir.join("anchors"),
             anchor_scope: &format!("seed:{key}"),
         });
         match opened {
-            Ok(()) => {
+            Ok(parts) => {
                 if let Some(seeded) = record.as_ref().filter(|record| record["from"] != "none") {
                     let mut event = json!({ "kind": "workspace.seeded", "job": job.id, "tree": job.workspace.tree.as_deref().unwrap_or(OWN_TREE), "source": seeded["from"] });
                     for key in ["by", "reason"] {
@@ -284,10 +294,10 @@ impl RunTrees {
                     }
                     self.events.push(event);
                 }
-                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: record, failed: None });
+                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: record, failed: None, parts });
             }
             Err(error) => {
-                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: None, failed: Some(format!("{error:#}")) });
+                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: None, failed: Some(format!("{error:#}")), parts: Vec::new() });
             }
         }
     }

@@ -459,7 +459,7 @@ impl Engine<'_> {
             });
         }
         if let Some(id) = record["tree_id"].as_str() {
-            let kind = if record["anchor_kind"].as_str() == Some("manifest") { Kind::Manifest } else { Kind::Git };
+            let kind = Kind::parse(record["anchor_kind"].as_str());
             trail.last = Some(Anchor { kind, id: id.to_string() });
         }
         steps.push(record);

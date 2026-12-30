@@ -230,8 +230,7 @@ fn covers(entry: &str, path: &str) -> bool {
 }
 
 fn anchor_of(step: &Value, key: &str) -> Option<Anchor> {
-    let kind = if step["anchor_kind"].as_str() == Some("manifest") { Kind::Manifest } else { Kind::Git };
-    Some(Anchor { kind, id: step[key].as_str()?.to_string() })
+    Some(Anchor { kind: Kind::parse(step["anchor_kind"].as_str()), id: step[key].as_str()?.to_string() })
 }
 
 fn steps_of(record: &Value) -> &[Value] {
@@ -294,18 +293,23 @@ struct Tree<'a> {
     anchorer: &'a Anchorer,
     /// Пути, изменённые после прошлого прогона; `None` — установить не удалось, изменённым считается всё.
     changed: Option<Vec<String>>,
+    /// Почему состояния прошлого прогона с сегодняшним не сравнить вовсе: состав вложенных репозиториев другой.
+    incomparable: Option<String>,
 }
 
 impl Tree<'_> {
     /// Пути, которые произвёл шаг прошлого прогона.
     fn produced(&self, step: &Value) -> Option<Vec<String>> {
+        if self.incomparable.is_some() {
+            return None;
+        }
         let (before, after) = (anchor_of(step, "tree_before")?, anchor_of(step, "tree_id")?);
         self.anchorer.changed_paths(&before, &after).ok()
     }
 
     /// Чужие правки, задевшие входы шага: причина пересчёта и сами пути.
     fn touched(&self, job: &Job, produced_after: &HashSet<String>) -> Option<(String, Vec<String>)> {
-        let Some(changed) = &self.changed else { return Some(("состояние дерева установить не удалось — считаем изменённым".to_string(), Vec::new())) };
+        let Some(changed) = &self.changed else { return Some((self.incomparable.clone().unwrap_or_else(|| "состояние дерева установить не удалось — считаем изменённым".to_string()), Vec::new())) };
         let attributable: Vec<String> = changed.iter().filter(|path| !produced_after.contains(*path)).cloned().collect();
         if attributable.is_empty() {
             return None;
@@ -333,11 +337,16 @@ pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: 
     }
     let state = std::env::temp_dir().join(format!("burnex-plan-{}", std::process::id()));
     // Вне git состояния прошлого прогона читаются из его хранилища манифестов.
-    let anchorer = Anchorer::new(cwd, &state, Kind::detect(cwd), "plan", cwd)?.reading(&source.dir.join("anchors"));
+    let nested = config.project.nested_repos.as_deref().unwrap_or(&[]);
+    let anchorer = Anchorer::of(cwd, &state, Kind::detect(cwd, nested), "plan", cwd, nested)?.reading(&source.dir.join("anchors"));
+    // Состав вложенных репозиториев — форма состояния дерева: якоря другого состава с сегодняшними несравнимы.
+    let before: Vec<String> = source.manifest["nested_repos"].as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_string)).collect();
+    let composition = |repos: &[String]| if repos.is_empty() { "(без вложенных репозиториев)".to_string() } else { repos.join(", ") };
+    let incomparable = (nested != before.as_slice()).then(|| format!("состав вложенных репозиториев не совпадает: сегодня — {}, в прошлом прогоне — {}", composition(nested), composition(&before)));
     // Файлы определения пайплайна правкой дерева не считаются: их изменение ловит ключ шага.
     let definitions: HashSet<String> = std::iter::once(&pipeline.file).chain(pipeline.jobs.iter().map(|job| &job.source)).filter_map(|file| Path::new(file).strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).collect();
-    let changed = final_anchor(&source.status).and_then(|before| anchorer.changed_paths(&before, &anchorer.capture().ok()?).ok()).map(|paths| paths.into_iter().filter(|path| !definitions.contains(path)).collect());
-    let tree = Tree { anchorer: &anchorer, changed };
+    let changed = final_anchor(&source.status).filter(|_| incomparable.is_none()).and_then(|before| anchorer.changed_paths(&before, &anchorer.capture().ok()?).ok()).map(|paths| paths.into_iter().filter(|path| !definitions.contains(path)).collect());
+    let tree = Tree { anchorer: &anchorer, changed, incomparable };
     let built = build(expanded, config, source, &tree, from.as_ref(), engine_root);
     drop(anchorer);
     let _ = fs::remove_dir_all(&state);

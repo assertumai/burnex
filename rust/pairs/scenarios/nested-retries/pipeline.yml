@@ -1,0 +1,25 @@
+version: 1
+kind: pipeline
+name: nested-retries
+fail_fast: false
+jobs:
+  flaky:
+    attempts: { max: 3 }
+    outputs: [tries]
+    steps:
+      - id: dirty
+        run: [sh, -c, 'echo "попытка $BURNEX_JOB_ATTEMPT"; echo junk >> part/junk.txt; echo more >> part/inner.txt; rm vendor/lib/lib.txt; echo extra > vendor/lib/extra.txt; echo changed >> root.txt; echo "tries=$BURNEX_JOB_ATTEMPT" >> "$BURNEX_JOB_OUTPUTS"']
+      - id: second-time
+        run: [sh, -c, 'wc -l < part/junk.txt | tr -d " "; test -f "$BURNEX_RUN_DIR/seen" || { touch "$BURNEX_RUN_DIR/seen"; exit 1; }']
+  stubborn:
+    needs: [flaky]
+    attempts: { max: 2 }
+    steps:
+      - id: never
+        run: [sh, -c, 'echo spoiled > part/inner.txt; exit 9']
+  after:
+    needs: [stubborn, flaky]
+    on: always
+    steps:
+      - id: see
+        run: [sh, -c, 'echo "попыток: $NEEDS_FLAKY_tries"; cat part/inner.txt root.txt; ls vendor/lib | sort | tr "\n" " "; git -C part status --porcelain | sort']

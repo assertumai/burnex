@@ -147,7 +147,7 @@ impl Engine<'_> {
         atomic_write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
-        let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::new(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd))?, ..Trail::default() };
+        let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::of(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd, self.nested()))?, ..Trail::default() };
         // Живые файлы публикации кладутся поверх дерева работы и возвращаются в каталог запуска, если работа их сменила.
         let live = self.pipeline.publication.as_ref().map_or(&[][..], |publication| &publication.live_files[..]);
         let worded = |error: anyhow::Error| error.downcast_ref::<burnex_base::Fault>().map_or_else(|| error.to_string(), |fault| fault.message.clone());

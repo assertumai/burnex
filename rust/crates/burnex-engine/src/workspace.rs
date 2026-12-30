@@ -1,12 +1,15 @@
 //! Каталог рабочего дерева в режимах `copy` и `worktree`: завести, засеять, снять.
-//! Перенос `run/workspace.ts` и `run/worktrees.ts`; вложенные репозитории не поддержаны.
+//! Перенос `run/workspace.ts` и `run/worktrees.ts`. В режиме `worktree` объявленные вложенные
+//! репозитории (`project.nested_repos`) выкладываются собственными рабочими деревьями внутри каталога.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use burnex_document::model::Pipeline;
+use indexmap::IndexMap;
 
-use crate::anchor::{Anchor, Anchorer, Kind, git_in, is_git_worktree, walk_files};
+use crate::anchor::{Anchor, Anchorer, Kind, canonical_nested, git_in, is_git_worktree, walk_files};
 use crate::make_dir;
 
 /// Чем наполняется новый каталог дерева.
@@ -45,14 +48,14 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Перенести содержимое каталога целиком, кроме его `.git`; ссылки переносятся как есть.
-fn transfer_content(from: &Path, to: &Path) -> Result<()> {
-    fn visit(from: &Path, to: &Path, skipped: &Path) -> Result<()> {
+/// Перенести содержимое каталога целиком, кроме `.git` его самого и вложенных репозиториев; ссылки переносятся как есть.
+fn transfer_content(from: &Path, to: &Path, nested: &[String]) -> Result<()> {
+    fn visit(from: &Path, to: &Path, skipped: &[PathBuf]) -> Result<()> {
         make_dir(to)?;
         for entry in fs::read_dir(from).with_context(|| format!("не прочитан {}", from.display()))? {
             let entry = entry?;
             let (source, target) = (entry.path(), to.join(entry.file_name()));
-            if source == skipped {
+            if skipped.contains(&source) {
                 continue;
             }
             let kind = entry.file_type()?;
@@ -69,7 +72,8 @@ fn transfer_content(from: &Path, to: &Path) -> Result<()> {
         }
         Ok(())
     }
-    visit(from, to, &from.join(".git"))
+    let skipped: Vec<PathBuf> = std::iter::once(from.join(".git")).chain(nested.iter().map(|relative| from.join(relative).join(".git"))).collect();
+    visit(from, to, &skipped)
 }
 
 /// Перенести индекс git: у каталога-источника со своим `.git` — файлом, иначе — по HEAD.
@@ -144,8 +148,19 @@ fn remove_worktree(repo: &Path, path: &Path, run_dir: &Path) -> Result<std::resu
     Ok(Ok(()))
 }
 
-/// Снять каталог дерева. Возвращает, что снять не удалось.
-pub(crate) fn discard_tree_dir(mode: &str, dir: &Path, cwd: &Path, run_dir: &Path) -> Result<Vec<String>> {
+/// Часть дерева в режиме `worktree`: объявленный каталог и репозиторий, которому он принадлежит.
+pub(crate) type Part = (String, PathBuf);
+
+/// Части дерева режима `mode` в каноническом порядке состава.
+fn parts_of(mode: &str, cwd: &Path, nested: &[String]) -> Vec<Part> {
+    if mode != "worktree" {
+        return Vec::new();
+    }
+    canonical_nested(nested).into_iter().map(|relative| (relative.clone(), cwd.join(relative))).collect()
+}
+
+/// Снять каталог дерева: части в обратном порядке, затем корень. Возвращает, что снять не удалось.
+pub(crate) fn discard_tree_dir(mode: &str, dir: &Path, parts: &[Part], cwd: &Path, run_dir: &Path) -> Result<Vec<String>> {
     match mode {
         "copy" => {
             if dir.exists() {
@@ -153,7 +168,14 @@ pub(crate) fn discard_tree_dir(mode: &str, dir: &Path, cwd: &Path, run_dir: &Pat
             }
             Ok(Vec::new())
         }
-        "worktree" => Ok(remove_worktree(cwd, dir, run_dir)?.err().into_iter().collect()),
+        "worktree" => {
+            let mut failures = Vec::new();
+            for (relative, repo) in parts.iter().rev() {
+                failures.extend(remove_worktree(repo, &dir.join(relative), run_dir)?.err());
+            }
+            failures.extend(remove_worktree(cwd, dir, run_dir)?.err());
+            Ok(failures)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -166,18 +188,22 @@ pub(crate) struct OpenTree<'a> {
     pub cwd: &'a Path,
     pub run_dir: &'a Path,
     pub seed: Seed<'a>,
-    /// Коммит проекта на момент запуска.
-    pub source_commit: Option<&'a str>,
+    /// Объявленный состав вложенных репозиториев.
+    pub nested: &'a [String],
+    /// Коммиты начала прогона: `.` у корня и относительный путь у каждой части.
+    pub source_commits: &'a IndexMap<String, String>,
     pub anchor_kind: Kind,
     pub anchors_dir: &'a Path,
     pub anchor_scope: &'a str,
 }
 
-/// Завести каталог дерева и наполнить его. При отказе начатое снимается.
-pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<()> {
+/// Завести каталог дерева и наполнить его; возвращает заведённые части. При отказе начатое снимается.
+pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<Vec<Part>> {
     let OpenTree { mode, dir, cwd, run_dir, .. } = *options;
+    let parts = parts_of(mode, cwd, options.nested);
+    let nested: Vec<String> = parts.iter().map(|(relative, _)| relative.clone()).collect();
     if dir.exists() {
-        let failures = discard_tree_dir(mode, dir, cwd, run_dir)?;
+        let failures = discard_tree_dir(mode, dir, &parts, cwd, run_dir)?;
         if !failures.is_empty() {
             bail!("Прежний каталог дерева снять не удалось: {}", failures.join("; "));
         }
@@ -188,16 +214,23 @@ pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<()> {
                 Seed::Copy(from) => Some(from),
                 _ => None,
             };
-            let reference = from.and_then(head_of).or_else(|| options.source_commit.map(str::to_string)).unwrap_or_else(|| "HEAD".to_string());
-            add_worktree(cwd, dir, &reference, from.is_some())?;
+            let reference = |from: Option<PathBuf>, key: &str| from.and_then(|from| head_of(&from)).or_else(|| options.source_commits.get(key).cloned()).unwrap_or_else(|| "HEAD".to_string());
+            add_worktree(cwd, dir, &reference(from.map(Path::to_path_buf), "."), from.is_some())?;
+            // Часть выкладывается из HEAD своего репозитория, а не из записи gitlink корня.
+            for (relative, repo) in &parts {
+                add_worktree(repo, &dir.join(relative), &reference(from.map(|from| from.join(relative)), relative), from.is_some())?;
+            }
             if let Some(from) = from {
-                transfer_content(from, dir)?;
+                transfer_content(from, dir, &nested)?;
                 transfer_index(from, dir)?;
+                for relative in &nested {
+                    transfer_index(&from.join(relative), &dir.join(relative))?;
+                }
             }
         } else {
             make_dir(dir)?;
             match options.seed {
-                Seed::Copy(from) => transfer_content(from, dir)?,
+                Seed::Copy(from) => transfer_content(from, dir, &[])?,
                 _ => {
                     for relative in visible_files(cwd)? {
                         let source = cwd.join(&relative);
@@ -210,12 +243,54 @@ pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<()> {
             }
         }
         if let Seed::Anchor(anchor) = options.seed {
-            Anchorer::new(dir, options.anchors_dir, options.anchor_kind, options.anchor_scope, cwd)?.restore(anchor)?;
+            Anchorer::of(dir, options.anchors_dir, options.anchor_kind, options.anchor_scope, cwd, &nested)?.restore(anchor)?;
         }
         Ok(())
     })();
     if prepared.is_err() {
-        let _ = discard_tree_dir(mode, dir, cwd, run_dir);
+        let _ = discard_tree_dir(mode, dir, &parts, cwd, run_dir);
     }
-    prepared
+    prepared.map(|()| parts)
+}
+
+/// Пригоден ли объявленный состав вложенных репозиториев для прогона: те же отказы, что у предстартовой проверки движка.
+pub(crate) fn check_nested(pipeline: &Pipeline, cwd: &Path, nested: &[String]) -> Result<()> {
+    if nested.is_empty() {
+        return Ok(());
+    }
+    if let Some(job) = pipeline.jobs.iter().find(|job| job.workspace.mode == "copy") {
+        bail!("Работа {} объявляет режим copy, а вложенные репозитории объявлены составом дерева (project.nested_repos). Копия не содержит .git, и объявленная часть в ней была бы каталогом без репозитория. Уберите nested_repos или переведите работу в режим cwd либо worktree", job.id);
+    }
+    if !is_git_worktree(cwd) {
+        bail!("Корень рабочего дерева не является репозиторием git, а вложенные репозитории объявлены составом (project.nested_repos)");
+    }
+    let uses_worktree = pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree");
+    let has_commit = |dir: &Path| git_in(dir, &["rev-parse", "--verify", "HEAD"], &[]).is_ok();
+    for relative in nested {
+        let full = cwd.join(relative);
+        let Ok(meta) = fs::metadata(&full) else { bail!("Объявленный вложенный репозиторий не существует: {relative}. Проверьте путь в project.nested_repos — опечатку или несклонированный подмодуль") };
+        if !meta.is_dir() || !is_git_worktree(&full) {
+            bail!("Объявленный вложенный репозиторий не является рабочим деревом git: {relative}. project.nested_repos называет каталог, который сам является отдельным git-репозиторием");
+        }
+        // Часть без коммита корневой `add -A` встроить не умеет, если только корень её не игнорирует.
+        if !has_commit(&full) && git_in(cwd, &["check-ignore", "-q", "--", relative], &[]).is_err() {
+            bail!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а корневой репозиторий его не игнорирует. Корневой git не умеет встроить такой каталог ссылкой на коммит и отказывает целиком. Сделайте в {relative} первый коммит или добавьте его в .gitignore корня");
+        }
+        let top = git_in(&full, &["rev-parse", "--show-toplevel"], &[])?;
+        if fs::canonicalize(top.trim())? != fs::canonicalize(&full)? {
+            bail!("Объявленный вложенный репозиторий {relative} принадлежит репозиторию {}, а не собственному. project.nested_repos называет каталог собственного репозитория, а не подкаталог корневого", top.trim());
+        }
+        if !uses_worktree {
+            continue;
+        }
+        if !has_commit(&full) {
+            bail!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а режим worktree заводит его дерево из HEAD. git worktree add … HEAD невозможен в репозитории без коммита. Сделайте в {relative} первый коммит либо переведите работы в режим cwd");
+        }
+        // Запись gitlink (режим 160000) — не файл части: её корень вправе держать.
+        let tracked = git_in(cwd, &["ls-files", "-s", "--", &format!("{relative}/")], &[]).is_ok_and(|listing| listing.split('\n').any(|line| !line.is_empty() && !line.starts_with("160000 ")));
+        if tracked {
+            bail!("Корневой репозиторий отслеживает файлы по пути объявленного вложенного репозитория {relative}. Выкладка корня в режиме worktree займёт этот каталог, и git worktree add части откажет посреди подготовки. Уберите файлы части из индекса корня либо переведите работы в режим cwd");
+        }
+    }
+    Ok(())
 }

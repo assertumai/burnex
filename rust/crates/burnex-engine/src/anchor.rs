@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use indexmap::IndexMap;
@@ -17,6 +18,8 @@ use crate::make_dir;
 pub(crate) enum Kind {
     Git,
     Manifest,
+    /// Корень плюс объявленные вложенные репозитории (`project.nested_repos`): у каждой части свой якорь git.
+    Composite,
 }
 
 impl Kind {
@@ -24,11 +27,24 @@ impl Kind {
         match self {
             Kind::Git => "git",
             Kind::Manifest => "manifest",
+            Kind::Composite => "composite",
         }
     }
 
-    /// Каким способом фиксируется состояние каталога.
-    pub fn detect(dir: &Path) -> Self {
+    /// Способ по имени из записи шага; запись без имени снята git.
+    pub fn parse(name: Option<&str>) -> Self {
+        match name {
+            Some("manifest") => Kind::Manifest,
+            Some("composite") => Kind::Composite,
+            _ => Kind::Git,
+        }
+    }
+
+    /// Каким способом фиксируется состояние каталога: объявленный состав вложенных репозиториев — составным.
+    pub fn detect(dir: &Path, nested: &[String]) -> Self {
+        if !nested.is_empty() {
+            return Kind::Composite;
+        }
         if is_git_worktree(dir) { Kind::Git } else { Kind::Manifest }
     }
 }
@@ -42,7 +58,7 @@ pub(crate) struct Anchor {
 impl Anchor {
     /// Можно ли по якорю восстановить содержимое дерева.
     pub fn restorable(&self) -> bool {
-        self.kind == Kind::Git
+        matches!(self.kind, Kind::Git | Kind::Composite)
     }
 }
 
@@ -62,6 +78,178 @@ pub(crate) fn git_in(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result
 
 pub(crate) fn is_git_worktree(dir: &Path) -> bool {
     git_in(dir, &["rev-parse", "--is-inside-work-tree"], &[]).is_ok_and(|text| text.trim() == "true")
+}
+
+/// Вершина ли каталог рабочего дерева собственного репозитория, а не подкаталог чужого.
+pub(crate) fn is_own_worktree_root(dir: &Path) -> bool {
+    if !is_git_worktree(dir) {
+        return false;
+    }
+    let Ok(top) = git_in(dir, &["rev-parse", "--show-toplevel"], &[]) else { return false };
+    matches!((fs::canonicalize(top.trim()), fs::canonicalize(dir)), (Ok(top), Ok(own)) if top == own)
+}
+
+/// Порядок строк JavaScript: по единицам UTF-16.
+pub(crate) fn js_sort(items: &mut [String]) {
+    items.sort_by_cached_key(|item| item.encode_utf16().collect::<Vec<u16>>());
+}
+
+/// Канонический состав вложенных репозиториев: отсортированный.
+pub(crate) fn canonical_nested(nested: &[String]) -> Vec<String> {
+    let mut sorted = nested.to_vec();
+    js_sort(&mut sorted);
+    sorted
+}
+
+/// Составная часть якоря: объявленные вложенные репозитории в каноническом порядке.
+struct Composite {
+    nested: Vec<String>,
+    /// Первые 12 знаков sha256 от состава, склеенного переводами строк.
+    fingerprint: String,
+    root: Box<Anchorer>,
+    state_dir: PathBuf,
+    scope: String,
+    /// Якоря частей заводятся по требованию: первое слово об отсутствующей части — за проверками составного якоря.
+    parts: Vec<OnceLock<Anchorer>>,
+}
+
+/// Разобрать идентификатор составного якоря в действующий состав: дерево корня и деревья частей.
+pub(crate) fn split_composite<'a>(id: &'a str, nested: &[String]) -> std::result::Result<(&'a str, Vec<&'a str>), String> {
+    let segments: Vec<&str> = id.split('+').collect();
+    let shaped = segments.len() >= 2 && segments[0].len() == 12 && segments[0].bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) && segments[1..].iter().all(|part| !part.is_empty());
+    if !shaped {
+        return Err(format!("идентификатор {id} не в форме составного якоря"));
+    }
+    let canonical = canonical_nested(nested);
+    if segments[0] != fingerprint_of(&canonical) || segments.len() - 2 != canonical.len() {
+        return Err(format!("состав вложенных репозиториев состояния {id} не совпадает с действующим ({})", if canonical.is_empty() { "(нет)".to_string() } else { canonical.join(", ") }));
+    }
+    Ok((segments[1], segments[2..].to_vec()))
+}
+
+fn fingerprint_of(nested: &[String]) -> String {
+    hex(&Sha256::digest(nested.join("\n").as_bytes()))[..12].to_string()
+}
+
+impl Composite {
+    fn part(&self, index: usize) -> Result<&Anchorer> {
+        let slot = &self.parts[index];
+        if let Some(part) = slot.get() {
+            return Ok(part);
+        }
+        let dir = self.root.dir.join(&self.nested[index]);
+        if !is_git_worktree(&dir) {
+            bail!("Каталог {} не является рабочим деревом git", dir.display());
+        }
+        let part = Anchorer { kind: Kind::Git, index_file: self.state_dir.join(format!("{}.{index}.index", self.scope)), external: None, store: self.root.store.clone(), read_stores: Vec::new(), composite: None, dir };
+        Ok(slot.get_or_init(|| part))
+    }
+
+    fn parse<'a>(&self, id: &'a str) -> std::result::Result<(&'a str, Vec<&'a str>), String> {
+        split_composite(id, &self.nested)
+    }
+
+    fn capture(&self) -> Result<Anchor> {
+        let mut ids = vec![self.fingerprint.clone(), self.root.capture()?.id];
+        for index in 0..self.nested.len() {
+            ids.push(self.part(index)?.capture()?.id);
+        }
+        Ok(Anchor { kind: Kind::Composite, id: ids.join("+") })
+    }
+
+    fn restore(&self, anchor: &Anchor) -> Result<()> {
+        if anchor.kind != Kind::Composite {
+            bail!("Состояние снято не составным способом и восстановлению этим способом не подлежит");
+        }
+        let (root, parts) = self.parse(&anchor.id).map_err(anyhow::Error::msg)?;
+        // Проверка идёт до первой записи: наполовину приведённого дерева не остаётся.
+        for relative in &self.nested {
+            if !is_own_worktree_root(&self.root.dir.join(relative)) {
+                bail!("Состояние {} снято составным способом, а часть {relative} в этом каталоге не является рабочим деревом своего репозитория", anchor.id);
+            }
+        }
+        // Корень, затем части: выкладка корня может двигать запись gitlink.
+        self.root.restore(&git_anchor(root))?;
+        for (index, part) in parts.into_iter().enumerate() {
+            self.part(index)?.restore(&git_anchor(part))?;
+        }
+        Ok(())
+    }
+
+    fn restore_paths(&self, anchor: &Anchor, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if anchor.kind != Kind::Composite {
+            bail!("Состояние снято не составным способом и восстановлению этим способом не подлежит");
+        }
+        let (root, parts) = self.parse(&anchor.id).map_err(anyhow::Error::msg)?;
+        // Самый длинный объявленный каталог выигрывает: части, объявленные друг в друге, не путаются.
+        let mut by_length: Vec<usize> = (0..self.nested.len()).collect();
+        by_length.sort_by_key(|index| std::cmp::Reverse(self.nested[*index].encode_utf16().count()));
+        let mut root_paths: Vec<String> = Vec::new();
+        let mut part_paths: IndexMap<usize, Vec<String>> = IndexMap::new();
+        'paths: for path in paths {
+            for index in &by_length {
+                let declared = &self.nested[*index];
+                // Сам каталог части — запись gitlink: её правит корень.
+                if path == declared {
+                    break;
+                }
+                if let Some(rest) = path.strip_prefix(declared.as_str()).and_then(|rest| rest.strip_prefix('/')) {
+                    part_paths.entry(*index).or_default().push(rest.to_string());
+                    continue 'paths;
+                }
+            }
+            root_paths.push(path.clone());
+        }
+        if !root_paths.is_empty() {
+            self.root.restore_paths(&git_anchor(root), &root_paths)?;
+        }
+        for (index, rest) in part_paths {
+            self.part(index)?.restore_paths(&git_anchor(parts[index]), &rest)?;
+        }
+        Ok(())
+    }
+
+    fn changed_paths(&self, from: &Anchor, to: &Anchor) -> std::result::Result<Vec<String>, String> {
+        if from.kind != to.kind {
+            return Err(format!("состояния сняты разными способами: {} и {}", from.kind.name(), to.kind.name()));
+        }
+        if from.id == to.id {
+            return Ok(Vec::new());
+        }
+        if from.kind != Kind::Composite {
+            return Err(format!("состояния сняты способом {}, а действующий якорь — составной", from.kind.name()));
+        }
+        let ((from_root, from_parts), (to_root, to_parts)) = (self.parse(&from.id)?, self.parse(&to.id)?);
+        let mut paths = self.root.changed_paths(&git_anchor(from_root), &git_anchor(to_root))?;
+        for (index, relative) in self.nested.iter().enumerate() {
+            let part = self.part(index).map_err(|error| error.to_string())?;
+            paths.extend(part.changed_paths(&git_anchor(from_parts[index]), &git_anchor(to_parts[index]))?.into_iter().map(|path| format!("{relative}/{path}")));
+        }
+        js_sort(&mut paths);
+        Ok(paths)
+    }
+
+    fn diff(&self, from: &Anchor, to: &Anchor) -> Result<Option<String>> {
+        if from.kind != Kind::Composite || to.kind != Kind::Composite || from.id == to.id {
+            return Ok(None);
+        }
+        let (Ok((from_root, from_parts)), Ok((to_root, to_parts))) = (self.parse(&from.id), self.parse(&to.id)) else { return Ok(None) };
+        let mut patch = self.root.diff(&git_anchor(from_root), &git_anchor(to_root))?.unwrap_or_default();
+        // Патч части несёт её каталог приставкой путей: файл читается как один документ.
+        for (index, relative) in self.nested.iter().enumerate() {
+            if from_parts[index] != to_parts[index] {
+                patch.push_str(&git_in(&self.root.dir.join(relative), &["diff", "--binary", &format!("--src-prefix=a/{relative}/"), &format!("--dst-prefix=b/{relative}/"), from_parts[index], to_parts[index]], &[])?);
+            }
+        }
+        Ok(Some(patch).filter(|patch| !patch.is_empty()))
+    }
+}
+
+fn git_anchor(id: &str) -> Anchor {
+    Anchor { kind: Kind::Git, id: id.to_string() }
 }
 
 /// Правила `.gitignore` корня: простые образцы без отрицаний.
@@ -161,6 +349,8 @@ pub(crate) struct Anchorer {
     store: PathBuf,
     /// Хранилища манифестов других прогонов: по ним читаются состояния, снятые не этим якорем.
     read_stores: Vec<PathBuf>,
+    /// Для составного способа: корень и части.
+    composite: Option<Composite>,
 }
 
 impl Anchorer {
@@ -170,6 +360,7 @@ impl Anchorer {
         let mut external = None;
         match kind {
             Kind::Manifest => make_dir(&store)?,
+            Kind::Composite => bail!("Внутренняя ошибка: составному якорю не передан состав вложенных репозиториев"),
             Kind::Git => {
                 make_dir(state_dir)?;
                 if !is_git_worktree(dir) {
@@ -178,7 +369,24 @@ impl Anchorer {
                 }
             }
         }
-        Ok(Self { kind, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.index")), external, store, read_stores: Vec::new() })
+        Ok(Self { kind, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.index")), external, store, read_stores: Vec::new(), composite: None })
+    }
+
+    /// Якорь способа `kind`; составному нужен объявленный состав `nested`, остальные его не читают.
+    pub fn of(dir: &Path, state_dir: &Path, kind: Kind, scope: &str, repo_dir: &Path, nested: &[String]) -> Result<Self> {
+        if kind != Kind::Composite {
+            return Self::new(dir, state_dir, kind, scope, repo_dir);
+        }
+        make_dir(state_dir)?;
+        // Базу объектов корню составного якоря никто не одалживает: каталог обязан быть рабочим деревом сам.
+        if !is_git_worktree(dir) {
+            bail!("Каталог {} не является рабочим деревом git", dir.display());
+        }
+        let store = state_dir.join("manifests");
+        let root = Self { kind: Kind::Git, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.index")), external: None, store: store.clone(), read_stores: Vec::new(), composite: None };
+        let nested = canonical_nested(nested);
+        let composite = Composite { fingerprint: fingerprint_of(&nested), parts: nested.iter().map(|_| OnceLock::new()).collect(), nested, root: Box::new(root), state_dir: state_dir.to_path_buf(), scope: scope.to_string() };
+        Ok(Self { kind, dir: dir.to_path_buf(), index_file: state_dir.join(format!("{scope}.composite")), external: None, store, read_stores: Vec::new(), composite: Some(composite) })
     }
 
     /// Читать манифесты ещё и из каталога `anchors` другого прогона.
@@ -201,7 +409,11 @@ impl Anchorer {
 
     /// Снять состояние дерева.
     pub fn capture(&self) -> Result<Anchor> {
+        if let Some(composite) = &self.composite {
+            return composite.capture();
+        }
         match self.kind {
+            Kind::Composite => bail!("составной якорь без состава"),
             Kind::Git => {
                 self.git(&["add", "-A"], true)?;
                 Ok(Anchor { kind: Kind::Git, id: self.git(&["write-tree"], true)?.trim().to_string() })
@@ -228,6 +440,9 @@ impl Anchorer {
 
     /// Привести дерево к состоянию якоря целиком.
     pub fn restore(&self, anchor: &Anchor) -> Result<()> {
+        if let Some(composite) = &self.composite {
+            return composite.restore(anchor);
+        }
         self.require_git(anchor)?;
         self.git(&["cat-file", "-e", &format!("{}^{{tree}}", anchor.id)], false).map_err(|_| anyhow!("Объекты состояния {} недоступны в этом репозитории", anchor.id))?;
         self.git(&["add", "-A"], true)?;
@@ -237,6 +452,9 @@ impl Anchorer {
 
     /// Вернуть названные пути к состоянию якоря: бывшие в нём восстановить, остальные убрать.
     pub fn restore_paths(&self, anchor: &Anchor, paths: &[String]) -> Result<()> {
+        if let Some(composite) = &self.composite {
+            return composite.restore_paths(anchor, paths);
+        }
         // Состояние хеш-манифеста не восстанавливается, даже когда восстанавливать нечего.
         self.require_git(anchor)?;
         if paths.is_empty() {
@@ -261,6 +479,9 @@ impl Anchorer {
 
     /// Пути, которыми различаются два состояния; ошибка — почему их не сравнить.
     pub fn changed_paths(&self, from: &Anchor, to: &Anchor) -> std::result::Result<Vec<String>, String> {
+        if let Some(composite) = &self.composite {
+            return composite.changed_paths(from, to);
+        }
         if from.kind != to.kind {
             return Err(format!("состояния сняты разными способами: {} и {}", from.kind.name(), to.kind.name()));
         }
@@ -271,6 +492,7 @@ impl Anchorer {
             return Err(format!("состояния сняты способом {}, а действующий якорь — {}", from.kind.name(), if self.kind == Kind::Git { "git" } else { "хеш-манифест" }));
         }
         match self.kind {
+            Kind::Composite => Err("составной якорь без состава".to_string()),
             Kind::Git => {
                 let output = self.git(&["diff-tree", "-r", "--name-only", "--no-commit-id", &from.id, &to.id], false).map_err(|error| error.to_string())?;
                 Ok(output.split('\n').filter(|line| !line.is_empty()).map(str::to_string).collect())
@@ -289,6 +511,9 @@ impl Anchorer {
 
     /// Патч между состояниями; есть только у git и только когда они различаются.
     pub fn diff(&self, from: &Anchor, to: &Anchor) -> Result<Option<String>> {
+        if let Some(composite) = &self.composite {
+            return composite.diff(from, to);
+        }
         if self.kind != Kind::Git || from.kind != Kind::Git || to.kind != Kind::Git || from.id == to.id {
             return Ok(None);
         }

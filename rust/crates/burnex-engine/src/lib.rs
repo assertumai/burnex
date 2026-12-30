@@ -85,9 +85,6 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
 pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
-    if config.project.nested_repos.as_ref().is_some_and(|repos| !repos.is_empty()) {
-        return Some("вложенные репозитории (project.nested_repos)".to_string());
-    }
     if !pipeline.secrets.is_empty() {
         return Some("секреты".to_string());
     }
@@ -300,8 +297,8 @@ pub(crate) struct Engine<'a> {
     pub(crate) prices: prices::Prices,
     pub resume: Option<&'a resume::Plan>,
     pub anchor_kind: Kind,
-    /// Коммит проекта на момент запуска, если проект — репозиторий git.
-    source_commit: Option<String>,
+    /// Коммиты на момент запуска: `.` у проекта и относительный путь у каждого вложенного репозитория.
+    source_commits: IndexMap<String, String>,
     state: Mutex<State<'a>>,
     trees: Mutex<RunTrees>,
 }
@@ -313,7 +310,7 @@ impl<'a> Engine<'a> {
 
     /// Деревья прогона под замком; накопленные ими события уходят в журнал при освобождении.
     pub fn with_trees<T>(&self, action: impl FnOnce(&mut RunTrees, &TreeContext) -> T) -> Result<T> {
-        let context = TreeContext { pipeline: self.pipeline, graph: &self.graph, cwd: self.cwd, run_dir: &self.run_dir, anchor_kind: self.anchor_kind, source_commit: self.source_commit.as_deref() };
+        let context = TreeContext { pipeline: self.pipeline, graph: &self.graph, cwd: self.cwd, run_dir: &self.run_dir, anchor_kind: self.anchor_kind, nested: self.nested(), source_commits: &self.source_commits };
         let (result, events) = {
             let mut trees = self.trees.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = action(&mut trees, &context);
@@ -323,6 +320,11 @@ impl<'a> Engine<'a> {
             self.event(event)?;
         }
         Ok(result)
+    }
+
+    /// Объявленный состав вложенных репозиториев (`project.nested_repos`).
+    pub fn nested(&self) -> &'a [String] {
+        self.config.project.nested_repos.as_deref().unwrap_or(&[])
     }
 
     pub fn canceled(&self) -> bool {
@@ -536,13 +538,16 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         bail!("исполнитель на Rust пока не умеет: {what}. Запустите прогон без BURNEX_EXECUTOR=rust");
     }
     let graph = graph_of(pipeline);
-    let anchor_kind = Kind::detect(options.cwd);
-    if anchor_kind != Kind::Git && pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree") {
+    let nested = options.config.project.nested_repos.as_deref().unwrap_or(&[]);
+    let anchor_kind = Kind::detect(options.cwd, nested);
+    if anchor_kind != Kind::Git && pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree") && !anchor::is_git_worktree(options.cwd) {
         bail!("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git");
     }
-    let source_commit = match anchor_kind {
-        Kind::Git => anchor::git_in(options.cwd, &["rev-parse", "--verify", "HEAD"], &[]).ok().map(|text| text.trim().to_string()),
-        Kind::Manifest => None,
+    workspace::check_nested(pipeline, options.cwd, nested)?;
+    // Репозиторий без первого коммита записи не даёт.
+    let source_commits: IndexMap<String, String> = match anchor_kind {
+        Kind::Manifest => IndexMap::new(),
+        Kind::Git | Kind::Composite => std::iter::once(".").chain(nested.iter().map(String::as_str)).filter_map(|relative| Some((relative.to_string(), anchor::git_in(&options.cwd.join(relative), &["rev-parse", "--verify", "HEAD"], &[]).ok()?.trim().to_string()))).collect(),
     };
     let writer = RunWriter::create(options.runs_root, options.project_root)?;
     let run_dir = writer.paths.dir.clone();
@@ -564,8 +569,11 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         "started_at": iso(now_ms()),
         "pid": std::process::id(),
     });
-    if let Some(commit) = &source_commit {
-        manifest["source_commits"] = json!({ ".": commit });
+    if let Some(declared) = &options.config.project.nested_repos {
+        manifest["nested_repos"] = json!(declared);
+    }
+    if !source_commits.is_empty() {
+        manifest["source_commits"] = json!(source_commits);
     }
     if let Some(plan) = options.resume {
         manifest["resumed_from"] = json!(plan.source_run_id);
@@ -599,7 +607,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         prices,
         resume: options.resume,
         anchor_kind,
-        source_commit,
+        source_commits,
         state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
@@ -622,7 +630,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     // Дерево возвращается к состоянию последнего перенесённого шага: только пути, которые произвели перенесённые шаги.
     if let Some((anchor, paths)) = options.resume.and_then(|plan| plan.restore.as_ref()) {
         engine.bookkeep_run("восстановление дерева по якорю", || {
-            anchor::Anchorer::new(options.cwd, &engine.run_dir.join("anchors"), anchor_kind, "resume", options.cwd)?.restore_paths(anchor, paths)?;
+            anchor::Anchorer::of(options.cwd, &engine.run_dir.join("anchors"), anchor_kind, "resume", options.cwd, nested)?.restore_paths(anchor, paths)?;
             engine.event(json!({ "kind": "tree.restored", "anchor": anchor.id, "path": options.cwd.to_string_lossy() }))
         })?;
     }

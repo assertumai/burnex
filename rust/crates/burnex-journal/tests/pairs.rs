@@ -34,6 +34,16 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Подкаталоги проекта с файлом `git`, самые глубокие — первыми.
+fn nested_repos(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap().flatten().filter(|entry| entry.path().is_dir()) {
+        nested_repos(&entry.path(), found);
+        if entry.path().join("git").is_file() {
+            found.push(entry.path());
+        }
+    }
+}
+
 /// `shared` — каталог, общий для обоих исполнителей: проект сценария лежит в нём по
 /// одному и тому же пути, иначе хеш замка и ключи шагов разойдутся из-за пути файла.
 fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome {
@@ -50,15 +60,25 @@ fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome 
         Ok(()) => {}
         Err(_) => fs::write(project.join(".burnex/config.yml"), "version: 1\n").unwrap(),
     }
+    // Правила игнорирования проекта сценарий приносит файлом `gitignore`: под своим именем они действовали бы и в этом репозитории.
+    drop(fs::rename(project.join("gitignore"), project.join(".gitignore")));
     fs::create_dir_all(home.join(".burnex")).unwrap();
     // Каждый бэкенд подменён подставным агентом; настройка бэкенда без его плагина ничего не меняет.
     let agents = repo().join("rust/pairs/agent");
     let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n", agents.join(name).display())).collect();
     fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n{backends}")).unwrap();
     // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
+    // Подкаталог с таким же файлом — вложенный репозиторий: он фиксируется раньше объемлющего. Время коммитов
+    // закреплено: хеш вложенного коммита входит в дерево объемлющего репозитория записью gitlink.
     if scenario.join("git").exists() {
-        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {
-            assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success(), "git {args:?}");
+        let mut repos = Vec::new();
+        nested_repos(&project, &mut repos);
+        repos.push(project.clone());
+        for repo in &repos {
+            for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {
+                let moment = "2026-01-01T00:00:00Z";
+                assert!(Command::new("git").args(args).current_dir(repo).env("GIT_AUTHOR_DATE", moment).env("GIT_COMMITTER_DATE", moment).stderr(std::process::Stdio::null()).status().unwrap().success(), "git {args:?}");
+            }
         }
     }
     let args: Vec<String> = fs::read_to_string(scenario.join("args")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
