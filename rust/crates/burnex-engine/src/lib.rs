@@ -362,7 +362,7 @@ impl<'a> Engine<'a> {
 
     /// Деревья прогона под замком; накопленные ими события уходят в журнал при освобождении.
     pub fn with_trees<T>(&self, action: impl FnOnce(&mut RunTrees, &TreeContext) -> T) -> Result<T> {
-        let context = TreeContext { pipeline: self.pipeline, graph: &self.graph, cwd: self.cwd, run_dir: &self.run_dir, anchor_kind: self.anchor_kind, nested: self.nested(), source_commits: &self.source_commits };
+        let context = TreeContext { pipeline: self.pipeline, graph: &self.graph, cwd: self.cwd, run_dir: &self.run_dir, anchor_kind: self.anchor_kind, nested: self.nested(), source_commits: &self.source_commits, resume: self.resume };
         let (result, events) = {
             let mut trees = self.trees.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = action(&mut trees, &context);

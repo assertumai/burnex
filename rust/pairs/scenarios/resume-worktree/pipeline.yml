@@ -1,0 +1,37 @@
+version: 1
+kind: pipeline
+name: resume-worktree
+fail_fast: false
+workspace: { mode: worktree }
+jobs:
+  prep:
+    steps:
+      - id: hello
+        run: [echo, начало]
+  first:
+    needs: [prep]
+    steps:
+      - id: write
+        run: [sh, -c, 'echo one > one.txt; mkdir -p cache; echo собрано > cache/build.txt']
+  second:
+    needs: [first]
+    session: per_step
+    steps:
+      - id: more
+        run: [sh, -c, 'cat one.txt; echo two > two.txt']
+      - id: gate
+        run: [sh, -c, 'echo мусор > junk.txt; test -f "$HOME/second"']
+      - id: see
+        run: [sh, -c, 'ls | sort | tr "\n" " "; ls cache']
+  side:
+    needs: [first]
+    workspace: { tree: own }
+    steps:
+      - id: branch
+        run: [sh, -c, 'ls | sort | tr "\n" " "; echo side > side.txt']
+  after-side:
+    needs: [side, second]
+    workspace: { tree: own, inherit: side }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls | sort | tr "\n" " "']

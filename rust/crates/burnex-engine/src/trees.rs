@@ -1,5 +1,5 @@
 //! Деревья прогона: какой каталог достаётся работе и чем он засеян. Перенос
-//! `run/trees.ts` и `run/runTrees.ts` без возобновления.
+//! `run/trees.ts` и `run/runTrees.ts`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,9 @@ use burnex_document::model::{Job, Pipeline};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
-use crate::anchor::{Anchor, Kind};
-use crate::workspace::{OpenTree, Part, Seed, discard_tree_dir, open_tree_dir, tree_dir_path};
+use crate::anchor::{Anchor, Anchorer, Kind};
+use crate::resume::Plan;
+use crate::workspace::{OpenTree, Part, Seed, discard_tree_dir, open_tree_dir, reset_to_initial, tree_dir_path};
 
 const OWN_TREE: &str = "own";
 const DEFAULT_TREE: &str = "main";
@@ -94,6 +95,16 @@ struct Slot {
     failed: Option<String>,
     /// Вложенные репозитории, выложенные в каталоге собственными рабочими деревьями.
     parts: Vec<Part>,
+    /// Каталог перенят у исходного прогона: снимать его не этому прогону.
+    adopted_from: Option<String>,
+}
+
+/// Что возобновление делает с деревом: перенять каталог исходного прогона и привести его
+/// к состоянию последнего перенесённого шага дерева.
+struct Restore {
+    run_id: String,
+    adopt: Option<(PathBuf, Vec<Part>)>,
+    anchor: Option<(Anchor, Vec<String>)>,
 }
 
 /// Чем занята подготовка деревьев: общие сведения прогона.
@@ -107,6 +118,8 @@ pub(crate) struct TreeContext<'a> {
     pub nested: &'a [String],
     /// Коммиты начала прогона: `.` у корня и относительный путь у каждой части.
     pub source_commits: &'a IndexMap<String, String>,
+    /// План возобновления, если прогон возобновляет другой.
+    pub resume: Option<&'a Plan>,
 }
 
 /// Каталог, выданный работе, и запись о нём для `status.json`.
@@ -123,6 +136,8 @@ pub(crate) struct RunTrees {
     pub completed: IndexMap<String, Completed>,
     /// События о засеве, которые ещё не записаны в журнал.
     pub events: Vec<Value>,
+    /// Деревья, о которых возобновление уже спрошено: каталог перенимается один раз.
+    resumed: HashSet<String>,
 }
 
 impl RunTrees {
@@ -178,6 +193,9 @@ impl RunTrees {
         match (&slot.seed, slot.opener.as_deref() == Some(job.id.as_str())) {
             (Some(seed), true) => record["seed"] = seed.clone(),
             _ => record["continued"] = json!(true),
+        }
+        if let Some(source) = &slot.adopted_from {
+            record["adopted_from"] = json!(source);
         }
         // Пишется до первого шага: уборка обязана снять учётные записи частей и после отказа.
         if !slot.parts.is_empty() {
@@ -257,7 +275,8 @@ impl RunTrees {
 
     fn discard(&mut self, context: &TreeContext, key: &str) {
         let Some(slot) = self.slots.shift_remove(key) else { return };
-        if slot.failed.is_some() {
+        // Перенятый каталог принадлежит исходному прогону.
+        if slot.failed.is_some() || slot.adopted_from.is_some() {
             return;
         }
         let failures = discard_tree_dir(&slot.mode, &slot.dir, &slot.parts, context.cwd, context.run_dir).unwrap_or_else(|error| vec![format!("{error:#}")]);
@@ -270,6 +289,13 @@ impl RunTrees {
         let key = tree_key(job);
         let shared = shared_tree_of(job);
         let opener = record.as_ref().map(|_| job.id.clone());
+        let restore = self.resume_of(context, &key);
+        // Возобновление перенимает каталог дерева у исходного прогона: в нём и установленные зависимости, и сборка.
+        if let Some((run_id, (dir, parts))) = restore.as_ref().and_then(|restore| Some((&restore.run_id, restore.adopt.as_ref().filter(|(dir, _)| dir.exists())?))) {
+            self.slots.insert(key.clone(), Slot { mode: job.workspace.mode.clone(), dir: dir.clone(), opener, seed: None, failed: None, parts: parts.clone(), adopted_from: Some(run_id.clone()) });
+            self.restore(context, &key, restore.as_ref().and_then(|restore| restore.anchor.as_ref()));
+            return;
+        }
         let dir = tree_dir_path(context.run_dir, job.workspace.path.as_deref(), shared, &job.id);
         let opened = open_tree_dir(&OpenTree {
             mode: &job.workspace.mode,
@@ -294,11 +320,63 @@ impl RunTrees {
                     }
                     self.events.push(event);
                 }
-                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: record, failed: None, parts });
+                self.slots.insert(key.clone(), Slot { mode: job.workspace.mode.clone(), dir, opener, seed: record, failed: None, parts, adopted_from: None });
+                if let Some(anchor) = restore.as_ref().and_then(|restore| restore.anchor.as_ref()) {
+                    self.restore(context, &key, Some(anchor));
+                }
             }
             Err(error) => {
-                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: None, failed: Some(format!("{error:#}")), parts: Vec::new() });
+                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: None, failed: Some(format!("{error:#}")), parts: Vec::new(), adopted_from: None });
             }
+        }
+    }
+
+    /// Что возобновление знает о дереве; спрашивается один раз на дерево.
+    fn resume_of(&mut self, context: &TreeContext, key: &str) -> Option<Restore> {
+        let plan = context.resume?;
+        if !self.resumed.insert(key.to_string()) {
+            return None;
+        }
+        let members: Vec<&str> = context.pipeline.jobs.iter().filter(|job| tree_key(job) == key).map(|job| job.id.as_str()).collect();
+        let restores: Vec<&(String, Anchor, Vec<String>)> = plan.restore_workspace.iter().filter(|(job, ..)| members.contains(&job.as_str())).collect();
+        let last = restores.last();
+        // Каталог берётся из записи работы, чьё состояние возобновление продолжает, а без перенесённых
+        // шагов — любой работы дерева: он перенимается тоже, но приводится к исходному состоянию целиком.
+        let owner = last.map(|(job, ..)| job.as_str()).or_else(|| members.iter().copied().find(|id| plan.source_workspaces.contains_key(*id)));
+        let adopt = owner.and_then(|id| plan.source_workspaces.get(id)).filter(|previous| previous["mode"] != "cwd").and_then(|previous| {
+            let parts = previous["nested"].as_array().into_iter().flatten().filter_map(|part| Some((part["dir"].as_str()?.to_string(), PathBuf::from(part["repo"].as_str()?)))).collect();
+            Some((PathBuf::from(previous["path"].as_str()?), parts))
+        });
+        if last.is_none() && adopt.is_none() {
+            return None;
+        }
+        let anchor = last.map(|(_, anchor, _)| {
+            let mut paths: Vec<String> = restores.iter().flat_map(|(_, _, paths)| paths.iter().cloned()).collect();
+            paths.sort();
+            paths.dedup();
+            (anchor.clone(), paths)
+        });
+        Some(Restore { run_id: plan.source_run_id.clone(), adopt, anchor })
+    }
+
+    /// Привести каталог дерева к состоянию перед первым переисполнением: перенятый — сначала к исходному
+    /// состоянию нового прогона, затем пути перенесённых шагов — по якорю последнего из них.
+    /// Недоступный якорь не отказ: лишнее переисполнится, как и без возобновления.
+    fn restore(&mut self, context: &TreeContext, key: &str, anchor: Option<&(Anchor, Vec<String>)>) {
+        let Some(slot) = self.slots.get(key).filter(|slot| slot.failed.is_none()) else { return };
+        let nested = if slot.mode == "worktree" { context.nested } else { &[] };
+        let restored = (|| -> Result<Option<Value>> {
+            let anchorer = Anchorer::of(&slot.dir, &context.run_dir.join("anchors"), context.anchor_kind, &format!("resume:{key}"), context.cwd, nested)?;
+            if slot.adopted_from.is_some() {
+                reset_to_initial(&slot.mode, &slot.dir, &slot.parts, context.cwd, context.source_commits)?;
+            }
+            let Some((anchor, paths)) = anchor else { return Ok(None) };
+            anchorer.restore_paths(anchor, paths)?;
+            Ok(Some(json!({ "kind": "tree.restored", "anchor": anchor.id, "path": slot.dir.to_string_lossy() })))
+        })();
+        match restored {
+            Ok(event) => self.events.extend(event),
+            Err(error) => self.events.push(json!({ "kind": "bookkeeping.failed", "operation": "восстановление дерева по якорю", "detail": format!("{error:#}") })),
         }
     }
 }

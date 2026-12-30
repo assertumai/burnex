@@ -11,6 +11,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
+
 use anyhow::{Context, Result};
 use burnex_document::config::typed::Config;
 use burnex_document::graph::execution_order;
@@ -88,6 +90,10 @@ pub struct Plan {
     pub(crate) steps: Vec<StepPlan>,
     /// К какому состоянию и какие пути дерева вернуть перед прогоном.
     pub(crate) restore: Option<(Anchor, Vec<String>)>,
+    /// То же для работ в отдельных деревьях, в порядке исполнения: работа, якорь её последнего перенесённого шага и пути.
+    pub(crate) restore_workspace: Vec<(String, Anchor, Vec<String>)>,
+    /// Записи рабочих каталогов работ исходного прогона: каталог дерева возобновление перенимает.
+    pub(crate) source_workspaces: IndexMap<String, Value>,
     ignored_edits: Vec<String>,
     from_scratch: bool,
     /// Прошлый прогон оборвался на шаге: заметка об этом ждёт шага агента.
@@ -161,10 +167,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         // Решение, не применённое прошлым прогоном, движок переносит в новый; исполнитель этого не умеет.
         if item.steps.iter().any(|step| matches!(step.body, StepBody::Plugin { .. })) {
             return job("есть шаг decision", item);
-        }
-        // Движок перенимает каталог дерева у исходного прогона; исполнитель этого не умеет.
-        if item.workspace.mode != "cwd" {
-            return job("работа идёт в отдельном дереве", item);
         }
         // Работа с общей сессией повторяется целиком, и её until идёт с первой итерации; пошаговый перенос внутри until исполнитель не ведёт.
         if item.until.is_some() && item.session != "shared" {
@@ -255,7 +257,9 @@ fn steps_of(record: &Value) -> &[Value] {
 fn final_anchor(status: &Value) -> Option<Anchor> {
     let mut jobs: Vec<&Value> = status["jobs"].as_array()?.iter().collect();
     jobs.sort_by_key(|job| job["finished_at"].as_str().unwrap_or_default());
-    jobs.iter().rev().find_map(|job| steps_of(job).iter().rev().find_map(|step| anchor_of(step, "tree_id")))
+    let last = |in_cwd: bool| jobs.iter().rev().filter(|job| !in_cwd || job["workspace"]["mode"].as_str().is_none_or(|mode| mode == "cwd")).find_map(|job| steps_of(job).iter().rev().find_map(|step| anchor_of(step, "tree_id")));
+    // С каталогом запуска сравнимо состояние работы, которая в нём и шла; без таких — любой.
+    last(true).or_else(|| last(false))
 }
 
 /// Точка `--from`: работа целиком либо её шаг.
@@ -397,6 +401,9 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     let mut upstream: Vec<(&str, Value)> = Vec::new();
     let mut ignored: HashSet<String> = HashSet::new();
     let mut produced: HashSet<String> = HashSet::new();
+    // Пути, произведённые перенесёнными шагами, и последний перенесённый шаг — по работам.
+    let mut produced_by_job: IndexMap<&str, HashSet<String>> = IndexMap::new();
+    let mut last_reused_by_job: HashMap<&str, &Value> = HashMap::new();
     let mut last_reused: Option<&Value> = None;
     let mut poisoned: Option<String> = None;
     let mut reached_from = false;
@@ -426,7 +433,10 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
             ignored.extend(edits);
             let decision = match (reason, previous) {
                 (None, Some(previous)) if previous["status"].as_str() == Some("success") => {
-                    produced.extend(tree.produced(previous).unwrap_or_default());
+                    let own = tree.produced(previous).unwrap_or_default();
+                    produced_by_job.entry(&job.id).or_default().extend(own.iter().cloned());
+                    produced.extend(own);
+                    last_reused_by_job.insert(&job.id, previous);
                     last_reused = Some(previous);
                     Decision::Reuse(previous.clone())
                 }
@@ -488,14 +498,29 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     }
 
     let any_reuse = steps.iter().any(|plan| matches!(plan.decision, Decision::Reuse(_)));
-    let mut restorable: Vec<String> = produced.into_iter().filter(|path| !ignored.contains(path)).collect();
+    // Каталогу запуска — только произведённое работами, которые в нём и шли: остальное лежит в своих деревьях.
+    let in_cwd = |id: &str| pipeline.jobs.iter().find(|job| job.id == id).is_none_or(|job| job.workspace.mode == "cwd");
+    let mut restorable: Vec<String> = produced.into_iter().filter(|path| !ignored.contains(path) && produced_by_job.iter().any(|(job, paths)| paths.contains(path) && in_cwd(job))).collect();
     restorable.sort();
+    let mut restore_workspace: Vec<(String, Anchor, Vec<String>)> = Vec::new();
+    for job in order.iter().filter(|job| any_reuse && job.workspace.mode != "cwd") {
+        if !steps.iter().any(|plan| plan.job == job.id && matches!(plan.decision, Decision::Reuse(_))) {
+            continue;
+        }
+        let Some(anchor) = last_reused_by_job.get(job.id.as_str()).and_then(|step| anchor_of(step, "tree_id")) else { continue };
+        let mut paths: Vec<String> = produced_by_job.get(job.id.as_str()).into_iter().flatten().filter(|path| !ignored.contains(*path)).cloned().collect();
+        paths.sort();
+        if !paths.is_empty() {
+            restore_workspace.push((job.id.clone(), anchor, paths));
+        }
+    }
+    let source_workspaces = records.iter().filter_map(|record| Some((record["id"].as_str()?.to_string(), record.get("workspace")?.clone()))).collect();
     let restore = last_reused.and_then(|step| anchor_of(step, "tree_id")).filter(|_| any_reuse && !restorable.is_empty()).map(|anchor| (anchor, restorable));
     let mut ignored_edits: Vec<String> = ignored.into_iter().collect();
     ignored_edits.sort();
     let agentic = |plan: &StepPlan| pipeline.jobs.iter().filter(|job| job.id == plan.job).flat_map(|job| &job.steps).any(|step| step.common.id == plan.step && matches!(step.body, StepBody::Agent { .. }));
     let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan)).map(|plan| plan.job.clone());
-    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
+    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, restore_workspace, source_workspaces, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
 }
 
 /// Вопрос о шаге: переносится ли его прошлый результат.

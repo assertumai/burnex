@@ -181,6 +181,37 @@ pub(crate) fn discard_tree_dir(mode: &str, dir: &Path, parts: &[Part], cwd: &Pat
 }
 
 /// Что нужно, чтобы завести каталог дерева.
+/// Привести перенятый каталог к исходному состоянию нового прогона, не трогая игнорируемое:
+/// отслеживаемое — к коммиту начала прогона (`worktree`) либо к каталогу запуска (`copy`),
+/// новое неигнорируемое снимается. Установленные зависимости и сборка остаются на месте.
+pub(crate) fn reset_to_initial(mode: &str, dir: &Path, parts: &[Part], cwd: &Path, source_commits: &IndexMap<String, String>) -> Result<()> {
+    if mode == "worktree" {
+        // Корень не снимает каталоги частей: это чужие рабочие деревья.
+        let keep: Vec<String> = parts.iter().map(|(part, _)| format!("--exclude=/{part}")).collect();
+        for rel in std::iter::once(".").chain(parts.iter().map(|(part, _)| part.as_str())) {
+            let at = dir.join(rel);
+            git_in(&at, &["reset", "--quiet", "--hard", source_commits.get(rel).map_or("HEAD", String::as_str)], &[])?;
+            let mut clean = vec!["clean", "-fdq"];
+            if rel == "." {
+                clean.extend(keep.iter().map(String::as_str));
+            }
+            git_in(&at, &clean, &[])?;
+        }
+        return Ok(());
+    }
+    for path in visible_files(dir)? {
+        let _ = fs::remove_file(dir.join(path));
+    }
+    for path in visible_files(cwd)? {
+        let to = dir.join(&path);
+        if let Some(parent) = to.parent() {
+            make_dir(parent)?;
+        }
+        burnex_lanes::live::copy_tree(&cwd.join(&path), &to)?;
+    }
+    Ok(())
+}
+
 pub(crate) struct OpenTree<'a> {
     pub mode: &'a str,
     pub dir: &'a Path,
