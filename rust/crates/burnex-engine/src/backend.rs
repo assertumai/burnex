@@ -450,8 +450,37 @@ fn read_refusal(record: &Value) -> Option<Refusal> {
         None if ["failed to authenticate", "authentication failed", "oauth session"].iter().any(|mark| lower.contains(mark)) => "unauthenticated",
         None => return None,
     };
-    // Момент сброса окна из текста отказа исполнитель не разбирает.
-    Some(Refusal { class, message, status_code, reset_at: None })
+    let reset_at = if class == "rate_limit" { parse_reset_at(&message, burnex_journal::clock::now_ms()) } else { None };
+    Some(Refusal { class, message, status_code, reset_at })
+}
+
+/// Момент сброса окна лимита из текста отказа. Распознаются две формы: метка ISO 8601 со смещением или `Z`
+/// (`resets 2026-05-01T10:00:00Z`) и настенное время с поясом (`resets 3pm (Europe/Berlin)`).
+/// Момент в прошлом, неизвестный пояс и нераспознанная форма момента не дают: он не угадывается.
+fn parse_reset_at(message: &str, now: i64) -> Option<i64> {
+    let find = |pattern: &str| regress::Regex::with_flags(pattern, "i").ok()?.find(message);
+    let group = |found: &regress::Match, index: usize| found.group(index).map(|range| &message[range]);
+    if let Some(found) = find(r"resets?\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))") {
+        let parsed = group(&found, 1)?.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+        return (parsed > now).then_some(parsed);
+    }
+    let found = find(r"resets?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)")?;
+    let hour: i64 = group(&found, 1)?.parse().ok()?;
+    let minute: i64 = group(&found, 2).map_or(Some(0), |text| text.parse().ok())?;
+    if !(1..=12).contains(&hour) {
+        return None;
+    }
+    let hour = if group(&found, 3)?.eq_ignore_ascii_case("pm") { hour % 12 + 12 } else { hour % 12 };
+    let zone = jiff::tz::TimeZone::get(group(&found, 4)?).ok()?;
+    let offset = |utc_ms: i64| Some(i64::from(zone.to_offset(jiff::Timestamp::from_millisecond(utc_ms).ok()?).seconds()) * 1000);
+    // Смещение пояса берётся в точке-кандидате, как у движка: в пределах суток оно почти никогда не меняется.
+    const DAY: i64 = 86_400_000;
+    let today = (now + offset(now)?).div_euclid(DAY) * DAY + hour * 3_600_000 + minute * 60_000;
+    let candidate = today - offset(today)?;
+    if candidate > now {
+        return Some(candidate);
+    }
+    Some(today + DAY - offset(today + DAY)?)
 }
 
 /// Действующие права шага: объявленные им, иначе права бэкенда; строгость наследуется.
@@ -600,6 +629,23 @@ mod tests {
         let (command, env) = launch_claude(&backend(), &invocation);
         assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
         assert!(env.is_empty());
+    }
+
+    #[test]
+    fn reset_moment_is_read_from_the_refusal_text_and_never_guessed() {
+        // 2026-05-01T10:00:00Z.
+        let now = burnex_journal::clock::parse_iso("2026-05-01T10:00:00.000Z").unwrap();
+        let at = |text: &str| burnex_journal::clock::parse_iso(text).unwrap();
+        assert_eq!(parse_reset_at("usage limit reached; resets 2026-05-01T12:30:00Z", now), Some(at("2026-05-01T12:30:00.000Z")));
+        assert_eq!(parse_reset_at("limit. Reset 2026-05-01T14:30:00.500+02:00.", now), Some(at("2026-05-01T12:30:00.500Z")));
+        assert_eq!(parse_reset_at("resets 2026-05-01T09:00:00Z", now), None);
+        // Настенное время — ближайшее будущее наступление в названном поясе.
+        assert_eq!(parse_reset_at("Claude usage limit reached. Your limit resets 3pm (Europe/Berlin)", now), Some(at("2026-05-01T13:00:00.000Z")));
+        assert_eq!(parse_reset_at("resets 11:30am (Europe/Berlin)", now), Some(at("2026-05-02T09:30:00.000Z")));
+        assert_eq!(parse_reset_at("resets 12am (UTC)", now), Some(at("2026-05-02T00:00:00.000Z")));
+        assert_eq!(parse_reset_at("resets 3pm (Нигде/Такого)", now), None);
+        assert_eq!(parse_reset_at("resets 13pm (UTC)", now), None);
+        assert_eq!(parse_reset_at("usage limit reached", now), None);
     }
 
     #[test]

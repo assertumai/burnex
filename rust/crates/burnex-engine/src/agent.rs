@@ -350,29 +350,23 @@ impl Engine<'_> {
         state.context_sent.insert(alias.to_string());
     }
 
-    /// Отказ бэкенда — самого шага либо судьи в нём: событие и исход шага.
-    /// Повтором он не лечится: аутентификацию чинит человек, окно подписки — время.
-    pub(crate) fn backend_refused(&self, job_id: &str, step_id: &str, attempt: u32, refusal: &Refusal) -> Result<(&'static str, Option<String>, &'static str)> {
-        let mut event = json!({ "kind": "backend.refused", "job": job_id, "step": step_id, "attempt": attempt, "class": refusal.class });
-        if let Some(code) = refusal.status_code {
-            event["status_code"] = json!(code);
-        }
-        event["message"] = json!(refusal.message);
-        self.event(event)?;
-        Ok(match refusal.class {
-            "unauthenticated" => ("failed", Some(refusal.describe()), "backend_unauthenticated"),
-            _ => ("budget_exceeded", Some(format!("{job_id}/{step_id}: упор в окно лимита подписки бэкенда — {}", refusal.message)), "backend_rate_limited"),
-        })
-    }
-
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
         self.perform_call(place, None)
     }
 
-    /// Попытки вызова агента: сам шаг агента либо участник шага `review` или `discuss` —
-    /// его расход ложится под тот же шаг отдельной записью.
+    /// Вызов агента: сам шаг агента либо участник шага `review` или `discuss` — его расход ложится под тот же шаг
+    /// отдельной записью. Исполнение повторяется целиком, пока его обрывает ожидание сброса окна лимита.
     pub(crate) fn perform_call(&self, place: &Place, participant: Option<&str>) -> Result<Performed> {
+        loop {
+            if let Some(performed) = self.call_pass(place, participant)? {
+                return Ok(performed);
+            }
+        }
+    }
+
+    /// Попытки вызова агента. `None` — окно лимита переждали: вызов исполняется заново.
+    fn call_pass(&self, place: &Place, participant: Option<&str>) -> Result<Option<Performed>> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, mcp, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
@@ -644,14 +638,38 @@ impl Engine<'_> {
 
         if let Some(found) = &exceeded {
             self.event(json!({ "kind": "budget.exceeded", "scope": found.scope, "job": job_id, "step": step_id, "dimension": found.dimension, "used": Num(found.used), "limit": Num(found.limit) }))?;
+        }
+
+        if let Some(refusal) = &refused {
+            match self.backend_refused(run, step, number, refusal)? {
+                crate::wait::Refused::Retry => return Ok(None),
+                crate::wait::Refused::Final(outcome, why, halt) => (status, reason, cause) = (outcome, why, halt),
+            }
+        } else if let Some(found) = exceeded.clone().filter(|found| found.wait) {
+            // Перейдённую долю окна велено переждать. Отмена важнее: ждать уже нечего.
+            let waited = if self.canceled() {
+                crate::wait::Waited::Canceled
+            } else {
+                self.state().usage.seal(job_id, step_id);
+                self.await_window(found.resets_at, (job_id, step_id), &found.scope, Some(found.limit))?
+            };
+            match waited {
+                crate::wait::Waited::Resumed => return Ok(None),
+                crate::wait::Waited::Canceled => {
+                    (status, cause) = ("canceled", "canceled");
+                    exceeded = None;
+                }
+                crate::wait::Waited::Stopped(why) => {
+                    let stopped = Exceeded { wait: false, degeneration: Some(why), ..found };
+                    (status, reason, cause) = ("budget_exceeded", Some(stopped.describe()), "budget_exceeded");
+                    exceeded = Some(stopped);
+                }
+            }
+        } else if let Some(found) = &exceeded {
             // Попытку оборвал потолок, а не отмена прогона.
             if status == "canceled" && !self.canceled() {
                 (status, reason, cause) = ("budget_exceeded", Some(found.describe()), "budget_exceeded");
             }
-        }
-
-        if let Some(refusal) = &refused {
-            (status, reason, cause) = self.backend_refused(job_id, step_id, number, refusal)?;
         }
 
         let mut extra = Vec::new();
@@ -660,7 +678,7 @@ impl Engine<'_> {
         }
         // Шаг, остановленный отказом бэкенда, записывается без наблюдений вызова — как у движка.
         if refused.is_some() {
-            return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None });
+            return Ok(Some(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None }));
         }
         if !last.observed.is_empty() {
             extra.push(("observed_inputs", json!(last.observed.iter().map(|path| String::from_utf16_lossy(path)).collect::<Vec<_>>())));
@@ -668,7 +686,7 @@ impl Engine<'_> {
         if let Some(init) = last.init {
             extra.push(("backend_init", init));
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured })
+        Ok(Some(Performed { status, reason, cause, attempts, number, extra, exceeded, structured }))
     }
 }
 

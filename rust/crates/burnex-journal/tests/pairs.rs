@@ -170,6 +170,8 @@ struct Normalizer {
 /// Поля, которые у исполнителей различаются по замыслу или от запуска к запуску.
 const DROPPED: &[&str] = &["ts", "engine", "executor", "owner", "format"];
 const DURATIONS: &[&str] = &["wallclock_ms", "silent_ms", "wait_ms", "actual_ms"];
+/// Моменты сброса окна лимита: подставной агент отсчитывает их от своего запуска.
+const MOMENTS: &[&str] = &["resets_at", "resetAt", "wake_at"];
 /// Хеши считаются от вывода своей библиотеки и между исполнителями не совпадают.
 const HASHES: &[&str] = &["dirty_hash", "source_commits"];
 
@@ -192,6 +194,7 @@ impl Normalizer {
                         let value = match key.as_str() {
                             "pid" => json!(0),
                             key if DURATIONS.contains(&key) => json!(0),
+                            key if MOMENTS.contains(&key) && value.as_f64().is_some_and(|at| at > 1_000_000_000_000.0) => json!(0),
                             // Имя ожидания решения — хеш от момента его начала.
                             "wait_id" => json!("<wait>"),
                             key if HASHES.contains(&key) && (value.is_string() || value.is_object()) => json!("<hash>"),
@@ -251,6 +254,21 @@ fn mask_moments(text: &str) -> String {
     out
 }
 
+/// Момент сброса окна в сыром выводе подставного агента: `"resets_at":<миллисекунды эпохи>` → нуль.
+fn mask_resets(text: &str) -> String {
+    const KEY: &str = "\"resets_at\":";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(KEY) {
+        let after = &rest[at + KEY.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&rest[..at + KEY.len()]);
+        out.push_str(if digits >= 13 { "0" } else { &after[..digits] });
+        rest = &after[digits..];
+    }
+    out + rest
+}
+
 fn collect(run_dir: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BTreeMap<String, Value>) {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
     entries.sort();
@@ -275,7 +293,7 @@ fn collect(run_dir: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BTreeMa
             // Текст YAML у исполнителей разный, значения обязаны совпасть.
             norm.value(serde_json::to_value(yaml_serde::from_str::<yaml_serde::Value>(&text).unwrap()).unwrap())
         } else {
-            Value::String(norm.text(&text))
+            Value::String(mask_resets(&norm.text(&text)))
         };
         snapshot.insert(relative, value);
     }

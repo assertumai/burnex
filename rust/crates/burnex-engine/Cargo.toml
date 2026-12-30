@@ -13,6 +13,7 @@ burnex-knowledge = { path = "../burnex-knowledge" }
 burnex-lanes = { path = "../burnex-lanes" }
 getrandom.workspace = true
 indexmap.workspace = true
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 regress = "0.12.0"
 serde.workspace = true
 serde_json.workspace = true

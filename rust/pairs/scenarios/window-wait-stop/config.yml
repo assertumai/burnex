@@ -1,0 +1,3 @@
+version: 1
+defaults:
+  max_wait: 6s

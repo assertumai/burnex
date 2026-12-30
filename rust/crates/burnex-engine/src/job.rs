@@ -329,7 +329,8 @@ impl Engine<'_> {
                 "violation" => return Ok(Outcome { status: "failed", reason: done.reason, terminal: true, ..Outcome::default() }),
                 "failed" => return Ok(Outcome::failed(detail(), done.cause)),
                 "budget_exceeded" => return Ok(Outcome { status: "budget_exceeded", reason: Some(detail()), cause: Some(done.cause), ..Outcome::default() }),
-                "canceled" => return Ok(Outcome::canceled(detail())),
+                // Шаг, отменённый посреди сна до сброса окна, причины не несёт — не несёт её и работа.
+                "canceled" => return Ok(Outcome { reason: done.reason.as_ref().map(|_| detail()), ..Outcome::canceled("") }),
                 // Шаг объявил пропуск: остальные шаги работы не исполняются.
                 "skipped" => return Ok(Outcome::skipped(detail(), "declared")),
                 _ => {}

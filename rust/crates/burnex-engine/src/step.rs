@@ -579,7 +579,9 @@ impl Engine<'_> {
         }
 
         // Попытки: отказ любой природы повторяется, пока попытки не кончились; пропуск и отмена окончательны.
+        // Исполнение повторяется целиком, если судья упёрся в окно лимита и его сброс переждали.
         let max = (common.attempts.max.0 as u32).max(1);
+        loop {
         let mut attempts: Vec<Value> = Vec::new();
         let (mut status, mut reason, mut cause) = ("failed", None, "expect_failed");
         let mut number = 0;
@@ -719,9 +721,13 @@ impl Engine<'_> {
         // Командный шаг сам расхода не несёт: потолок мог перейти его судья либо время.
         let exceeded = exceeded.or_else(|| self.exceeded(run, Some((step, started)), None));
         if let Some(refusal) = &refused {
-            (status, reason, cause) = self.backend_refused(job_id, step_id, number, refusal)?;
+            match self.backend_refused(run, step, number, refusal)? {
+                crate::wait::Refused::Retry => continue,
+                crate::wait::Refused::Final(outcome, why, halt) => (status, reason, cause) = (outcome, why, halt),
+            }
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") })
+        return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") });
+        }
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.

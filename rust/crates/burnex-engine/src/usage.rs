@@ -114,13 +114,13 @@ impl Engine<'_> {
         if job.budget_exempt != Some(true) {
             scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: run_limits, started: None });
         } else if run_limits.rate_limit_pct.is_some() {
-            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits { rate_limit_pct: run_limits.rate_limit_pct, ..Limits::default() }, started: None });
+            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits { rate_limit_pct: run_limits.rate_limit_pct, wait: run_limits.wait, ..Limits::default() }, started: None });
         }
         state.usage.check(&scopes, &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64, usage)
     }
 
     fn loop_scope(def: &Loop, started: Option<Instant>) -> Scope<'_> {
-        let limits = Limits { tokens: None, cost_micro_usd: def.cost_micro_usd.map(|value| value.0), wallclock_ms: def.wallclock_ms.map(|value| value.0), rate_limit_pct: None };
+        let limits = Limits { tokens: None, cost_micro_usd: def.cost_micro_usd.map(|value| value.0), wallclock_ms: def.wallclock_ms.map(|value| value.0), rate_limit_pct: None, wait: false };
         Scope { name: format!("цикл {}", def.id), reach: Reach::Loop(&def.jobs), limits, started }
     }
 
@@ -140,12 +140,14 @@ pub(crate) struct Limits {
     pub wallclock_ms: Option<f64>,
     /// Доля окна лимита подписки, процентов.
     pub rate_limit_pct: Option<f64>,
+    /// Перейдённую долю окна пережидают (`on_exceed: wait`), а не останавливаются на ней.
+    pub wait: bool,
 }
 
 impl Limits {
     pub fn of(budget: Option<&Budget>) -> Self {
         let Some(budget) = budget else { return Self::default() };
-        Self { tokens: budget.tokens.map(|value| value.0), cost_micro_usd: budget.cost_micro_usd.map(|value| value.0), wallclock_ms: budget.wallclock_ms.map(|value| value.0), rate_limit_pct: budget.rate_limit_pct.map(|value| value.0) }
+        Self { tokens: budget.tokens.map(|value| value.0), cost_micro_usd: budget.cost_micro_usd.map(|value| value.0), wallclock_ms: budget.wallclock_ms.map(|value| value.0), rate_limit_pct: budget.rate_limit_pct.map(|value| value.0), wait: budget.on_exceed == "wait" }
     }
 }
 
@@ -178,6 +180,12 @@ pub(crate) struct Exceeded {
     pub dimension: &'static str,
     pub used: f64,
     pub limit: f64,
+    /// Перейдена доля окна, которую велено переждать.
+    pub wait: bool,
+    /// Момент сброса окна, как его сообщил бэкенд: миллисекунды эпохи.
+    pub resets_at: Option<f64>,
+    /// Почему ожидание выродилось в остановку.
+    pub degeneration: Option<String>,
 }
 
 impl Exceeded {
@@ -188,7 +196,10 @@ impl Exceeded {
             "rate_limit" => format!("окно лимитов израсходовано на {}% при потолке {}%", burnex_base::units::js_number(self.used), burnex_base::units::js_number(self.limit)),
             _ => format!("прошло {} при потолке {}", format_duration(self.used), format_duration(self.limit)),
         };
-        format!("{}: {amounts}", self.scope)
+        match &self.degeneration {
+            Some(degeneration) => format!("{}: {amounts}; {degeneration}", self.scope),
+            None => format!("{}: {amounts}", self.scope),
+        }
     }
 }
 
@@ -263,6 +274,23 @@ impl UsageBook {
         }
     }
 
+    /// Запечатать расход шага перед его переисполнением: новые попытки начнут счёт под теми же номерами,
+    /// а расход оборванных останется учтённым.
+    pub fn seal(&mut self, job: &str, step: &str) {
+        let entries: Vec<(Address, Counters)> = self.attempts.drain(..).collect();
+        for (mut address, counters) in entries {
+            if address.seal == 0 && address.job == job && address.step == step {
+                self.seals += 1;
+                let sealed = Address { seal: self.seals, ..address.clone() };
+                if let Some(known) = self.unpriced.iter_mut().find(|known| **known == address) {
+                    *known = sealed.clone();
+                }
+                address = sealed;
+            }
+            self.attempts.insert(address, counters);
+        }
+    }
+
     /// Первый перейдённый потолок среди областей, от ближней к дальней.
     pub fn check(&self, scopes: &[Scope], elapsed_since: &dyn Fn(Option<Instant>) -> f64, usage: Option<&Value>) -> Option<Exceeded> {
         const PASS: u32 = 100_000;
@@ -276,7 +304,7 @@ impl UsageBook {
             let mut used = Counters::default();
             self.attempts.iter().filter(|(address, _)| within(address)).for_each(|(_, counters)| used.add(counters));
             let run = matches!(scope.reach, Reach::Run);
-            let exceeded = |dimension, used, limit| Some(Exceeded { scope: scope.name.clone(), run, dimension, used, limit });
+            let exceeded = |dimension, used, limit| Some(Exceeded { scope: scope.name.clone(), run, dimension, used, limit, wait: false, resets_at: None, degeneration: None });
             if let Some(limit) = scope.limits.tokens.filter(|limit| used.billable > *limit) {
                 return exceeded("tokens", used.billable, limit);
             }
@@ -295,8 +323,8 @@ impl UsageBook {
                     Some(kept) if window["resets_at"].as_f64().unwrap_or(f64::NEG_INFINITY) <= kept["resets_at"].as_f64().unwrap_or(f64::NEG_INFINITY) => Some(kept),
                     _ => Some(window),
                 });
-                if let Some(used) = worst.and_then(|window| window["used_pct"].as_f64()) {
-                    return exceeded("rate_limit", used, limit);
+                if let Some((window, used)) = worst.and_then(|window| Some((window, window["used_pct"].as_f64()?))) {
+                    return Some(Exceeded { wait: scope.limits.wait, resets_at: window["resets_at"].as_f64(), ..exceeded("rate_limit", used, limit)? });
                 }
             }
         }

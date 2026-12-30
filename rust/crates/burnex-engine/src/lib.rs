@@ -26,6 +26,7 @@ pub use secrets::Refusal as SecretRefusal;
 mod step;
 mod trees;
 mod usage;
+mod wait;
 mod workspace;
 
 use std::collections::HashSet;
@@ -95,29 +96,20 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if let Some(what) = secrets::unsupported(pipeline, config) {
         return Some(what);
     }
-    // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
-    // Доля окна лимитов сверяется; ожидание его сброса (`on_exceed: wait`) исполнитель не ведёт.
-    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some() && budget.on_exceed == "wait");
     // Денежный потолок при бэкенде, который цену не сообщает, движок сопровождает прогнозом и предупреждениями.
+    // Ожидание сброса окна у участников шагов `review` и `discuss` исполнитель не ведёт.
+    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.on_exceed == "wait");
     let costly = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some());
     let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
-    if agents {
-        if let Some(what) = uncollectable(&pipeline.context, false) {
-            return Some(format!("{what} (контекст пайплайна)"));
-        }
-        if limited(&pipeline.budget) {
-            return Some("ожидание сброса окна лимитов (on_exceed: wait)".to_string());
-        }
+    if agents && let Some(what) = uncollectable(&pipeline.context, false) {
+        return Some(format!("{what} (контекст пайплайна)"));
     }
     for job in &pipeline.jobs {
         let at = |what: &str| Some(format!("{what} (работа {})", job.id));
         let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
         if let Some(what) = uncollectable(&job.context, true).filter(|_| agentic) {
             return at(what);
-        }
-        if agentic && limited(&job.budget) {
-            return at("ожидание сброса окна лимитов (on_exceed: wait)");
         }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
@@ -172,9 +164,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     }
                     if let Some(what) = uncollectable(&step.common.context, true) {
                         return at(what);
-                    }
-                    if limited(&step.common.budget) {
-                        return at("ожидание сброса окна лимитов (on_exceed: wait)");
                     }
                 }
                 StepBody::Plugin { name, fields } if name == "decision" => {
@@ -309,8 +298,12 @@ pub(crate) struct State<'a> {
     pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
-    /// Отрезки ожидания решения: в бюджет времени они не входят.
+    /// Отрезки ожидания решения и сна до сброса окна лимита: в бюджет времени они не входят.
     pub waits: Vec<(Instant, Instant)>,
+    /// Отрезки сна до сброса окна лимита: их объединение ограничено пределом `defaults.max_wait`.
+    pub window_waits: Vec<(Instant, Instant)>,
+    /// Моменты, до которых прогон сейчас спит в ожидании окна.
+    pub wake: Vec<String>,
     /// Заметка о провале прошлого прогона, ещё не отданная шагу агента.
     pub failure_note: Option<String>,
     /// Маскировщик значений секретов: событие уходит в журнал без них.
@@ -511,6 +504,9 @@ impl<'a> Engine<'a> {
         if let Some(blocked) = blocked {
             document["resume"] = json!({ "command": format!("burnex resume {} --from {}", short_run_id(&self.run_id), self.resume_target(&blocked)), "blocked_by": blocked });
         }
+        if let Some(earliest) = state.wake.iter().min() {
+            document["wake_at"] = json!(earliest);
+        }
         if !state.awaiting.is_empty() {
             document["awaiting"] = json!(state.awaiting);
         }
@@ -681,7 +677,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
