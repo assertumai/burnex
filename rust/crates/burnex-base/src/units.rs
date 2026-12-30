@@ -341,6 +341,28 @@ pub fn format_columns(rows: &[Vec<String>]) -> Vec<String> {
         .collect()
 }
 
+/// Число документа. В JSON целое пишется без дробной части, как в JavaScript.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct Num(pub f64);
+
+impl serde::Serialize for Num {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        json_number(self.0).serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Num {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        f64::deserialize(deserializer).map(Num)
+    }
+}
+
+impl From<f64> for Num {
+    fn from(value: f64) -> Self {
+        Num(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

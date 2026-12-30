@@ -1,0 +1,65 @@
+{
+ "wrappers": {
+  "step": "dist/src/parts/pipeline/step/wrapper.js"
+ },
+ "backends": [
+  {
+   "specifier": "burnex/backends/codex",
+   "plugin": "codex",
+   "backends": {
+    "codex": {
+     "command": "codex",
+     "default_model": "gpt-5.6-terra",
+     "sessions": true,
+     "structured_output": true,
+     "strict_permissions": false,
+     "mcp": true,
+     "concurrency": 2,
+     "cache_read_weight": 0.1
+    }
+   }
+  },
+  {
+   "specifier": "burnex/backends/cursor",
+   "plugin": "cursor",
+   "backends": {
+    "cursor-agent": {
+     "command": "cursor-agent",
+     "sessions": true,
+     "structured_output": false,
+     "strict_permissions": false,
+     "mcp": false,
+     "concurrency": 2
+    }
+   }
+  },
+  {
+   "specifier": "burnex/backends/copilot",
+   "plugin": "copilot",
+   "backends": {
+    "copilot": {
+     "command": "copilot",
+     "sessions": false,
+     "structured_output": false,
+     "strict_permissions": false,
+     "mcp": false,
+     "concurrency": 2
+    }
+   }
+  },
+  {
+   "specifier": "burnex/backends/antigravity",
+   "plugin": "antigravity",
+   "backends": {
+    "antigravity": {
+     "command": "agy",
+     "sessions": true,
+     "structured_output": true,
+     "strict_permissions": false,
+     "mcp": false,
+     "concurrency": 2
+    }
+   }
+  }
+ ]
+}

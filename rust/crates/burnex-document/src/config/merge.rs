@@ -47,6 +47,8 @@ pub struct DenyContribution {
 pub struct MergeResult {
     pub values: IndexMap<String, Value>,
     pub provenance: IndexMap<String, Source>,
+    /// Номер слоя, давшего значение: одинаковые по виду источники различает он.
+    pub layer_of: IndexMap<String, usize>,
     pub deny_contributions: IndexMap<String, Vec<DenyContribution>>,
 }
 
@@ -178,12 +180,13 @@ pub struct MergeOptions {
 /// Слить слои по порядку: от встроенных умолчаний к флагам.
 pub fn merge_layers(layers: &[Layer], options: &MergeOptions) -> Result<MergeResult, Fault> {
     let mut merged = MergeResult::default();
-    for layer in layers {
+    for (index, layer) in layers.iter().enumerate() {
         let leaves = flatten(&layer.values);
         for head in replaced_heads(&leaves, &options.replace_whole)? {
             let inside = |path: &String| *path == head || path.starts_with(&format!("{head}."));
             merged.values.retain(|path, _| !inside(path));
             merged.provenance.retain(|path, _| !inside(path));
+            merged.layer_of.retain(|path, _| !inside(path));
         }
         for (path, raw) in leaves {
             if options.union_lists.contains(&path) {
@@ -199,6 +202,7 @@ pub fn merge_layers(layers: &[Layer], options: &MergeOptions) -> Result<MergeRes
                 }
                 merged.values.insert(path.clone(), Value::Array(list));
                 merged.deny_contributions.entry(path.clone()).or_default().push(DenyContribution { source: layer.source.clone(), patterns: incoming });
+                merged.layer_of.insert(path.clone(), index);
                 merged.provenance.insert(path, layer.source.clone());
                 continue;
             }
@@ -210,6 +214,7 @@ pub fn merge_layers(layers: &[Layer], options: &MergeOptions) -> Result<MergeRes
                 continue;
             }
             merged.values.insert(path.clone(), normalized);
+            merged.layer_of.insert(path.clone(), index);
             merged.provenance.insert(path, layer.source.clone());
         }
     }

@@ -212,6 +212,17 @@ pub fn normalized(schema: &Value, value: &Value) -> Value {
                     *field = normalized(inner, field);
                 }
             }
+            // Разбор отдаёт объявленные поля в порядке схемы, а не документа.
+            if let Some(declared) = declared {
+                let mut ordered = serde_json::Map::new();
+                for name in declared.keys() {
+                    if let Some(field) = fields.shift_remove(name) {
+                        ordered.insert(name.clone(), field);
+                    }
+                }
+                ordered.extend(std::mem::take(fields));
+                *fields = ordered;
+            }
         }
         Value::Array(items) => {
             if let Some(inner) = rules.get("items") {

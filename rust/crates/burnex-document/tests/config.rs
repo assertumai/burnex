@@ -1,5 +1,7 @@
 //! Общие векторы слияния слоёв конфигурации.
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use burnex_document::config::merge::{Layer, MergeOptions, Source, describe_source, flatten, matches_key_pattern, merge_layers, unflatten};
@@ -73,6 +75,7 @@ mod resolve {
                     "provenance": resolved.merged.provenance.iter().collect::<Vec<_>>(),
                     "denyContributions": resolved.merged.deny_contributions.iter().collect::<Vec<_>>(),
                     "runsRoot": resolved.runs_root().unwrap(),
+                    "config": resolved.config,
                 } }),
                 Err(fault) => json!({ "error": fault }),
             };
@@ -87,7 +90,9 @@ mod resolve {
                     side["error"]["message"] = json!(head);
                 }
             }
-            assert_eq!(got, expected, "случай: {}", case["name"]);
+            if let Some(found) = crate::common::diff(&got, &expected) {
+                panic!("случай {}: {found}", case["name"]);
+            }
         }
     }
 }

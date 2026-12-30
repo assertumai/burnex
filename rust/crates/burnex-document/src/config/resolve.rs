@@ -2,8 +2,10 @@
 //! (`~/.burnex/config.yml`), файл проекта (`.burnex/config.yml`), флаги.
 //! Правила те же, что в `src/parts/pipeline/config/resolve.ts`.
 //!
-//! Слой умолчаний плагинов и дерево плагинов сюда не входят: их заводит
-//! загрузка плагинов, которая переносится своим этапом.
+//! Плагины на JavaScript в процесс на Rust не загружаются. Из ключа `plugins`
+//! узнаются только бэкенды поставки: их умолчания ложатся слоем после
+//! встроенных. Остальные модули названы в `foreign_plugins` — команда решает,
+//! отказать или передать работу движку Node.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -14,6 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::merge::{Layer, MergeOptions, MergeResult, Source, flatten, matches_key_pattern, merge_layers, unflatten};
+use super::typed::{Config, SHIPPED, build_config};
 use crate::schema::{Kind, explain, normalized, schema_of};
 
 pub const CABINET_DIR_NAME: &str = ".burnex";
@@ -87,6 +90,9 @@ pub struct Resolved {
     pub merged: MergeResult,
     pub global_path: PathBuf,
     pub project_path: Option<PathBuf>,
+    pub config: Config,
+    /// Модули ключа `plugins`, которые Rust исполнить не может.
+    pub foreign_plugins: Vec<String>,
     cwd: PathBuf,
     home: PathBuf,
 }
@@ -152,12 +158,34 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     };
     let file_source = |path: &Path| Source::File { path: path.to_string_lossy().into_owned() };
     let mut layers = vec![Layer { source: Source::Builtin, values: DEFAULTS.clone() }];
-    if let Some(config) = read_config_file(&global_path)? {
+    let mut plugins: Vec<String> = Vec::new();
+    let mut listed = |config: &Value| {
+        for module in config.get("plugins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let module = module.strip_prefix("stepcast/").map_or_else(|| module.to_string(), |rest| format!("burnex/{rest}"));
+            if !plugins.contains(&module) {
+                plugins.push(module);
+            }
+        }
+    };
+    let global = read_config_file(&global_path)?;
+    let project = match &project_path {
+        Some(path) => read_config_file(path)?,
+        None => None,
+    };
+    global.iter().chain(&project).for_each(&mut listed);
+    let mut foreign_plugins = Vec::new();
+    for module in plugins {
+        match SHIPPED.backends.iter().find(|shipped| shipped.specifier == module) {
+            Some(shipped) => layers.push(Layer { source: Source::Plugin { name: shipped.plugin.clone() }, values: serde_json::json!({ "backends": shipped.backends }) }),
+            None => foreign_plugins.push(module),
+        }
+    }
+    if let Some(config) = global {
         reject_misplaced(&config, &global_path, &RULES.project_only, "проектной", "Перенесите значение в .burnex/config.yml")?;
         layers.push(Layer { source: file_source(&global_path), values: config });
     }
     if let Some(path) = &project_path
-        && let Some(config) = read_config_file(path)?
+        && let Some(config) = project
     {
         reject_misplaced(&config, path, &RULES.global_only, "глобальной", "Проектный конфиг попадает в репозиторий — перенесите значение в ~/.burnex/config.yml")?;
         layers.push(Layer { source: file_source(path), values: config });
@@ -167,5 +195,6 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
         layers.push(Layer { source: Source::Flag { name: format!("--{flag}") }, values: unflatten(&IndexMap::from([(name.clone(), value.clone())])) });
     }
     let merged = merge_layers(&layers, &RULES.merge)?;
-    Ok(Resolved { merged, global_path, project_path, cwd: options.cwd.clone(), home: options.home.clone() })
+    let config = build_config(&merged, &options.cwd.to_string_lossy(), &options.home.to_string_lossy(), &global_path.to_string_lossy())?;
+    Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, cwd: options.cwd.clone(), home: options.home.clone() })
 }

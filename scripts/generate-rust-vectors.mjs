@@ -34,7 +34,9 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
-import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
+import { resolveWithPlugins } from '../dist/src/parts/resolve.js';
+import { BUNDLED_BACKENDS } from '../dist/src/parts/backends/bundled.js';
+import { packagedWrapperNames } from '../dist/src/parts/pipeline/domain/package-schema.js';
 
 import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
@@ -43,19 +45,27 @@ import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
 import { buildGraph, executionOrder, loopEntryPoints, loopExit, loopMembersInOrder, loopOf } from '../dist/src/parts/pipeline/domain/graph.js';
 
+const failure = (error) => ({
+  error: {
+    message: error.message,
+    ...(error.at === undefined ? {} : { at: error.at }),
+    ...(error.hint === undefined ? {} : { hint: error.hint }),
+    ...(error.file === undefined ? {} : { file: error.file }),
+  },
+});
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
     return { ok: call() };
   } catch (error) {
-    return {
-      error: {
-        message: error.message,
-        ...(error.at === undefined ? {} : { at: error.at }),
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
-        ...(error.file === undefined ? {} : { file: error.file }),
-      },
-    };
+    return failure(error);
+  }
+}
+async function outcomeAsync(call) {
+  try {
+    return { ok: await call() };
+  } catch (error) {
+    return failure(error);
   }
 }
 
@@ -506,8 +516,37 @@ const resolveCases = [
   { name: 'не YAML', home: 'a: [1, 2\n' },
   { name: 'неразбираемая величина', home: 'limits:\n  tokens: много\n' },
   { name: 'файл проекта не читается', projectPath: null, project: 'defaults:\n  agent: cursor\n' },
+  {
+    name: 'бэкенд поставки и его умолчания',
+    home: 'plugins:\n  - burnex/backends/codex\ndefaults:\n  agent: codex\n  model: gpt-x\n  effort: high\nbackends:\n  codex:\n    command: ~/bin/codex\n    model_tiers:\n      deep: gpt-deep\n      fast: { model: gpt-fast, effort: low }\n    env: { A: "1" }\n    credentials:\n      TOKEN: { provider: keychain, service: x }\n    permissions: { mode: plan, allow: [Read] }\n    user_mcp: false\n',
+  },
+  { name: 'переменная и в env, и в credentials', home: 'backends:\n  claude:\n    env: { TOKEN: "1" }\n    credentials:\n      TOKEN: { provider: keychain }\n' },
+  {
+    name: 'профили и записи выбора',
+    home: 'agents:\n  reviewer:\n    backend: claude\n    model_tier: deep\n    effort: high\n    context:\n      - notes.md\n      - ~/abs.md\n      - { path: rel/x.md, mode: inline }\n      - { text: помни }\n      - { item_refs: item.json }\npipeline_agents:\n  build:\n    agent: reviewer\n    model: opus\nstep_agents:\n  build:\n    plan:\n      draft: { model_tier: fast, effort: low }\n      draft/alice: { agent: claude }\nagent_policy: fallback\n',
+    project: 'agents:\n  local:\n    backend: claude\n    context: [docs/a.md]\npipeline_agents:\n  build:\n    model_tier: deep\nstep_agents:\n  build:\n    plan:\n      draft: { model: haiku }\n',
+  },
+  { name: 'профиль именем бэкенда', home: 'agents:\n  claude:\n    backend: claude\n' },
+  { name: 'профиль именем бэкенда поставки', project: 'agents:\n  codex:\n    backend: claude\n' },
+  { name: 'профиль default', home: 'agents:\n  default:\n    backend: claude\n' },
+  {
+    name: 'раннеры: слои и обёртки',
+    home: 'runners:\n  deno:\n    command: [deno, run]\n    extensions: [.ts]\n    wrapper: ./wrap.sh\n  node:\n    wrapper: none\n',
+    project: 'runners:\n  bun:\n    command: [bun]\n    extensions: [.js]\n    wrapper: stepcast:step\n',
+  },
+  { name: 'раннер без команды', home: 'runners:\n  deno:\n    extensions: [.dn]\n' },
+  { name: 'спор расширений одного слоя', home: 'runners:\n  a:\n    command: [a]\n    extensions: [.x]\n  b:\n    command: [b]\n    extensions: [.x]\n' },
+  { name: 'обёртка, которой нет в поставке', home: 'runners:\n  a:\n    command: [a]\n    wrapper: burnex:nope\n' },
+  {
+    name: 'проект: вложенные репозитории, спецификация, память',
+    project: 'project:\n  check: npm test\n  proposals: direct\n  nested_repos:\n    - web/\n    - { dir: api, check: go test, tools: [go], spec: { dir: openspec, tool: openspec } }\n  spec: { dir: openspec, rules: RULES.md, tool: openspec, check: openspec validate }\n  knowledge: { provider: fs, dir: knowledge, rules: K.md, index_max_tokens: 2k, stale_after: 14d }\ndefaults:\n  workspace: { mode: worktree }\n  session: per_step\n  fail_fast: false\n',
+  },
+  { name: 'вложенный репозиторий дважды', project: 'project:\n  nested_repos: [web, web/]\n' },
+  { name: 'память cmd без команды', project: 'project:\n  knowledge: { provider: cmd }\n' },
+  { name: 'память fs без каталога', project: 'project:\n  knowledge: { provider: fs }\n' },
 ];
-function resolveVector(entry) {
+const plain = (value) => JSON.parse(JSON.stringify(value, (_key, item) => (item instanceof Map ? Object.fromEntries(item) : item instanceof Set ? [...item] : item)));
+async function resolveVector(entry) {
   const root = mkdtempSync(join(tmpdir(), 'burnex-vectors-'));
   const home = join(root, 'home');
   const cwd = join(root, 'work');
@@ -523,13 +562,15 @@ function resolveVector(entry) {
   put(join(cwd, '.stepcast'), entry.legacyProject);
   const mask = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(home, '<home>').replaceAll(cwd, '<cwd>'));
   try {
-    const expected = outcome(() => {
-      const resolved = resolveConfig({ cwd, home, ...(entry.flags === undefined ? {} : { flags: entry.flags }), ...(entry.projectPath === null ? { projectPath: null } : {}) });
+    const expected = await outcomeAsync(async () => {
+      const { resolved } = await resolveWithPlugins({ cwd, home, ...(entry.flags === undefined ? {} : { flags: entry.flags }), ...(entry.projectPath === null ? { projectPath: null } : {}) }, {});
+      const { plugins: _plugins, ...config } = resolved.config;
       return {
         values: [...resolved.values.entries()],
         provenance: [...resolved.provenance.entries()],
         denyContributions: [...resolved.denyContributions.entries()],
         runsRoot: resolved.config.runs.root,
+        config: plain(config),
       };
     });
     return { ...entry, flags: Object.entries(entry.flags ?? {}).filter(([, value]) => value !== undefined), expected: mask(expected) };
@@ -574,7 +615,7 @@ const files = {
   },
   'graph.json': graphCases.map(graphVector),
   'load.json': loadCases.map(loadVector),
-  'config-resolve.json': resolveCases.map(resolveVector),
+  'config-resolve.json': await Promise.all(resolveCases.map(resolveVector)),
   'config-merge.json': {
     sources: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { source, described: describeSource(source) }])),
     options: mergeOptions,
@@ -640,6 +681,14 @@ for (const [name, schema] of Object.entries(documentSchemas)) {
   files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema);
 }
 files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
+files['../crates/burnex-document/schemas/config.shipped.json'] = {
+  wrappers: Object.fromEntries(packagedWrapperNames().map((name) => [name, { step: 'dist/src/parts/pipeline/step/wrapper.js' }[name]])),
+  backends: BUNDLED_BACKENDS.map((entry) => ({
+    specifier: entry.specifier,
+    plugin: entry.plugin.name,
+    backends: Object.fromEntries(Object.entries(entry.plugin.backends ?? {}).map(([name, backend]) => [name, backend.defaults ?? {}])),
+  })),
+};
 files['../crates/burnex-document/schemas/config.rules.json'] = {
   unionLists: UNION_LIST_KEYS,
   tightenOnly: TIGHTEN_ONLY_KEYS,
