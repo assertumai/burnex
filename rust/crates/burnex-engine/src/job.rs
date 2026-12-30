@@ -258,6 +258,7 @@ impl Engine<'_> {
             match done.status {
                 "violation" => return Ok(Outcome { status: "failed", reason: done.reason, terminal: true, ..Outcome::default() }),
                 "failed" => return Ok(Outcome::failed(detail(), done.cause)),
+                "budget_exceeded" => return Ok(Outcome { status: "budget_exceeded", reason: Some(detail()), cause: Some(done.cause), ..Outcome::default() }),
                 "canceled" => return Ok(Outcome::canceled(detail())),
                 // Шаг объявил пропуск: остальные шаги работы не исполняются.
                 "skipped" => return Ok(Outcome::skipped(detail(), "declared")),

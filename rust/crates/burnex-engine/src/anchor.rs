@@ -229,10 +229,11 @@ impl Anchorer {
 
     /// Вернуть названные пути к состоянию якоря: бывшие в нём восстановить, остальные убрать.
     pub fn restore_paths(&self, anchor: &Anchor, paths: &[String]) -> Result<()> {
+        // Состояние хеш-манифеста не восстанавливается, даже когда восстанавливать нечего.
+        self.require_git(anchor)?;
         if paths.is_empty() {
             return Ok(());
         }
-        self.require_git(anchor)?;
         let listing = self.git(&["ls-tree", "-r", "--name-only", &anchor.id], false)?;
         let present: std::collections::HashSet<&str> = listing.split('\n').filter(|line| !line.is_empty()).collect();
         let (restore, remove): (Vec<&String>, Vec<&String>) = paths.iter().partition(|path| present.contains(path.as_str()));

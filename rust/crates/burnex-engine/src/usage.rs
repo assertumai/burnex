@@ -1,0 +1,226 @@
+//! Расход прогона: счётчики попыток, сводка `usage.json` и блок бюджета `status.json`.
+//! Перенос `run/budget/accumulator.ts` без потолков, ожиданий и участников ревью.
+
+use burnex_base::units::Num;
+use indexmap::IndexMap;
+use serde_json::{Map, Value, json};
+
+/// Счётчики одной попытки шага.
+#[derive(Clone, Default)]
+struct Counters {
+    tokens_in: f64,
+    tokens_out: f64,
+    cache_read: f64,
+    cache_write: f64,
+    billable: f64,
+    cost_micro_usd: f64,
+    /// Попыток с известной ценой.
+    priced: u32,
+    from_reported: u32,
+    from_catalog: u32,
+    wallclock_ms: f64,
+    backend: String,
+    model: Option<String>,
+    peak: Option<f64>,
+}
+
+impl Counters {
+    fn add(&mut self, other: &Self) {
+        self.tokens_in += other.tokens_in;
+        self.tokens_out += other.tokens_out;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.billable += other.billable;
+        self.cost_micro_usd += other.cost_micro_usd;
+        self.priced += other.priced;
+        self.from_reported += other.from_reported;
+        self.from_catalog += other.from_catalog;
+        self.wallclock_ms += other.wallclock_ms;
+        self.peak = match (self.peak, other.peak) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
+    fn source(&self) -> Option<&'static str> {
+        match (self.from_catalog > 0, self.from_reported > 0) {
+            (true, true) => Some("mixed"),
+            (true, false) => Some("catalog"),
+            (false, true) => Some("reported"),
+            (false, false) => None,
+        }
+    }
+
+    /// Цена и её источник: пишутся, только если цена известна.
+    fn cost_into(&self, target: &mut Map<String, Value>) {
+        if let Some(source) = self.source().filter(|_| self.priced > 0) {
+            target.insert("cost_usd".into(), json!(Num(self.cost_micro_usd / 1_000_000.0)));
+            target.insert("cost_source".into(), json!(source));
+        }
+    }
+}
+
+/// Цена вызова, как её видит учёт: посчитанная либо сообщённая бэкендом.
+fn effective_cost(usage: &Value) -> Option<(f64, &str)> {
+    if let Some(cost) = usage["cost_usd"].as_f64() {
+        return Some((cost, usage["cost_source"].as_str().unwrap_or("reported")));
+    }
+    usage["reported_cost_usd"].as_f64().map(|cost| (cost, "reported"))
+}
+
+/// Адрес попытки: работа, шаг, попытка работы, попытка шага.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Address {
+    job: String,
+    step: String,
+    job_attempt: Option<u32>,
+    attempt: u32,
+    /// Который раз шаг исполняется в этой работе: итерации и проходы не затирают друг друга.
+    round: u32,
+}
+
+/// Попытки шагов одной работы, по шагам.
+type StepEntries<'u> = IndexMap<&'u str, Vec<(&'u Address, &'u Counters)>>;
+
+#[derive(Default)]
+pub(crate) struct UsageBook {
+    attempts: IndexMap<Address, Counters>,
+    unreported: Vec<&'static str>,
+    /// Попытки, цена которых неизвестна.
+    unpriced: Vec<Address>,
+}
+
+impl UsageBook {
+    /// Записать расход попытки; повторная запись того же адреса заменяет прежнюю.
+    pub fn record(&mut self, (job, step): (&str, &str), job_attempt: Option<u32>, attempt: u32, round: u32, usage: &Value, cache_read_weight: f64) {
+        let number = |key: &str| usage[key].as_f64().unwrap_or(0.0);
+        for field in ["tokens_in", "tokens_out", "cache_read", "cache_write"] {
+            if usage[field].is_null() && !self.unreported.contains(&field) {
+                self.unreported.push(field);
+            }
+        }
+        if usage.get("peak_prefix_tokens").is_none() && !self.unreported.contains(&"peak_prefix_tokens") {
+            self.unreported.push("peak_prefix_tokens");
+        }
+        let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round };
+        let cost = effective_cost(usage);
+        self.unpriced.retain(|known| *known != address);
+        if cost.is_none() || usage["cost_incomplete"] == true {
+            self.unpriced.push(address.clone());
+        }
+        let counters = Counters {
+            tokens_in: number("tokens_in"),
+            tokens_out: number("tokens_out"),
+            cache_read: number("cache_read"),
+            cache_write: number("cache_write"),
+            billable: (number("tokens_in") + number("tokens_out") + number("cache_write") + number("cache_read") * cache_read_weight + 0.5).floor(),
+            cost_micro_usd: cost.map_or(0.0, |(usd, _)| (usd * 1_000_000.0 + 0.5).floor()),
+            priced: u32::from(cost.is_some()),
+            from_reported: u32::from(cost.is_some_and(|(_, source)| source != "catalog")),
+            from_catalog: u32::from(cost.is_some_and(|(_, source)| source != "reported")),
+            wallclock_ms: number("wallclock_ms"),
+            backend: usage["backend"].as_str().unwrap_or_default().to_string(),
+            model: usage["model"].as_str().map(str::to_string),
+            peak: usage["peak_prefix_tokens"].as_f64(),
+        };
+        self.attempts.insert(address, counters);
+    }
+
+    fn total(&self) -> Counters {
+        let mut total = Counters::default();
+        self.attempts.values().for_each(|counters| total.add(counters));
+        total
+    }
+
+    /// Блок `budget` документа `status.json`, без пределов.
+    pub fn budget(&self, elapsed_ms: u64) -> Value {
+        let total = self.total();
+        let mut budget = json!({ "tokens_used": Num(total.billable), "cost_used_usd": Num(total.cost_micro_usd / 1_000_000.0) });
+        if !self.unpriced.is_empty() {
+            budget["cost_unreported_attempts"] = json!(self.unpriced.len());
+        }
+        if let Some(source) = total.source().filter(|_| total.priced > 0) {
+            budget["cost_source"] = json!(source);
+        }
+        budget["wallclock_ms"] = json!(elapsed_ms);
+        budget
+    }
+
+    /// Документ `usage.json`.
+    pub fn report(&self, run_id: &str, elapsed_ms: u64) -> Value {
+        let total = self.total();
+        let mut totals = json!({ "tokens_in": Num(total.tokens_in), "tokens_out": Num(total.tokens_out), "cache_read": Num(total.cache_read), "cache_write": Num(total.cache_write), "billable_tokens": Num(total.billable), "wallclock_ms": elapsed_ms });
+        total.cost_into(totals.as_object_mut().expect("объект"));
+        let mut unreported: Vec<&str> = self.unreported.clone();
+        if !self.unpriced.is_empty() {
+            unreported.push("reported_cost_usd");
+        }
+        unreported.sort_unstable();
+
+        let mut jobs: IndexMap<&str, StepEntries> = IndexMap::new();
+        for (address, counters) in &self.attempts {
+            jobs.entry(&address.job).or_default().entry(&address.step).or_default().push((address, counters));
+        }
+        let summary = |counters: &Counters| {
+            let mut entry = Map::new();
+            entry.insert("billable_tokens".into(), json!(Num(counters.billable)));
+            entry.insert("wallclock_ms".into(), json!(Num(counters.wallclock_ms)));
+            counters.cost_into(&mut entry);
+            entry
+        };
+        let mut job_reports = Map::new();
+        for (job, steps) in jobs {
+            let mut job_total = Counters::default();
+            let mut step_reports = Map::new();
+            for (step, entries) in steps {
+                let mut step_total = Counters::default();
+                // Попытки с одним номером — итерации и проходы — складываются.
+                let mut merged: IndexMap<(Option<u32>, u32), (Counters, bool)> = IndexMap::new();
+                for (address, counters) in entries {
+                    step_total.add(counters);
+                    let slot = merged.entry((address.job_attempt, address.attempt)).or_insert_with(|| (Counters { backend: counters.backend.clone(), model: counters.model.clone(), ..Counters::default() }, false));
+                    slot.0.add(counters);
+                    slot.0.backend.clone_from(&counters.backend);
+                    slot.0.model.clone_from(&counters.model);
+                    slot.1 |= self.unpriced.contains(address);
+                }
+                merged.sort_by(|a, _, b, _| a.cmp(b));
+                let attempts: Vec<Value> = merged
+                    .iter()
+                    .map(|((job_attempt, attempt), (counters, incomplete))| {
+                        let mut entry = Map::new();
+                        entry.insert("attempt".into(), json!(attempt));
+                        if let Some(job_attempt) = job_attempt {
+                            entry.insert("job_attempt".into(), json!(job_attempt));
+                        }
+                        entry.insert("backend".into(), json!(counters.backend));
+                        if let Some(model) = &counters.model {
+                            entry.insert("model".into(), json!(model));
+                        }
+                        entry.insert("billable_tokens".into(), json!(Num(counters.billable)));
+                        entry.insert("wallclock_ms".into(), json!(Num(counters.wallclock_ms)));
+                        if let Some(peak) = counters.peak {
+                            entry.insert("peak_prefix_tokens".into(), json!(Num(peak)));
+                        }
+                        if *incomplete && counters.priced > 0 {
+                            entry.insert("cost_incomplete".into(), json!(true));
+                        }
+                        counters.cost_into(&mut entry);
+                        Value::Object(entry)
+                    })
+                    .collect();
+                let mut entry = summary(&step_total);
+                if let Some(peak) = step_total.peak {
+                    entry.insert("peak_prefix_tokens".into(), json!(Num(peak)));
+                }
+                entry.insert("attempts".into(), Value::Array(attempts));
+                step_reports.insert(step.to_string(), Value::Object(entry));
+                job_total.add(&step_total);
+            }
+            let mut entry = summary(&job_total);
+            entry.insert("steps".into(), Value::Object(step_reports));
+            job_reports.insert(job.to_string(), Value::Object(entry));
+        }
+        json!({ "run_id": run_id, "total": totals, "unreported": unreported, "jobs": job_reports })
+    }
+}

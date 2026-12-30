@@ -38,6 +38,8 @@ pub(crate) struct Spawn<'a> {
     pub timeout: Duration,
     pub stdout: &'a Path,
     pub stderr: &'a Path,
+    /// Что подать процессу на вход; `None` — вход закрыт.
+    pub stdin: Option<&'a str>,
 }
 
 /// Исполнить команду и дождаться конца. Вывод пишется в файлы.
@@ -51,8 +53,13 @@ pub(crate) fn run_process(spawn: &Spawn, cancel: &AtomicBool) -> Result<Ended> {
         process.args(&spawn.argv[1..]);
         process
     };
-    process.current_dir(spawn.cwd).env_clear().envs(spawn.env).stdin(Stdio::null()).stdout(log_file(spawn.stdout)?).stderr(log_file(spawn.stderr)?).process_group(0);
+    process.current_dir(spawn.cwd).env_clear().envs(spawn.env).stdin(if spawn.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(log_file(spawn.stdout)?).stderr(log_file(spawn.stderr)?).process_group(0);
     let Ok(mut child) = process.spawn() else { return Ok(Ended::SpawnFailed) };
+    // Вход пишется отдельным потоком: процесс может не читать его, пока не заполнит свой вывод.
+    if let (Some(text), Some(mut pipe)) = (spawn.stdin, child.stdin.take()) {
+        let text = text.to_string();
+        std::thread::spawn(move || drop(std::io::Write::write_all(&mut pipe, text.as_bytes())));
+    }
     let group = format!("-{}", child.id());
     let signal = |name: &str| drop(Command::new("kill").arg(name).arg(&group).stderr(Stdio::null()).status());
     let started = Instant::now();

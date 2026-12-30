@@ -5,12 +5,14 @@
 //! Чего исполнитель не умеет, он называет до начала прогона (`unsupported`):
 //! прогон не начинается наполовину.
 
+mod agent;
 mod anchor;
 mod job;
 mod process;
 mod scheduler;
 mod step;
 mod trees;
+mod usage;
 mod workspace;
 
 use std::collections::HashSet;
@@ -76,8 +78,33 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if expanded.substitutions.values().flatten().any(|item| item.deferred) {
         return Some("подстановки, раскрываемые в ходе прогона (${jobs.…})".to_string());
     }
+    // Шаги агентов исполнитель ведёт без сборки контекста и без потолков расхода.
+    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.tokens.is_some() || budget.cost_micro_usd.is_some() || budget.rate_limit_pct.is_some() || budget.declared_on_exceed.is_some());
+    let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
+    if agents {
+        if !pipeline.context.is_empty() {
+            return Some("контекст пайплайна (context) у шагов агентов".to_string());
+        }
+        if limited(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) {
+            return Some("потолки расхода (budget) у шагов агентов".to_string());
+        }
+    }
     for job in &pipeline.jobs {
         let at = |what: &str| Some(format!("{what} (работа {})", job.id));
+        let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
+        if agentic && !job.context.is_empty() {
+            return at("контекст работы (context) у шагов агентов");
+        }
+        if agentic && limited(&job.budget) {
+            return at("потолки расхода (budget) у шагов агентов");
+        }
+        if job.output.is_some() {
+            return at("выход работы (output)");
+        }
+        // Следующей итерации агент получает заметку о непрошедшей проверке — это сборка контекста.
+        if agentic && job.until.is_some() {
+            return at("шаги агентов в цикле until");
+        }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
         }
@@ -94,8 +121,33 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
         for step in &job.steps {
             let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
-            if !matches!(step.body, StepBody::Run { .. }) {
-                return at(&format!("шаг вида {}", step.body.kind()));
+            match &step.body {
+                StepBody::Run { .. } => {}
+                StepBody::Agent { agent, output_schema_path, mcp, profile, .. } => {
+                    let backend = config.backends.get(agent);
+                    if !agent::BACKENDS.contains(&agent.as_str()) || backend.is_none() {
+                        return at(&format!("бэкенд {agent}"));
+                    }
+                    if backend.is_some_and(|backend| !backend.credentials.is_empty()) {
+                        return at("учётные данные бэкенда (credentials)");
+                    }
+                    if output_schema_path.is_some() {
+                        return at("output_schema шага агента");
+                    }
+                    if mcp.is_some() {
+                        return at("серверы MCP шага агента");
+                    }
+                    if profile.is_some() || !step.common.context.is_empty() {
+                        return at("контекст и профиль шага агента");
+                    }
+                    if limited(&step.common.budget) {
+                        return at("потолки расхода (budget) у шагов агентов");
+                    }
+                    if step.common.expect.iter().any(|predicate| matches!(predicate, Predicate::Schema { .. })) {
+                        return at("предикат schema у шага агента");
+                    }
+                }
+                other => return at(&format!("шаг вида {}", other.kind())),
             }
             if matches!(&step.body, StepBody::Run { output_schema_path: Some(_), .. }) {
                 return at("output_schema командного шага");
@@ -153,6 +205,10 @@ pub(crate) struct State<'a> {
     pub records: IndexMap<String, Value>,
     loops: IndexMap<String, LoopRuntime>,
     pub reported_denials: HashSet<String>,
+    /// Сессии агентов прогона.
+    pub(crate) sessions: agent::Sessions,
+    /// Расход попыток шагов.
+    pub(crate) usage: usage::UsageBook,
     progress: Box<dyn FnMut(&str) + Send + 'a>,
 }
 
@@ -267,13 +323,18 @@ impl<'a> Engine<'a> {
     fn status_document(&self, state: &State, status: &str) -> Value {
         let pipeline = self.pipeline;
         let blocking = |status: Option<&str>| matches!(status, Some("failed" | "budget_exceeded"));
-        let mut budget = json!({ "tokens_used": 0, "cost_used_usd": 0, "wallclock_ms": self.started.elapsed().as_millis() as u64 });
-        if let Some(limits) = &pipeline.budget {
-            if let Some(tokens) = limits.tokens {
-                budget["tokens_limit"] = json!(tokens);
-            }
-            if let Some(cost) = limits.cost_micro_usd {
-                budget["cost_limit_usd"] = json!(cost.0 / 1_000_000.0);
+        let used = state.usage.budget(self.started.elapsed().as_millis() as u64);
+        let mut budget = json!({ "tokens_used": used["tokens_used"] });
+        if let Some(tokens) = pipeline.budget.as_ref().and_then(|limits| limits.tokens) {
+            budget["tokens_limit"] = json!(tokens);
+        }
+        budget["cost_used_usd"] = used["cost_used_usd"].clone();
+        if let Some(cost) = pipeline.budget.as_ref().and_then(|limits| limits.cost_micro_usd) {
+            budget["cost_limit_usd"] = json!(cost.0 / 1_000_000.0);
+        }
+        for key in ["cost_unreported_attempts", "cost_source", "wallclock_ms"] {
+            if let Some(value) = used.get(key) {
+                budget[key] = value.clone();
             }
         }
         let mut document = json!({
@@ -442,7 +503,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         cwd: options.cwd,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::default(), progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -460,12 +521,8 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         _ => 1,
     };
     engine.refresh(status)?;
-    let usage: UsageReport = serde_json::from_value(json!({
-        "run_id": run_id,
-        "total": { "tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cache_write": 0, "billable_tokens": 0, "wallclock_ms": engine.started.elapsed().as_millis() as u64 },
-        "unreported": [],
-        "jobs": {},
-    }))?;
+    let report = engine.state().usage.report(&run_id, engine.started.elapsed().as_millis() as u64);
+    let usage: UsageReport = serde_json::from_value(report).context("usage.json не подходит под схему журнала")?;
     engine.state().writer.write_usage(&usage)?;
     manifest["finished_at"] = json!(iso(now_ms()));
     manifest["status"] = json!(status);

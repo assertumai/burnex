@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::anchor::Anchor;
 use crate::job::{JobRun, Trail};
 use crate::process::{Ended, Spawn, run_process};
 use crate::{Engine, document, make_dir};
@@ -66,6 +67,18 @@ fn glob_matches(glob: &str, path: &str) -> bool {
         }
     }
     step(&glob.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+}
+
+/// Чем кончились попытки шага.
+pub(crate) struct Performed {
+    pub status: &'static str,
+    pub reason: Option<String>,
+    pub cause: &'static str,
+    pub attempts: Vec<Value>,
+    /// Номер последней попытки.
+    pub number: u32,
+    /// Поля записи шага, которые добавляет его вид.
+    pub extra: Vec<(&'static str, Value)>,
 }
 
 /// Что видят проверки: исход процесса, его вывод и место вызова.
@@ -217,7 +230,6 @@ impl Engine<'_> {
 
     /// Исполнить шаг со всеми его попытками и дописать его запись к `steps`.
     pub(crate) fn run_step(&self, run: &JobRun, step: &Step, steps: &mut Vec<Value>, trail: &mut Trail) -> Result<StepDone> {
-        let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
         let step_dir = Self::step_dir(run, step);
@@ -234,6 +246,103 @@ impl Engine<'_> {
         self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
         let started = std::time::Instant::now();
 
+        let Performed { status, reason, cause, attempts, number, extra } = match &step.body {
+            StepBody::Run { .. } => self.perform_run(run, step, &step_dir, tree_before.as_ref(), trail)?,
+            StepBody::Agent { .. } => self.perform_agent(run, step, &step_dir, tree_before.as_ref(), trail)?,
+            other => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
+        };
+
+        let tree_after = self.bookkeep(job_id, Some(step_id), "снятие якоря", || trail.capture().ok_or_else(|| anyhow::anyhow!("состояние дерева снять не удалось")))?;
+        if let (Some(before), Some(after)) = (&tree_before, &tree_after)
+            && let Some(patch) = trail.diff(before, after)
+        {
+            atomic_write(&step_dir.join("diff.patch"), &patch)?;
+        }
+        // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
+        let key_source = json!({ "lock": self.lock_hash, "job": job_id, "step": step, "inputs": fingerprint.as_ref().map(|(value, _)| value) });
+        let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": hex(&Sha256::digest(key_source.to_string().as_bytes()))[..16], "status": status });
+        match &tree_after {
+            Some(anchor) => {
+                record["tree_id"] = json!(anchor.id);
+                record["anchor_kind"] = json!(anchor.kind.name());
+            }
+            None => record["anchor_missing"] = json!("якорь состояния дерева снять не удалось"),
+        }
+        if let Some(before) = &tree_before {
+            record["tree_before"] = json!(before.id);
+        }
+        if let Some((value, origin)) = &fingerprint {
+            record["inputs_fingerprint"] = json!(value);
+            record["inputs_origin"] = json!(origin);
+        }
+        if let Some(reason) = &reason {
+            record["reason"] = json!(reason);
+        }
+        if matches!(status, "failed" | "canceled" | "budget_exceeded") {
+            record["cause"] = json!(cause);
+        }
+        // Поля вида шага: сессия агента идёт перед попытками, остальное — после.
+        for (key, value) in extra.iter().filter(|(key, _)| *key == "session") {
+            record[*key] = value.clone();
+        }
+        record["attempts"] = Value::Array(attempts);
+        for (key, value) in extra.iter().filter(|(key, _)| *key != "session") {
+            record[*key] = value.clone();
+        }
+        // Выходы, которые шаг добавил или сменил, записываются и в его запись.
+        let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: Vec::new() };
+        let violation = match parse_job_outputs(job_id, &fs::read_to_string(run.job_dir.join("outputs.env")).unwrap_or_default(), &policy) {
+            Ok(incoming) => {
+                let mut state = self.state();
+                let known = state.records.get(job_id).and_then(|record| record["outputs"].as_object()).cloned().unwrap_or_default();
+                let published: Map<String, Value> = incoming.into_iter().filter(|(key, value)| known.get(key) != Some(value)).collect();
+                if !published.is_empty() {
+                    let mut outputs = known;
+                    outputs.extend(published.clone());
+                    if let Some(job_record) = state.records.get_mut(job_id) {
+                        job_record["outputs"] = Value::Object(outputs);
+                    }
+                    record["outputs"] = Value::Object(published);
+                }
+                None
+            }
+            Err(violation) => Some(violation),
+        };
+        atomic_write(&step_dir.join("step.json"), &document(&record))?;
+        steps.push(record);
+        self.record_steps(job_id, steps)?;
+
+        let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": number, "status": status });
+        if let Some(reason) = &reason {
+            event["reason"] = json!(reason);
+        }
+        self.event(event)?;
+        let tail = reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"));
+        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка {number}){tail} — 0 токенов, —, {}s", started.elapsed().as_secs()));
+        self.refresh("running")?;
+        if let Some(violation) = violation {
+            return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
+        }
+        Ok(StepDone { status, reason, cause })
+    }
+
+    /// Окружение попытки шага; о вычеркнутой переменной прогон сообщает однажды.
+    pub(crate) fn attempt_env(&self, run: &JobRun, step: &Step, step_dir: &Path, number: u32) -> Result<IndexMap<String, String>> {
+        let (env, denied) = self.step_env(run, Some(step), Some(step_dir), number);
+        for (name, pattern) in denied {
+            if self.state().reported_denials.insert(format!("{name}|{pattern}")) {
+                self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{}.steps.{}", run.job.id, step.common.id) }))?;
+            }
+        }
+        Ok(env)
+    }
+
+    /// Попытки командного шага.
+    fn perform_run(&self, run: &JobRun, step: &Step, step_dir: &Path, tree_before: Option<&Anchor>, trail: &Trail) -> Result<Performed> {
+        let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
+        let common = &step.common;
+        let (job_id, step_id) = (&run.job.id, &common.id);
+        let root = &run.cwd;
         let (argv, through_shell): (Vec<String>, bool) = match (command.as_str(), shell.as_ref().filter(|shell| !shell.is_empty())) {
             (Some(text), Some(shell)) => (shell.iter().cloned().chain([text.to_string()]).collect(), false),
             (Some(text), None) => (vec![text.to_string()], true),
@@ -251,13 +360,7 @@ impl Engine<'_> {
         let mut script_calls = 0;
         while number < max && status == "failed" {
             number += 1;
-            let (env, denied) = self.step_env(run, Some(step), Some(&step_dir), number);
-            for (name, pattern) in denied {
-                // О вычеркнутой переменной прогон сообщает однажды.
-                if self.state().reported_denials.insert(format!("{name}|{pattern}")) {
-                    self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{job_id}.steps.{step_id}") }))?;
-                }
-            }
+            let env = self.attempt_env(run, step, step_dir, number)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let started_at = iso(now_ms());
             let ended = run_process(
@@ -269,6 +372,7 @@ impl Engine<'_> {
                     timeout: Duration::from_millis(common.timeout_ms.0 as u64),
                     stdout: &step_dir.join(format!("stdout{suffix}.log")),
                     stderr: &step_dir.join(format!("stderr{suffix}.log")),
+                    stdin: None,
                 },
                 self.cancel_flag(),
             )?;
@@ -286,12 +390,12 @@ impl Engine<'_> {
                 Ended::SpawnFailed => outcome("spawn_failed", "Процесс шага не удалось запустить: проверьте команду и её доступность".to_string()),
                 Ended::Exited(_) => {
                     // Проверки видят окружение первой попытки, как у движка.
-                    let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(&step_dir), 1).0 };
+                    let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(step_dir), 1).0 };
                     let text = fs::read(step_dir.join(format!("stdout{suffix}.log"))).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
                     // Изменённые пути нужны только проверке границ.
                     let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
-                    let changed = tree_before.as_ref().filter(|_| bounded).and_then(|before| trail.changed_since(before));
-                    let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: &step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls };
+                    let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
+                    let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls };
                     self.evaluate_step(&common.expect, check)?
                 }
             };
@@ -330,76 +434,11 @@ impl Engine<'_> {
             attempt["exit_code"] = json!(exit_code);
             attempts.push(attempt);
         }
-
-        let tree_after = self.bookkeep(job_id, Some(step_id), "снятие якоря", || trail.capture().ok_or_else(|| anyhow::anyhow!("состояние дерева снять не удалось")))?;
-        if let (Some(before), Some(after)) = (&tree_before, &tree_after)
-            && let Some(patch) = trail.diff(before, after)
-        {
-            atomic_write(&step_dir.join("diff.patch"), &patch)?;
-        }
-        // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
-        let key_source = json!({ "lock": self.lock_hash, "job": job_id, "step": step, "inputs": fingerprint.as_ref().map(|(value, _)| value) });
-        let mut record = json!({ "id": step_id, "index": common.index, "kind": "run", "key": hex(&Sha256::digest(key_source.to_string().as_bytes()))[..16], "status": status });
-        match &tree_after {
-            Some(anchor) => {
-                record["tree_id"] = json!(anchor.id);
-                record["anchor_kind"] = json!(anchor.kind.name());
-            }
-            None => record["anchor_missing"] = json!("якорь состояния дерева снять не удалось"),
-        }
-        if let Some(before) = &tree_before {
-            record["tree_before"] = json!(before.id);
-        }
-        if let Some((value, origin)) = &fingerprint {
-            record["inputs_fingerprint"] = json!(value);
-            record["inputs_origin"] = json!(origin);
-        }
-        if let Some(reason) = &reason {
-            record["reason"] = json!(reason);
-        }
-        if matches!(status, "failed" | "canceled") {
-            record["cause"] = json!(cause);
-        }
-        record["attempts"] = Value::Array(attempts);
-        // Выходы, которые шаг добавил или сменил, записываются и в его запись.
-        let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: Vec::new() };
-        let violation = match parse_job_outputs(job_id, &fs::read_to_string(run.job_dir.join("outputs.env")).unwrap_or_default(), &policy) {
-            Ok(incoming) => {
-                let mut state = self.state();
-                let known = state.records.get(job_id).and_then(|record| record["outputs"].as_object()).cloned().unwrap_or_default();
-                let published: Map<String, Value> = incoming.into_iter().filter(|(key, value)| known.get(key) != Some(value)).collect();
-                if !published.is_empty() {
-                    let mut outputs = known;
-                    outputs.extend(published.clone());
-                    if let Some(job_record) = state.records.get_mut(job_id) {
-                        job_record["outputs"] = Value::Object(outputs);
-                    }
-                    record["outputs"] = Value::Object(published);
-                }
-                None
-            }
-            Err(violation) => Some(violation),
-        };
-        atomic_write(&step_dir.join("step.json"), &document(&record))?;
-        steps.push(record);
-        self.record_steps(job_id, steps)?;
-
-        let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": number, "status": status });
-        if let Some(reason) = &reason {
-            event["reason"] = json!(reason);
-        }
-        self.event(event)?;
-        let tail = reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"));
-        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка {number}){tail} — 0 токенов, —, {}s", started.elapsed().as_secs()));
-        self.refresh("running")?;
-        if let Some(violation) = violation {
-            return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
-        }
-        Ok(StepDone { status, reason, cause })
+        Ok(Performed { status, reason, cause, attempts, number, extra: Vec::new() })
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.
-    fn evaluate_step(&self, expect: &[Predicate], check: Check) -> Result<Vec<Value>> {
+    pub(crate) fn evaluate_step(&self, expect: &[Predicate], check: Check) -> Result<Vec<Value>> {
         if expect.is_empty() {
             return self.evaluate(&[Predicate::ExitCode { value: Num(0.0) }], check);
         }
@@ -477,7 +516,7 @@ impl Engine<'_> {
                                 script_env.insert(format!("{prefix}{name}"), value.to_string_lossy().into_owned());
                             }
                         }
-                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log") }, self.cancel_flag())?;
+                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None }, self.cancel_flag())?;
                         let code = match ended {
                             Ended::Exited(code) => code,
                             _ => None,

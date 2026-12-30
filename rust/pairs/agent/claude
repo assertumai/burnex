@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // Подставной агент для парных прогонов: стоит на месте программы `claude`.
-// Ответ зависит только от запроса, поэтому прогон повторяется знак в знак.
-// Слово «ОТКАЗ» в запросе завершает агента кодом 1.
+// Ответ зависит только от запроса и аргументов, поэтому прогон повторяется знак в знак.
+// Слова запроса управляют поведением:
+//   ОТКАЗ  — агент завершается кодом 1;
+//   ПОТОК  — перед итогом идут записи init, сообщения с расходом и чтением файла,
+//            неразборная строка, а итог несёт отказ в правах;
+//   ПОВТОР — ответ «плохо», пока в запросе нет разбора прошлого отказа;
+//   ОКНО   — отказ бэкенда: упор в окно лимита подписки.
+// Продолженная сессия (`--resume`) сообщает цену с начала диалога.
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
   process.exit(0);
@@ -11,12 +17,32 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (prompt += chunk));
 process.stdin.on('end', () => {
   const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
-  const line = JSON.stringify({
+  const resumed = process.argv.includes('--resume');
+  const lines = [];
+  if (prompt.includes('ПОТОК')) {
+    const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
+    lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', tools: ['Read'] }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'pipeline.yml' } }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'text', text: 'читаю' }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { ...usage, input_tokens: 900 }, content: [{ type: 'tool_use', name: 'Glob', input: { pattern: '*.md' } }] } }));
+    lines.push('не JSON, а строка журнала');
+  }
+  let text = `принято: ${first.trim()}`;
+  if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
+  const result = {
     type: 'result',
     subtype: 'success',
-    result: `принято: ${first.trim()}`,
-    total_cost_usd: 0.0125,
+    result: text,
+    total_cost_usd: resumed ? 0.03 : 0.0125,
     usage: { input_tokens: 1200, output_tokens: 50, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 },
-  });
-  process.stdout.write(`${line}\n`, () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0));
+  };
+  if (prompt.includes('ПОТОК')) {
+    result.permission_denials = [{ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, { tool_name: 'Write', tool_input: 'notes.md' }];
+    result.rate_limits = { five_hour: { used_percentage: 12, resets_at: 1900000000 } };
+  }
+  if (prompt.includes('ОКНО')) {
+    Object.assign(result, { is_error: true, api_error_status: 429, result: 'usage limit reached' });
+  }
+  lines.push(JSON.stringify(result));
+  process.stdout.write(`${lines.join('\n')}\n`, () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0));
 });
