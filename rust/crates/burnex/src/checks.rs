@@ -172,6 +172,7 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         expanded: &expanded,
         config: &resolved.config,
         project_root: &burnex_journal::find_project_root(cwd),
+        cwd,
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),

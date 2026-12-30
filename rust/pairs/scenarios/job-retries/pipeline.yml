@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: job-retries
+fail_fast: false
+jobs:
+  flaky:
+    attempts: { max: 3 }
+    outputs: [tries]
+    steps:
+      - id: dirty
+        run: [sh, -c, 'echo "попытка $BURNEX_JOB_ATTEMPT из $BURNEX_JOB_ATTEMPT_MAX"; echo junk >> junk.txt; echo changed >> pipeline.yml; echo "tries=$BURNEX_JOB_ATTEMPT" >> "$BURNEX_JOB_OUTPUTS"']
+      - id: second-time
+        run: [sh, -c, 'wc -l < junk.txt | tr -d " "; test -f "$BURNEX_RUN_DIR/seen" || { touch "$BURNEX_RUN_DIR/seen"; exit 1; }']
+  stubborn:
+    attempts: { max: 2 }
+    steps:
+      - id: never
+        run: [sh, -c, 'exit 9']
+  after:
+    needs: [flaky]
+    steps:
+      - id: see
+        run: [sh, -c, 'echo "попыток: $NEEDS_FLAKY_tries"; git status --porcelain | sort']

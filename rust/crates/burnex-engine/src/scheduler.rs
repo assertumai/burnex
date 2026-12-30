@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::Engine;
+use crate::trees::shared_tree_of;
 
 /// Чем кончилась работа.
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,8 @@ pub(crate) struct Outcome {
     pub skip: Option<&'static str>,
     /// Проверки `until` последней итерации, если цикл работы не сошёлся.
     pub last_check: Option<Vec<Value>>,
+    /// Отказ, который повтор работы не исправит.
+    pub terminal: bool,
 }
 
 impl Outcome {
@@ -344,14 +347,6 @@ impl<'a> Scheduler<'_, 'a> {
         }
         Ok(())
     }
-}
-
-/// Общее именованное дерево работы: в нём одновременно идёт одна работа.
-fn shared_tree_of(job: &Job) -> Option<&str> {
-    if job.workspace.mode == "cwd" {
-        return None;
-    }
-    job.workspace.tree.as_deref().filter(|tree| *tree != "own")
 }
 
 /// Итог прогона по исходам работ и циклов.

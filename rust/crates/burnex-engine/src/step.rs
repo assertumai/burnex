@@ -14,10 +14,10 @@ use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::job::JobRun;
+use crate::job::{JobRun, Trail};
 use crate::process::{Ended, Spawn, run_process};
-use crate::tree::{short_hash, tree_fingerprint};
 use crate::{Engine, document, make_dir};
 
 /// Чем кончился шаг со всеми его попытками.
@@ -31,6 +31,31 @@ pub(crate) struct StepDone {
 /// Умеет ли исполнитель эту проверку.
 pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
     matches!(predicate, Predicate::ExitCode { .. } | Predicate::Cmd { .. } | Predicate::FileExists { .. })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Отпечаток объявленных входов работы: пути и содержимое файлов.
+fn hash_paths(dir: &Path, paths: &[String]) -> String {
+    let mut sorted: Vec<&String> = paths.iter().collect();
+    sorted.sort_by_cached_key(|path| path.encode_utf16().collect::<Vec<u16>>());
+    let mut hash = Sha256::new();
+    for relative in sorted {
+        let full = dir.join(relative);
+        hash.update(relative.as_bytes());
+        hash.update([0]);
+        if !full.exists() {
+            hash.update("отсутствует".as_bytes());
+        } else if full.is_dir() {
+            hash.update("каталог".as_bytes());
+        } else {
+            hash.update(hex(&Sha256::digest(fs::read(&full).unwrap_or_default())).as_bytes());
+        }
+        hash.update(b"\n");
+    }
+    hex(&hash.finalize())[..40].to_string()
 }
 
 /// Переменная, которую шагу даёт сам движок: запреты `env_deny` её не вычёркивают.
@@ -64,6 +89,9 @@ impl Engine<'_> {
         if let Some(pass) = run.pass {
             dir.push(format!("pass-{}", pass.iteration));
         }
+        if let Some(attempt) = run.attempt {
+            dir.push(format!("attempt-{attempt}"));
+        }
         if let Some(iteration) = run.iteration {
             dir.push(format!("iter-{iteration}"));
         }
@@ -89,11 +117,8 @@ impl Engine<'_> {
             injected.push(("STEP_DIR", text(step_dir)));
         }
         injected.push(("ATTEMPT", attempt.to_string()));
-        injected.push(("JOB_ATTEMPT", "1".to_string()));
+        injected.push(("JOB_ATTEMPT", run.attempt.unwrap_or(1).to_string()));
         injected.push(("JOB_ATTEMPT_MAX", js_number(job.attempts.max.0)));
-        if let Some(iteration) = run.iteration {
-            injected.push(("ITERATION", iteration.to_string()));
-        }
         if let Some(pass) = run.pass {
             injected.push(("LOOP", pass.loop_id.clone()));
             injected.push(("LOOP_ITERATION", pass.iteration.to_string()));
@@ -139,14 +164,20 @@ impl Engine<'_> {
     }
 
     /// Исполнить шаг со всеми его попытками и дописать его запись к `steps`.
-    pub(crate) fn run_step(&self, run: &JobRun, step: &Step, steps: &mut Vec<Value>) -> Result<StepDone> {
+    pub(crate) fn run_step(&self, run: &JobRun, step: &Step, steps: &mut Vec<Value>, trail: &mut Trail) -> Result<StepDone> {
         let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
         let step_dir = Self::step_dir(run, step);
         make_dir(&step_dir)?;
         let root = &run.cwd;
-        let tree_before = tree_fingerprint(root);
+        let tree_before = trail.last.clone();
+        // Отпечаток входов: объявленные входы работы либо всё дерево.
+        let fingerprint = match (&run.job.inputs[..], &tree_before) {
+            ([], None) => None,
+            ([], Some(anchor)) => Some((anchor.id.clone(), "tree")),
+            (declared, _) => Some((hash_paths(root, declared), "declared")),
+        };
         self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
         self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
         let started = std::time::Instant::now();
@@ -242,18 +273,29 @@ impl Engine<'_> {
             attempts.push(attempt);
         }
 
-        let mut record = json!({
-            "id": step_id,
-            "index": common.index,
-            "kind": "run",
-            "key": short_hash(&[&self.lock_hash, job_id, step_id, &serde_json::to_string(step).unwrap_or_default()])[..16],
-            "status": status,
-            "tree_id": tree_fingerprint(root),
-            "anchor_kind": self.anchor_kind,
-            "tree_before": tree_before,
-            "inputs_fingerprint": tree_before,
-            "inputs_origin": "tree",
-        });
+        let tree_after = self.bookkeep(job_id, Some(step_id), "снятие якоря", || trail.capture().ok_or_else(|| anyhow::anyhow!("состояние дерева снять не удалось")))?;
+        if let (Some(before), Some(after)) = (&tree_before, &tree_after)
+            && let Some(patch) = trail.diff(before, after)
+        {
+            atomic_write(&step_dir.join("diff.patch"), &patch)?;
+        }
+        // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
+        let key_source = json!({ "lock": self.lock_hash, "job": job_id, "step": step, "inputs": fingerprint.as_ref().map(|(value, _)| value) });
+        let mut record = json!({ "id": step_id, "index": common.index, "kind": "run", "key": hex(&Sha256::digest(key_source.to_string().as_bytes()))[..16], "status": status });
+        match &tree_after {
+            Some(anchor) => {
+                record["tree_id"] = json!(anchor.id);
+                record["anchor_kind"] = json!(anchor.kind.name());
+            }
+            None => record["anchor_missing"] = json!("якорь состояния дерева снять не удалось"),
+        }
+        if let Some(before) = &tree_before {
+            record["tree_before"] = json!(before.id);
+        }
+        if let Some((value, origin)) = &fingerprint {
+            record["inputs_fingerprint"] = json!(value);
+            record["inputs_origin"] = json!(origin);
+        }
         if let Some(reason) = &reason {
             record["reason"] = json!(reason);
         }

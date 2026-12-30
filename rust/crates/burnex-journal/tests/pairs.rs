@@ -44,6 +44,12 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
     fs::create_dir_all(home.join(".burnex")).unwrap();
     let agent = repo().join("rust/pairs/agent/claude");
     fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n  claude:\n    command: {}\n", agent.display())).unwrap();
+    // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
+    if scenario.join("git").exists() {
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {
+            assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success(), "git {args:?}");
+        }
+    }
     let args: Vec<String> = fs::read_to_string(scenario.join("args")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
 
     // Окружение пустое и одинаковое: события журнала зависят от переменных процесса.
@@ -74,7 +80,9 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
         .find(|path| path.is_dir() && !path.is_symlink());
     let Some(run_dir) = run_dir else { panic!("исполнитель {executor:?} не оставил каталога прогона:\n{console}") };
     let run_id = run_dir.file_name().unwrap().to_string_lossy().to_string();
-    let norm = Normalizer { root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string() };
+    // Ключ проекта считается от его пути и у двух запусков во временных каталогах разный.
+    let key = run_dir.parent().and_then(|dir| dir.file_name()).unwrap().to_string_lossy().to_string();
+    let norm = Normalizer { root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string(), key };
     let mut snapshot = BTreeMap::new();
     collect(&run_dir, &run_dir, &norm, &mut snapshot);
     // Работы сценария с файлом `parallel` идут одновременно: порядок событий разных работ
@@ -94,17 +102,18 @@ struct Normalizer {
     root: String,
     run_id: String,
     short: String,
+    key: String,
 }
 
 /// Поля, которые у исполнителей различаются по замыслу или от запуска к запуску.
 const DROPPED: &[&str] = &["ts", "engine", "executor", "owner", "format"];
 const DURATIONS: &[&str] = &["wallclock_ms", "silent_ms", "wait_ms", "actual_ms"];
 /// Хеши считаются от вывода своей библиотеки и между исполнителями не совпадают.
-const HASHES: &[&str] = &["lock_hash", "key", "tree_id", "tree_before", "inputs_fingerprint", "dirty_hash"];
+const HASHES: &[&str] = &["lock_hash", "key", "dirty_hash", "source_commits"];
 
 impl Normalizer {
     fn text(&self, text: &str) -> String {
-        let text = text.replace(&self.root, "<root>").replace(&self.run_id, "<run>").replace(&self.short, "<run>");
+        let text = text.replace(&self.root, "<root>").replace(&self.run_id, "<run>").replace(&self.short, "<run>").replace(&self.key, "<key>");
         mask_moments(&text)
     }
 
@@ -120,7 +129,7 @@ impl Normalizer {
                         let value = match key.as_str() {
                             "pid" => json!(0),
                             key if DURATIONS.contains(&key) => json!(0),
-                            key if HASHES.contains(&key) && value.is_string() => json!("<hash>"),
+                            key if HASHES.contains(&key) && (value.is_string() || value.is_object()) => json!("<hash>"),
                             _ => self.value(value),
                         };
                         (self.text(&key), value)

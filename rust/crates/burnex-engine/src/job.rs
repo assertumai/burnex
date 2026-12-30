@@ -1,4 +1,4 @@
-//! Работа: каталог, итерации `until`, шаги по порядку, исход.
+//! Работа: каталог, рабочее дерево, попытки, итерации `until`, шаги по порядку, исход.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -10,7 +10,9 @@ use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Value, json};
 
+use crate::anchor::{Anchor, Anchorer};
 use crate::scheduler::{Outcome, Pass};
+use crate::trees::Completed;
 use crate::{Engine, document, make_dir};
 
 /// В каких обстоятельствах идут шаги работы.
@@ -21,8 +23,37 @@ pub(crate) struct JobRun<'j> {
     pub cwd: PathBuf,
     /// Итерация цикла `until`, если работа его объявляет.
     pub iteration: Option<u32>,
+    /// Попытка работы, если она объявляет повторы.
+    pub attempt: Option<u32>,
     pub pass: Option<&'j Pass>,
 }
+
+/// Состояния дерева по ходу работы.
+#[derive(Default)]
+pub(crate) struct Trail {
+    anchorer: Option<Anchorer>,
+    /// Состояние перед первым шагом: к нему дерево откатывается перед повтором работы.
+    start: Option<Anchor>,
+    /// Последнее снятое состояние.
+    pub last: Option<Anchor>,
+}
+
+impl Trail {
+    /// Снять состояние дерева; `None` — снять не удалось.
+    pub fn capture(&mut self) -> Option<Anchor> {
+        let anchor = self.anchorer.as_ref()?.capture().ok()?;
+        self.last = Some(anchor.clone());
+        Some(anchor)
+    }
+
+    /// Патч между состояниями, если якорь его умеет.
+    pub fn diff(&self, from: &Anchor, to: &Anchor) -> Option<String> {
+        self.anchorer.as_ref()?.diff(from, to).ok()?
+    }
+}
+
+/// Причины отказа, при которых повтор работы имеет смысл.
+const RETRYABLE: &[&str] = &["expect_failed", "timeout", "spawn_failed", "until_not_met"];
 
 impl Engine<'_> {
     /// Начало работы: каталог, событие, запись. Зовёт планировщик — в порядке запуска.
@@ -34,11 +65,13 @@ impl Engine<'_> {
             record["status"] = json!("running");
             record["started_at"] = json!(iso(now_ms()));
         });
-        self.refresh("running")
+        self.refresh("running")?;
+        self.with_trees(|trees, _| trees.begin(&job.id))
     }
 
     /// Исход работы записан: событие, запись, `status.json`.
     pub(crate) fn job_settled(&self, job: &str, outcome: &Outcome) -> Result<()> {
+        self.with_trees(|trees, context| trees.settled_without_run(context, job))?;
         self.update_record(job, |record| {
             record["status"] = json!(outcome.status);
             for (key, value) in [("reason", outcome.reason.as_deref()), ("cause", outcome.cause), ("skip", outcome.skip)] {
@@ -62,7 +95,9 @@ impl Engine<'_> {
 
     /// Исполнить работу. Ошибка самого исполнителя — отказ работы, а не прогона.
     pub(crate) fn execute(&self, job: &Job, pass: Option<&Pass>) -> Result<Outcome> {
-        match self.run_job(job, pass) {
+        let outcome = self.run_job(job, pass);
+        self.with_trees(|trees, _| trees.end(&job.id))?;
+        match outcome {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
                 let detail = format!("{error:#}");
@@ -74,19 +109,110 @@ impl Engine<'_> {
 
     fn run_job(&self, job: &Job, pass: Option<&Pass>) -> Result<Outcome> {
         let job_dir = self.job_dir(&job.id);
-        let cwd = self.project_root.to_path_buf();
-        self.update_record(&job.id, |record| record["workspace"] = json!({ "mode": "cwd", "path": cwd.to_string_lossy() }));
+        let reseed = pass.filter(|pass| pass.iteration > 1).and_then(|pass| self.loop_reseed(job, pass));
+        let placed = self.with_trees(|trees, context| trees.place(context, job, reseed.as_ref().map(|(source, dir)| (source.as_str(), dir.as_path()))))?;
+        let placement = match placed {
+            Ok(placement) => placement,
+            Err(error) => return Ok(Outcome::failed(format!("рабочую директорию в режиме {} подготовить не удалось: {error:#}", job.workspace.mode), "spawn_failed")),
+        };
+        let cwd = placement.dir;
+        self.update_record(&job.id, |record| record["workspace"] = placement.record);
         self.refresh("running")?;
         atomic_write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
-        let Some(until) = &job.until else { return self.run_steps(&JobRun { job, job_dir, cwd, iteration: None, pass }) };
+        let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::new(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd))?, ..Trail::default() };
+        let outcome = self.run_attempts(job, &job_dir, &cwd, pass, &mut trail);
+        self.with_trees(|trees, context| {
+            trees.completed.insert(job.id.clone(), Completed { dir: cwd.clone(), anchor: trail.last.clone() });
+            trees.job_completed(context, job);
+        })?;
+        outcome
+    }
+
+    /// Служебное действие: его отказ записывается событием и работу не останавливает.
+    pub(crate) fn bookkeep<T>(&self, job: &str, step: Option<&str>, operation: &str, action: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+        match action() {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                let mut event = json!({ "kind": "bookkeeping.failed", "operation": operation, "job": job });
+                if let Some(step) = step {
+                    event["step"] = json!(step);
+                }
+                event["detail"] = json!(error.to_string());
+                self.event(event)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Попытки работы: отказ повторяется с дерева, каким оно было до первого шага.
+    fn run_attempts(&self, job: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
+        let limit = job.attempts.max.0 as u32;
+        let run = |attempt| JobRun { job, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass };
+        if limit <= 1 {
+            return self.run_iterations(run(None), trail);
+        }
+        let finish = |outcome: Outcome, used: u32| {
+            self.update_record(&job.id, |record| record["attempts"] = json!(used));
+            Ok(outcome)
+        };
+        let mut last: Option<Outcome> = None;
+        for attempt in 1..=limit {
+            if let Some(previous) = last.take()
+                && !self.prepare_job_retry(job, job_dir, cwd, trail)?
+            {
+                return finish(previous, attempt - 1);
+            }
+            self.event(json!({ "kind": "job.attempt.started", "job": job.id, "attempt": attempt }))?;
+            let outcome = self.run_iterations(run(Some(attempt)), trail)?;
+            let mut event = json!({ "kind": "job.attempt.finished", "job": job.id, "attempt": attempt, "status": outcome.status });
+            if let Some(reason) = &outcome.reason {
+                event["reason"] = json!(reason);
+            }
+            self.event(event)?;
+            let retryable = outcome.status == "failed" && !outcome.terminal && outcome.cause.is_some_and(|cause| RETRYABLE.contains(&cause));
+            if !retryable || attempt == limit {
+                return finish(outcome, attempt);
+            }
+            last = Some(outcome);
+        }
+        unreachable!("цикл попыток возвращает исход на последней попытке")
+    }
+
+    /// Вернуть дерево и записи работы к началу перед новой попыткой. `false` — откатить не удалось, повтора не будет.
+    fn prepare_job_retry(&self, job: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, trail: &mut Trail) -> Result<bool> {
+        let restored = self.bookkeep(&job.id, None, "откат дерева перед попыткой работы", || {
+            let (Some(anchorer), Some(start)) = (&trail.anchorer, &trail.start) else { anyhow::bail!("якорь начала работы не снят") };
+            let paths = anchorer.changed_paths(start, &anchorer.capture()?).map_err(anyhow::Error::msg)?;
+            anchorer.restore_paths(start, &paths)?;
+            Ok(start.id.clone())
+        })?;
+        let Some(anchor) = restored else { return Ok(false) };
+        self.event(json!({ "kind": "tree.restored", "anchor": anchor, "path": cwd.to_string_lossy() }))?;
+        atomic_write(&job_dir.join("outputs.env"), "")?;
+        self.update_record(&job.id, |record| {
+            if let Some(fields) = record.as_object_mut() {
+                for key in ["data", "outputs", "iterations"] {
+                    fields.shift_remove(key);
+                }
+            }
+            record["steps"] = json!([]);
+        });
+        self.refresh("running")?;
+        Ok(true)
+    }
+
+    /// Итерации цикла `until`; без цикла — один проход шагов.
+    fn run_iterations(&self, mut run: JobRun, trail: &mut Trail) -> Result<Outcome> {
+        let job = run.job;
+        let Some(until) = &job.until else { return self.run_steps(&run, trail) };
         let limit = until.max_iterations.0 as u32;
         let mut previous: Option<Vec<Value>> = None;
         for iteration in 1..=limit {
             self.event(json!({ "kind": "iteration.started", "job": job.id, "iteration": iteration }))?;
-            let run = JobRun { job, job_dir: job_dir.clone(), cwd: cwd.clone(), iteration: Some(iteration), pass };
-            let outcome = self.run_steps(&run)?;
+            run.iteration = Some(iteration);
+            let outcome = self.run_steps(&run, trail)?;
             if outcome.status != "success" {
                 let reason = outcome.reason.clone().unwrap_or_else(|| outcome.status.to_string());
                 self.event(json!({ "kind": "iteration.finished", "job": job.id, "iteration": iteration, "passed": false, "reason": reason }))?;
@@ -107,14 +233,19 @@ impl Engine<'_> {
     }
 
     /// Шаги работы по порядку; первый непрошедший останавливает работу.
-    fn run_steps(&self, run: &JobRun) -> Result<Outcome> {
+    fn run_steps(&self, run: &JobRun, trail: &mut Trail) -> Result<Outcome> {
         let job = run.job;
+        let start = self.bookkeep(&job.id, None, "снятие якоря", || trail.anchorer.as_ref().context("якорь не создан")?.capture())?;
+        trail.last = start.clone().or(trail.last.take());
+        if trail.start.is_none() {
+            trail.start = start;
+        }
         let mut steps: Vec<Value> = Vec::new();
         for step in &job.steps {
-            let done = self.run_step(run, step, &mut steps)?;
+            let done = self.run_step(run, step, &mut steps, trail)?;
             let detail = || format!("шаг {}: {}", step.common.id, done.reason.clone().unwrap_or_default());
             match done.status {
-                "violation" => return Ok(Outcome { status: "failed", reason: done.reason, ..Outcome::default() }),
+                "violation" => return Ok(Outcome { status: "failed", reason: done.reason, terminal: true, ..Outcome::default() }),
                 "failed" => return Ok(Outcome::failed(detail(), done.cause)),
                 "canceled" => return Ok(Outcome::canceled(detail())),
                 // Шаг объявил пропуск: остальные шаги работы не исполняются.
@@ -136,7 +267,7 @@ impl Engine<'_> {
         Some(Outcome::failed(format!("работа {} не опубликовала объявленный выход «{missing}»", job.id), "expect_failed"))
     }
 
-    /// Добавить запись шага к записи работы.
+    /// Записать шаги работы в её запись.
     pub(crate) fn record_steps(&self, job: &str, steps: &[Value]) -> Result<()> {
         let mut state = self.state();
         let record = state.records.get_mut(job).context("запись работы")?;

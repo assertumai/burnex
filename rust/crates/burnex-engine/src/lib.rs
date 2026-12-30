@@ -5,11 +5,13 @@
 //! Чего исполнитель не умеет, он называет до начала прогона (`unsupported`):
 //! прогон не начинается наполовину.
 
+mod anchor;
 mod job;
 mod process;
 mod scheduler;
 mod step;
-mod tree;
+mod trees;
+mod workspace;
 
 use std::collections::HashSet;
 use std::fs;
@@ -21,7 +23,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use burnex_document::config::typed::Config;
-use burnex_document::graph::{AllMarker, Graph, JobNode, Needs, build_graph, loop_entry_points};
+use burnex_document::graph::{AllMarker, Graph, JobNode, Needs, build_graph, loop_entry_points, loop_exit};
 use burnex_document::lock::{pipeline_lock_hash, serialize_lock};
 use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, Predicate, StepBody};
 use burnex_journal::clock::{iso, now_ms};
@@ -29,13 +31,17 @@ use burnex_journal::{Event, RunManifest, RunStatus, RunWriter, UsageReport, atom
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
+use anchor::Kind;
 use scheduler::LoopOutcome;
+use trees::{Completed, RunTrees, TreeContext};
 
 /// Что нужно прогону кроме раскрытого пайплайна.
 pub struct RunOptions<'a> {
     pub expanded: &'a ExpandedPipeline,
     pub config: &'a Config,
     pub project_root: &'a Path,
+    /// Каталог, из которого запущен прогон: рабочее дерево режима `cwd`.
+    pub cwd: &'a Path,
     pub runs_root: &'a Path,
     /// Значение `BURNEX_BIN` для шагов: чем шаг зовёт движок.
     pub bin_path: &'a str,
@@ -52,8 +58,14 @@ fn needs_all(job: &Job) -> bool {
 }
 
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline) -> Option<String> {
+pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
+    if config.project.nested_repos.as_ref().is_some_and(|repos| !repos.is_empty()) {
+        return Some("вложенные репозитории (project.nested_repos)".to_string());
+    }
+    if pipeline.publication.as_ref().is_some_and(|publication| !publication.live_files.is_empty()) {
+        return Some("живые файлы публикации (live_files)".to_string());
+    }
     let timed = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.wallclock_ms.is_some());
     if !pipeline.secrets.is_empty() {
         return Some("секреты".to_string());
@@ -66,12 +78,6 @@ pub fn unsupported(expanded: &ExpandedPipeline) -> Option<String> {
     }
     for job in &pipeline.jobs {
         let at = |what: &str| Some(format!("{what} (работа {})", job.id));
-        if job.workspace.mode != "cwd" {
-            return at(&format!("режим рабочего дерева {}", job.workspace.mode));
-        }
-        if job.attempts.max.0 > 1.0 {
-            return at("повтор работы (attempts)");
-        }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
         }
@@ -114,12 +120,30 @@ pub(crate) fn document(value: &Value) -> String {
     format!("{}\n", serde_json::to_string_pretty(value).unwrap_or_default())
 }
 
+/// Рабочее дерево пайплайна, как оно записывается в `run.json` и `status.json`.
+fn workspace_record(pipeline: &Pipeline) -> Value {
+    let workspace = &pipeline.workspace;
+    let mut record = json!({ "mode": workspace.mode });
+    if let Some(path) = &workspace.path {
+        record["path"] = json!(path);
+    }
+    if let Some(scope) = &workspace.scope {
+        record["scope"] = json!(scope);
+    }
+    if let Some(trees) = &workspace.trees {
+        record["trees"] = json!(trees);
+    }
+    record
+}
+
 /// Цикл по группе работ в ходе прогона.
 #[derive(Default)]
 struct LoopRuntime {
     /// Проходов начато.
     iterations: u32,
     outcome: Option<LoopOutcome>,
+    /// Каталоги и якоря участников прошлого прохода: из них берётся дерево точки входа.
+    previous: IndexMap<String, Completed>,
 }
 
 /// Изменяемое состояние прогона: журнал и записи о работах. Доступ — под замком.
@@ -144,13 +168,32 @@ pub(crate) struct Engine<'a> {
     pub run_id: String,
     pub run_dir: PathBuf,
     pub lock_hash: String,
-    pub anchor_kind: &'static str,
+    /// Каталог, из которого запущен прогон.
+    pub cwd: &'a Path,
+    pub anchor_kind: Kind,
+    /// Коммит проекта на момент запуска, если проект — репозиторий git.
+    source_commit: Option<String>,
     state: Mutex<State<'a>>,
+    trees: Mutex<RunTrees>,
 }
 
 impl<'a> Engine<'a> {
     pub fn state(&self) -> MutexGuard<'_, State<'a>> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Деревья прогона под замком; накопленные ими события уходят в журнал при освобождении.
+    pub fn with_trees<T>(&self, action: impl FnOnce(&mut RunTrees, &TreeContext) -> T) -> Result<T> {
+        let context = TreeContext { pipeline: self.pipeline, graph: &self.graph, cwd: self.cwd, run_dir: &self.run_dir, anchor_kind: self.anchor_kind, source_commit: self.source_commit.as_deref() };
+        let (result, events) = {
+            let mut trees = self.trees.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = action(&mut trees, &context);
+            (result, std::mem::take(&mut trees.events))
+        };
+        for event in events {
+            self.event(event)?;
+        }
+        Ok(result)
     }
 
     pub fn canceled(&self) -> bool {
@@ -184,6 +227,19 @@ impl<'a> Engine<'a> {
         if let Some(record) = self.state().records.get_mut(job) {
             change(record);
         }
+    }
+
+    /// Дерево, которым точка входа цикла начинает новый проход: каталог последней работы прошлого прохода.
+    pub(crate) fn loop_reseed(&self, job: &Job, pass: &scheduler::Pass) -> Option<(String, PathBuf)> {
+        let def = self.pipeline.loops.iter().find(|def| def.id == pass.loop_id)?;
+        if job.workspace.mode == "cwd" || !loop_entry_points(&self.graph, &def.jobs).contains(&job.id) {
+            return None;
+        }
+        let state = self.state();
+        let previous = &state.loops.get(&def.id)?.previous;
+        let exit = loop_exit(&self.graph, &def.jobs, |id| previous.contains_key(id))?;
+        let dir = previous.get(&exit)?.dir.clone();
+        Some((exit, dir))
     }
 
     /// С какой работы возобновлять прогон, остановленный на этой: цикл возобновляется с точки входа.
@@ -225,7 +281,7 @@ impl<'a> Engine<'a> {
             "pipeline": pipeline.name,
             "lock_hash": self.lock_hash,
             "status": status,
-            "workspace": { "mode": pipeline.workspace.mode },
+            "workspace": workspace_record(pipeline),
             "inputs": pipeline.inputs,
             "jobs": state.records.values().collect::<Vec<_>>(),
         });
@@ -286,7 +342,10 @@ impl<'a> Engine<'a> {
 
     /// Перед новым проходом участники цикла начинают с чистого листа: выходы и записи прошлого прохода снимаются.
     fn reset_loop_members(&self, def: &Loop) -> Result<()> {
-        for id in def.jobs.iter().filter(|id| self.job(id).is_some()) {
+        let members: Vec<&String> = def.jobs.iter().filter(|id| self.job(id).is_some()).collect();
+        let previous = self.with_trees(|trees, _| members.iter().filter_map(|id| trees.completed.shift_remove(*id).map(|done| ((*id).clone(), done))).collect())?;
+        self.state().loops.entry(def.id.clone()).or_default().previous = previous;
+        for id in members {
             let outputs = self.job_dir(id).join("outputs.env");
             if outputs.exists() {
                 atomic_write(&outputs, "")?;
@@ -318,7 +377,7 @@ impl State<'_> {
 pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let expanded = options.expanded;
     let pipeline = &expanded.pipeline;
-    if let Some(what) = unsupported(expanded) {
+    if let Some(what) = unsupported(expanded, options.config) {
         bail!("исполнитель на Rust пока не умеет: {what}. Запустите прогон без BURNEX_EXECUTOR=rust");
     }
     let nodes: Vec<JobNode> = pipeline
@@ -327,21 +386,27 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         .map(|job| JobNode { id: job.id.clone(), needs: if needs_all(job) { Needs::All(AllMarker::All) } else { Needs::Jobs(job.needs.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()) } })
         .collect();
     let (graph, _) = build_graph(&nodes);
+    let anchor_kind = Kind::detect(options.cwd);
+    if anchor_kind != Kind::Git && pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree") {
+        bail!("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git");
+    }
+    let source_commit = match anchor_kind {
+        Kind::Git => anchor::git_in(options.cwd, &["rev-parse", "--verify", "HEAD"], &[]).ok().map(|text| text.trim().to_string()),
+        Kind::Manifest => None,
+    };
     let writer = RunWriter::create(options.runs_root, options.project_root)?;
     let run_dir = writer.paths.dir.clone();
     let run_id = run_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let lock_hash = pipeline_lock_hash(pipeline);
     atomic_write(&run_dir.join("pipeline.lock.yml"), &serialize_lock(pipeline))?;
-
-    let anchor_kind = if tree::is_git(options.project_root) { "git" } else { "manifest" };
     let mut manifest = json!({
         "run_id": run_id,
         "pipeline": pipeline.name,
         "pipeline_file": pipeline.file,
         "lock_hash": lock_hash,
         "project_root": options.project_root.to_string_lossy(),
-        "workspace": { "mode": pipeline.workspace.mode },
-        "anchor_kind": anchor_kind,
+        "workspace": workspace_record(pipeline),
+        "anchor_kind": anchor_kind.name(),
         "plugins": [],
         "inputs": pipeline.inputs,
         "git": {},
@@ -349,6 +414,9 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         "started_at": iso(now_ms()),
         "pid": std::process::id(),
     });
+    if let Some(commit) = &source_commit {
+        manifest["source_commits"] = json!({ ".": commit });
+    }
     let typed: RunManifest = serde_json::from_value(manifest.clone()).context("run.json не подходит под схему журнала")?;
     writer.write_manifest(&typed)?;
 
@@ -371,14 +439,20 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         run_id: run_id.clone(),
         run_dir,
         lock_hash,
+        cwd: options.cwd,
         anchor_kind,
+        source_commit,
         state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), progress }),
+        trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
     engine.say(&format!("прогон: начат — {}", pipeline.name));
     engine.refresh("running")?;
+    engine.with_trees(|trees, context| trees.open_default(context))?;
 
-    let status = scheduler::schedule(&engine)?;
+    let scheduled = scheduler::schedule(&engine);
+    engine.with_trees(|trees, context| trees.dispose_unused(context))?;
+    let status = scheduled?;
     let exit_code = match status {
         "success" | "skipped" => 0,
         "budget_exceeded" => 3,
@@ -403,5 +477,20 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));
+    // Отдельные рабочие деревья остаются после прогона: где они и как наложить результат.
+    let mut places: IndexMap<String, (String, Vec<String>)> = IndexMap::new();
+    for record in state.records.values() {
+        let workspace = &record["workspace"];
+        let (Some(mode), Some(path), Some(id)) = (workspace["mode"].as_str().filter(|mode| *mode != "cwd"), workspace["path"].as_str(), record["id"].as_str()) else { continue };
+        let tree = workspace["tree"].as_str().filter(|tree| *tree != "own").map_or_else(String::new, |tree| format!("дерево {tree}, "));
+        places.entry(path.to_string()).or_insert_with(|| (format!("{tree}{mode}"), Vec::new())).1.push(id.to_string());
+    }
+    if !places.is_empty() {
+        (state.progress)("рабочие деревья:");
+        for (path, (kind, jobs)) in &places {
+            (state.progress)(&format!("  {} ({kind}): {path}", jobs.join(", ")));
+        }
+        (state.progress)(&format!("наложить результат на текущее дерево: burnex apply {short}"));
+    }
     Ok(exit_code)
 }

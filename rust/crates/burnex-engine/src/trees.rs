@@ -1,0 +1,294 @@
+//! Деревья прогона: какой каталог достаётся работе и чем он засеян. Перенос
+//! `run/trees.ts` и `run/runTrees.ts` без возобновления.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow};
+use burnex_document::graph::Graph;
+use burnex_document::model::{Job, Pipeline};
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+
+use crate::anchor::{Anchor, Kind};
+use crate::workspace::{OpenTree, Seed, discard_tree_dir, open_tree_dir, tree_dir_path};
+
+const OWN_TREE: &str = "own";
+const DEFAULT_TREE: &str = "main";
+
+/// Общее именованное дерево работы: в нём одновременно идёт одна работа.
+pub(crate) fn shared_tree_of(job: &Job) -> Option<&str> {
+    if job.workspace.mode == "cwd" {
+        return None;
+    }
+    job.workspace.tree.as_deref().filter(|tree| *tree != OWN_TREE)
+}
+
+fn is_cwd(job: &Job) -> bool {
+    job.workspace.mode == "cwd" || job.workspace.tree.is_none()
+}
+
+fn tree_key(job: &Job) -> String {
+    match (is_cwd(job), shared_tree_of(job)) {
+        (true, _) => "cwd".to_string(),
+        (_, Some(name)) => format!("tree:{name}"),
+        _ => format!("own:{}", job.id),
+    }
+}
+
+/// Дерево по умолчанию: заводится состоянием проекта, а не наследуется.
+fn default_tree_of(pipeline: &Pipeline) -> Option<&str> {
+    if pipeline.workspace.mode == "cwd" || pipeline.workspace.scope.as_deref() == Some("job") {
+        return None;
+    }
+    Some(pipeline.workspace.trees.as_ref().and_then(|trees| trees.first()).map_or(DEFAULT_TREE, String::as_str))
+}
+
+/// Головы именованных деревьев: единственная работа дерева, от которой зависят все остальные.
+fn tree_heads(pipeline: &Pipeline, graph: &Graph) -> IndexMap<String, String> {
+    let mut members: IndexMap<&str, Vec<&Job>> = IndexMap::new();
+    for job in &pipeline.jobs {
+        if let Some(name) = shared_tree_of(job) {
+            members.entry(name).or_default().push(job);
+        }
+    }
+    let fallback = default_tree_of(pipeline);
+    let mut heads = IndexMap::new();
+    for (name, jobs) in members {
+        if Some(name) == fallback {
+            continue;
+        }
+        let candidates: Vec<&&Job> = jobs.iter().filter(|candidate| jobs.iter().all(|other| other.id == candidate.id || graph.upstream.get(&other.id).is_some_and(|above| above.contains(&candidate.id)))).collect();
+        if let [head] = candidates[..] {
+            heads.insert(name.to_string(), head.id.clone());
+        }
+    }
+    heads
+}
+
+/// Работа, чьё дерево наследует эта: названная в `inherit` либо единственная зависимость.
+fn chosen_source_id<'j>(graph: &'j Graph, job: &'j Job) -> Option<&'j str> {
+    match job.workspace.inherit.as_deref() {
+        Some("none") => None,
+        Some(inherit) => Some(inherit),
+        None => match graph.dependencies.get(&job.id).map(Vec::as_slice) {
+            Some([only]) => Some(only),
+            _ => None,
+        },
+    }
+}
+
+/// Каталог и последнее состояние исполненной работы.
+#[derive(Clone)]
+pub(crate) struct Completed {
+    pub dir: PathBuf,
+    pub anchor: Option<Anchor>,
+}
+
+struct Slot {
+    mode: String,
+    dir: PathBuf,
+    /// Работа, которой каталог заведён.
+    opener: Option<String>,
+    seed: Option<Value>,
+    failed: Option<String>,
+}
+
+/// Чем занята подготовка деревьев: общие сведения прогона.
+pub(crate) struct TreeContext<'a> {
+    pub pipeline: &'a Pipeline,
+    pub graph: &'a Graph,
+    pub cwd: &'a Path,
+    pub run_dir: &'a Path,
+    pub anchor_kind: Kind,
+    pub source_commit: Option<&'a str>,
+}
+
+/// Каталог, выданный работе, и запись о нём для `status.json`.
+pub(crate) struct Placement {
+    pub dir: PathBuf,
+    pub record: Value,
+}
+
+#[derive(Default)]
+pub(crate) struct RunTrees {
+    slots: IndexMap<String, Slot>,
+    started: HashSet<String>,
+    running: HashSet<String>,
+    pub completed: IndexMap<String, Completed>,
+    /// События о засеве, которые ещё не записаны в журнал.
+    pub events: Vec<Value>,
+}
+
+impl RunTrees {
+    pub fn begin(&mut self, job: &str) {
+        self.started.insert(job.to_string());
+        self.running.insert(job.to_string());
+    }
+
+    pub fn end(&mut self, job: &str) {
+        self.running.remove(job);
+    }
+
+    fn dir_of(&self, key: &str) -> Option<&Path> {
+        self.slots.get(key).filter(|slot| slot.failed.is_none()).map(|slot| slot.dir.as_path())
+    }
+
+    /// Дерево по умолчанию заводится до первой работы: оно — состояние проекта на момент запуска.
+    pub fn open_default(&mut self, context: &TreeContext) {
+        let Some(name) = default_tree_of(context.pipeline) else { return };
+        if let Some(member) = context.pipeline.jobs.iter().find(|job| shared_tree_of(job) == Some(name)) {
+            self.open(context, member, Seed::None, None);
+        }
+    }
+
+    /// Выдать работе каталог. `reseed` — дерево, которым точка входа цикла начинает новый проход.
+    pub fn place(&mut self, context: &TreeContext, job: &Job, reseed: Option<(&str, &Path)>) -> Result<Placement> {
+        if is_cwd(job) {
+            return Ok(Placement { dir: context.cwd.to_path_buf(), record: json!({ "mode": "cwd", "path": context.cwd.to_string_lossy() }) });
+        }
+        let key = tree_key(job);
+        if let Some((source, dir)) = reseed
+            && self.dir_of(&key) != Some(dir)
+        {
+            self.open(context, job, Seed::Copy(dir), Some(json!({ "from": source, "by": "copy" })));
+        }
+        if !self.slots.contains_key(&key) {
+            let shared = shared_tree_of(job);
+            if shared.is_some() && shared == default_tree_of(context.pipeline) {
+                self.open(context, job, Seed::None, None);
+            } else {
+                match self.seed_source(context, job) {
+                    Some((source, Ok(dir), _)) => self.open(context, job, Seed::Copy(&dir), Some(json!({ "from": source, "by": "copy" }))),
+                    Some((source, Err(anchor), reason)) => self.open(context, job, Seed::Anchor(&anchor), Some(json!({ "from": source, "by": "anchor", "reason": reason }))),
+                    None => self.open(context, job, Seed::None, Some(json!({ "from": "none" }))),
+                }
+            }
+        }
+        let slot = self.slots.get(&key).ok_or_else(|| anyhow!("каталог дерева не заведён"))?;
+        if let Some(failed) = &slot.failed {
+            return Err(anyhow!("{failed}"));
+        }
+        let mut record = json!({ "mode": slot.mode, "path": slot.dir.to_string_lossy(), "tree": shared_tree_of(job).unwrap_or(OWN_TREE) });
+        match (&slot.seed, slot.opener.as_deref() == Some(job.id.as_str())) {
+            (Some(seed), true) => record["seed"] = seed.clone(),
+            _ => record["continued"] = json!(true),
+        }
+        Ok(Placement { dir: slot.dir.clone(), record })
+    }
+
+    /// Откуда засеять каталог работы: каталог источника (`Ok`) либо его якорь (`Err`), с причиной.
+    fn seed_source(&self, context: &TreeContext, job: &Job) -> Option<(String, std::result::Result<PathBuf, Anchor>, String)> {
+        let by_id = |id: &str| context.pipeline.jobs.iter().find(|job| job.id == id);
+        let first = chosen_source_id(context.graph, job);
+        let mut seen = HashSet::new();
+        let mut current = first;
+        while let Some(id) = current.filter(|id| seen.insert(id.to_string())) {
+            let source = by_id(id);
+            let completion = source.filter(|source| source.workspace.mode != "cwd").and_then(|_| self.completed.get(id));
+            if let Some(completion) = completion {
+                // Свой каталог работы после неё не меняется — его можно копировать; общий мог уйти дальше.
+                let frozen = source.is_some_and(|source| !is_cwd(source) && shared_tree_of(source).is_none());
+                if frozen && completion.dir.exists() {
+                    return Some((id.to_string(), Ok(completion.dir.clone()), String::new()));
+                }
+                if let Some(anchor) = completion.anchor.as_ref().filter(|anchor| anchor.restorable()) {
+                    let reason = if !completion.dir.exists() {
+                        format!("каталога {id} нет")
+                    } else if Some(id) == first {
+                        format!("дерево {id} уже продолжено другими работами")
+                    } else {
+                        format!("источник {} не исполнялся, а дерево {id} уже продолжено другими работами", first.unwrap_or_default())
+                    };
+                    return Some((id.to_string(), Err(anchor.clone()), reason));
+                }
+            }
+            current = source.and_then(|source| chosen_source_id(context.graph, source));
+        }
+        None
+    }
+
+    /// Работа исполнена: головы деревьев, наследующие её, получают каталог сразу — пока её дерево не ушло дальше.
+    pub fn job_completed(&mut self, context: &TreeContext, job: &Job) {
+        if job.workspace.mode == "cwd" {
+            return;
+        }
+        let Some(completion) = self.completed.get(&job.id).cloned() else { return };
+        let heads = tree_heads(context.pipeline, context.graph);
+        for head in &context.pipeline.jobs {
+            let opens = !is_cwd(head) && (shared_tree_of(head).is_none() || shared_tree_of(head).and_then(|name| heads.get(name)) == Some(&head.id));
+            if head.workspace.mode == "cwd" || !opens || chosen_source_id(context.graph, head) != Some(job.id.as_str()) || self.running.contains(&head.id) {
+                continue;
+            }
+            if self.dir_of(&tree_key(head)) == Some(completion.dir.as_path()) {
+                continue;
+            }
+            self.open(context, head, Seed::Copy(&completion.dir), Some(json!({ "from": job.id, "by": "copy" })));
+        }
+    }
+
+    /// Работа решена без исполнения: каталог, заведённый ей заранее, не нужен.
+    pub fn settled_without_run(&mut self, context: &TreeContext, job: &str) {
+        if self.started.contains(job) {
+            return;
+        }
+        let keys: Vec<String> = self.slots.iter().filter(|(_, slot)| slot.opener.as_deref() == Some(job)).map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            self.discard(context, &key);
+        }
+    }
+
+    /// Конец прогона: каталоги, заведённые работам, которые так и не начались, снимаются.
+    pub fn dispose_unused(&mut self, context: &TreeContext) {
+        let keys: Vec<String> = self.slots.iter().filter(|(_, slot)| slot.failed.is_none() && slot.opener.as_ref().is_some_and(|opener| !self.started.contains(opener))).map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            self.discard(context, &key);
+        }
+    }
+
+    fn discard(&mut self, context: &TreeContext, key: &str) {
+        let Some(slot) = self.slots.shift_remove(key) else { return };
+        if slot.failed.is_some() {
+            return;
+        }
+        let failures = discard_tree_dir(&slot.mode, &slot.dir, context.cwd, context.run_dir).unwrap_or_else(|error| vec![format!("{error:#}")]);
+        for detail in failures {
+            self.events.push(json!({ "kind": "bookkeeping.failed", "operation": "снятие неиспользованного каталога дерева", "detail": detail }));
+        }
+    }
+
+    fn open(&mut self, context: &TreeContext, job: &Job, seed: Seed, record: Option<Value>) {
+        let key = tree_key(job);
+        let shared = shared_tree_of(job);
+        let opener = record.as_ref().map(|_| job.id.clone());
+        let dir = tree_dir_path(context.run_dir, job.workspace.path.as_deref(), shared, &job.id);
+        let opened = open_tree_dir(&OpenTree {
+            mode: &job.workspace.mode,
+            dir: &dir,
+            cwd: context.cwd,
+            run_dir: context.run_dir,
+            seed,
+            source_commit: context.source_commit,
+            anchor_kind: context.anchor_kind,
+            anchors_dir: &context.run_dir.join("anchors"),
+            anchor_scope: &format!("seed:{key}"),
+        });
+        match opened {
+            Ok(()) => {
+                if let Some(seeded) = record.as_ref().filter(|record| record["from"] != "none") {
+                    let mut event = json!({ "kind": "workspace.seeded", "job": job.id, "tree": job.workspace.tree.as_deref().unwrap_or(OWN_TREE), "source": seeded["from"] });
+                    for key in ["by", "reason"] {
+                        if let Some(value) = seeded.get(key) {
+                            event[key] = value.clone();
+                        }
+                    }
+                    self.events.push(event);
+                }
+                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: record, failed: None });
+            }
+            Err(error) => {
+                self.slots.insert(key, Slot { mode: job.workspace.mode.clone(), dir, opener, seed: None, failed: Some(format!("{error:#}")) });
+            }
+        }
+    }
+}

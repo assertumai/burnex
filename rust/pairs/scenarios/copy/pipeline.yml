@@ -1,0 +1,37 @@
+version: 1
+kind: pipeline
+name: copy
+fail_fast: false
+workspace: { mode: copy, scope: job }
+jobs:
+  base:
+    steps:
+      - id: write
+        run: [sh, -c, 'echo base > base.txt; test "$BURNEX_WORKSPACE" = "$PWD" && echo в-копии']
+  left:
+    needs: [base]
+    steps:
+      - id: add
+        run: [sh, -c, 'cat base.txt; echo left > left.txt']
+  right:
+    needs: [base]
+    steps:
+      - id: add
+        run: [sh, -c, 'ls *.txt | tr "\n" " "; echo right > right.txt']
+  merge:
+    needs: [left, right]
+    workspace: { inherit: left }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls *.txt | sort | tr "\n" " "']
+  alone:
+    workspace: { inherit: none }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls | sort | tr "\n" " "']
+  inplace:
+    needs: [merge]
+    workspace: { mode: cwd }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls | sort | tr "\n" " "']
