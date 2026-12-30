@@ -1,0 +1,22 @@
+version: 1
+kind: pipeline
+name: inputs
+inputs:
+  change: { type: string, required: true }
+  skip_review: { type: bool, default: false }
+jobs:
+  implement:
+    steps:
+      - id: code
+        run: [sh, -c, 'echo "правка ${inputs.change}"']
+  review:
+    needs: [implement]
+    if: "not inputs.skip_review"
+    steps:
+      - id: read
+        run: echo reviewed
+  finish:
+    needs: [implement]
+    steps:
+      - id: done
+        run: echo done

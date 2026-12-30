@@ -11,11 +11,12 @@ license = "MIT"
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 getrandom = "0.3"
+indexmap = { version = "2", features = ["serde"] }
 rpassword = "7"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "sync", "time", "io-util", "signal"] }

@@ -160,6 +160,20 @@ export function readSourceRun(paths: RunPaths): SourceRun {
   return { paths, manifest: readManifest(paths), status: readStatus(paths) };
 }
 
+/**
+ * Возобновить прогон вправе только исполнитель, который его начал: ключи шагов
+ * и хеш замка у исполнителей не совпадают, и чужое возобновление молча
+ * перезапустило бы всё, что должно было переиспользоваться.
+ */
+export function assertOwnExecutor(source: SourceRun): void {
+  const executor = source.manifest.executor ?? 'node';
+  if (executor === 'node') return;
+  throw new BurnexError(
+    `Прогон ${source.manifest.run_id} вёл исполнитель ${executor}: этот исполнитель его не возобновляет`,
+    { hint: 'Возобновите прогон тем же исполнителем, который его начал' },
+  );
+}
+
 /** Разобрать `--from`: работа целиком или конкретный шаг работы. */
 export interface ResumeFrom {
   readonly job: string;

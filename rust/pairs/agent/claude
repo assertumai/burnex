@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// Подставной агент для парных прогонов: стоит на месте программы `claude`.
+// Ответ зависит только от запроса, поэтому прогон повторяется знак в знак.
+// Слово «ОТКАЗ» в запросе завершает агента кодом 1.
+if (process.argv.includes('--version')) {
+  console.log('0.0.0 (подставной агент парных прогонов)');
+  process.exit(0);
+}
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => (prompt += chunk));
+process.stdin.on('end', () => {
+  const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
+  const line = JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    result: `принято: ${first.trim()}`,
+    total_cost_usd: 0.0125,
+    usage: { input_tokens: 1200, output_tokens: 50, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 },
+  });
+  process.stdout.write(`${line}\n`, () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0));
+});

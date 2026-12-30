@@ -1,0 +1,241 @@
+//! Парный прогон: один пайплайн ведут два исполнителя, каталоги прогонов
+//! сравниваются после нормализации времени, идентификаторов, PID, длительностей
+//! и хешей (что именно стирается — см. `Normalizer`). Сценарии лежат в `rust/pairs/scenarios`, агента подменяет программа
+//! `rust/pairs/agent/claude`.
+//!
+//! Первый исполнитель — нынешний движок (`node dist/src/bin.js`). Второй задаётся
+//! переменной `BURNEX_PAIR_EXECUTOR` (командная строка). Пока она не задана,
+//! вторым идёт тот же движок: так проверяется само средство — прогон обязан
+//! повторяться, а нормализация покрывать всё, что меняется от запуска к запуску.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+}
+
+/// Итог одного прогона: код возврата и нормализованный каталог.
+struct Outcome {
+    code: i32,
+    snapshot: BTreeMap<String, Value>,
+    console: String,
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() { copy_dir(&entry.path(), &target) } else { fs::copy(entry.path(), target).map(drop).unwrap() }
+    }
+}
+
+fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().canonicalize().unwrap();
+    let (home, project) = (root.join("home"), root.join("project"));
+    copy_dir(scenario, &project);
+    fs::create_dir_all(project.join(".burnex")).unwrap();
+    fs::write(project.join(".burnex/config.yml"), "version: 1\n").unwrap();
+    fs::create_dir_all(home.join(".burnex")).unwrap();
+    let agent = repo().join("rust/pairs/agent/claude");
+    fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n  claude:\n    command: {}\n", agent.display())).unwrap();
+    let args: Vec<String> = fs::read_to_string(scenario.join("args")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
+
+    // Окружение пустое и одинаковое: события журнала зависят от переменных процесса.
+    let output = Command::new(&executor[0])
+        .args(&executor[1..])
+        .args(["run", "pipeline.yml"])
+        .args(&args)
+        .current_dir(&project)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .env("LANG", "C.UTF-8")
+        .output()
+        .unwrap_or_else(|error| panic!("не запущен исполнитель {executor:?}: {error}"));
+    let console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+    let runs = home.join(".burnex/runs");
+    let run_dir = fs::read_dir(&runs)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .flat_map(|key| fs::read_dir(key.path()).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir() && !path.is_symlink());
+    let Some(run_dir) = run_dir else { panic!("исполнитель {executor:?} не оставил каталога прогона:\n{console}") };
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().to_string();
+    let norm = Normalizer { root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string() };
+    let mut snapshot = BTreeMap::new();
+    collect(&run_dir, &run_dir, &norm, &mut snapshot);
+    Outcome { code: output.status.code().unwrap_or(-1), snapshot, console }
+}
+
+struct Normalizer {
+    root: String,
+    run_id: String,
+    short: String,
+}
+
+/// Поля, которые у исполнителей различаются по замыслу или от запуска к запуску.
+const DROPPED: &[&str] = &["ts", "engine", "executor", "owner", "format"];
+const DURATIONS: &[&str] = &["wallclock_ms", "silent_ms", "wait_ms", "actual_ms"];
+/// Хеши считаются от вывода своей библиотеки и между исполнителями не совпадают.
+const HASHES: &[&str] = &["lock_hash", "key", "tree_id", "tree_before", "inputs_fingerprint", "dirty_hash"];
+
+impl Normalizer {
+    fn text(&self, text: &str) -> String {
+        let text = text.replace(&self.root, "<root>").replace(&self.run_id, "<run>").replace(&self.short, "<run>");
+        mask_moments(&text)
+    }
+
+    fn value(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(&text)),
+            Value::Array(items) => Value::Array(items.into_iter().map(|item| self.value(item)).collect()),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .filter(|(key, _)| !DROPPED.contains(&key.as_str()))
+                    .map(|(key, value)| {
+                        let value = match key.as_str() {
+                            "pid" => json!(0),
+                            key if DURATIONS.contains(&key) => json!(0),
+                            key if HASHES.contains(&key) && value.is_string() => json!("<hash>"),
+                            _ => self.value(value),
+                        };
+                        (self.text(&key), value)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+}
+
+/// Длина совпадения с образцом в начале `bytes`: `d` — цифра, `h` — шестнадцатеричный знак.
+fn shaped(bytes: &[u8], shape: &[u8]) -> bool {
+    bytes.len() >= shape.len()
+        && shape.iter().zip(bytes).all(|(shape, byte)| match shape {
+            b'd' => byte.is_ascii_digit(),
+            b'h' => byte.is_ascii_hexdigit(),
+            other => other == byte,
+        })
+}
+
+/// Заменить моменты вида `2026-12-30T10:20:30.123Z` на `<time>`, а случайные
+/// идентификаторы сессий (UUID) на `<uuid>`.
+fn mask_moments(text: &str) -> String {
+    const MOMENT: &[u8] = b"dddd-dd-ddTdd:dd:dd";
+    const UUID: &[u8] = b"hhhhhhhh-hhhh-hhhh-hhhh-hhhhhhhhhhhh";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if shaped(&bytes[index..], UUID) {
+            out.push_str("<uuid>");
+            index += UUID.len();
+            continue;
+        }
+        if shaped(&bytes[index..], MOMENT) {
+            let mut end = index + MOMENT.len();
+            if bytes.get(end) == Some(&b'.') {
+                end += 1;
+                while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                    end += 1;
+                }
+            }
+            if bytes.get(end) == Some(&b'Z') {
+                out.push_str("<time>");
+                index = end + 1;
+                continue;
+            }
+        }
+        let width = text[index..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&text[index..index + width]);
+        index += width;
+    }
+    out
+}
+
+fn collect(run_dir: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BTreeMap<String, Value>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let relative = norm.text(&path.strip_prefix(run_dir).unwrap().to_string_lossy());
+        if path.is_dir() {
+            // Якоря названы хешами дерева, рабочие деревья и снимок движка — не журнал.
+            if !matches!(name.as_str(), "anchors" | "engine" | "workspace") {
+                collect(run_dir, &path, norm, snapshot);
+            }
+            continue;
+        }
+        let content = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&content);
+        let value = if name.ends_with(".json") {
+            norm.value(serde_json::from_str(&text).unwrap_or_else(|error| panic!("{relative}: не JSON: {error}")))
+        } else if name.ends_with(".ndjson") || name.ends_with(".jsonl") {
+            Value::Array(text.lines().filter(|line| !line.trim().is_empty()).map(|line| norm.value(serde_json::from_str(line).unwrap())).collect())
+        } else if name.ends_with(".yml") {
+            // Текст YAML у исполнителей разный, значения обязаны совпасть.
+            norm.value(serde_json::to_value(yaml_serde::from_str::<yaml_serde::Value>(&text).unwrap()).unwrap())
+        } else {
+            Value::String(norm.text(&text))
+        };
+        snapshot.insert(relative, value);
+    }
+}
+
+fn executor(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+#[test]
+fn scenarios_give_the_same_run_directory_under_both_executors() {
+    let bin = repo().join("dist/src/bin.js");
+    if !bin.exists() || Command::new("node").arg("--version").output().is_err() {
+        eprintln!("нет собранного dist/ или node: парные прогоны пропущены");
+        return;
+    }
+    let first = vec!["node".to_string(), bin.to_string_lossy().to_string()];
+    let second = std::env::var("BURNEX_PAIR_EXECUTOR").map(|text| executor(&text)).unwrap_or_else(|_| first.clone());
+
+    let mut scenarios: Vec<PathBuf> = fs::read_dir(repo().join("rust/pairs/scenarios")).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    scenarios.sort();
+    assert!(!scenarios.is_empty());
+    let mut failures = Vec::new();
+    for scenario in &scenarios {
+        let name = scenario.file_name().unwrap().to_string_lossy().to_string();
+        let (left, right) = (run_scenario(&first, scenario), run_scenario(&second, scenario));
+        // Сценарий обязан быть прогоном, а не отказом разбора: иначе сравнивать нечего.
+        assert!(left.snapshot.contains_key("status.json"), "{name}: прогона не было:\n{}", left.console);
+        if left.code != right.code {
+            failures.push(format!("{name}: код возврата {} против {}", left.code, right.code));
+        }
+        let files: std::collections::BTreeSet<&String> = left.snapshot.keys().chain(right.snapshot.keys()).collect();
+        for file in files {
+            match (left.snapshot.get(file), right.snapshot.get(file)) {
+                (Some(a), Some(b)) if a == b => {}
+                (Some(a), Some(b)) => failures.push(format!("{name}/{file}:\n  первый: {a}\n  второй: {b}")),
+                (Some(_), None) => failures.push(format!("{name}/{file}: есть только у первого исполнителя")),
+                (None, _) => failures.push(format!("{name}/{file}: есть только у второго исполнителя")),
+            }
+        }
+        eprintln!("{name}: код {}, файлов {}", left.code, left.snapshot.len());
+    }
+    assert!(failures.is_empty(), "каталоги разошлись:\n{}", failures.iter().map(|text| text.chars().take(1500).collect::<String>()).collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn moments_are_masked() {
+    assert_eq!(mask_moments("с 2026-12-30T10:20:30.123Z по 2026-12-30T10:20:31Z, не 2026-12-30"), "с <time> по <time>, не 2026-12-30");
+    assert_eq!(mask_moments("сессия ef1d9ce7-d73d-4547-b47b-0d243c52037f."), "сессия <uuid>.");
+}

@@ -43,7 +43,7 @@ fn shipped_example_package_of_version_1_works() {
 #[test]
 fn builtin_package_can_be_disabled_and_returned_by_the_kernel() {
     let home = tempfile::tempdir().unwrap();
-    let missing = burnex(home.path(), &["status"]);
+    let missing = burnex(home.path(), &["lint"]);
     assert_eq!(missing.code, 1);
     assert!(missing.err.contains("BURNEX_NODE_BIN"), "{}", missing.err);
 
@@ -156,4 +156,58 @@ fn package_is_installed_updated_with_new_permission_and_removed() {
     // Без маркетплейса ставить из внешних источников нечем.
     assert_eq!(burnex(home.path(), &["package", "disable", "marketplace"]).code, 0);
     assert!(burnex(home.path(), &["install", source.to_str().unwrap()]).err.contains("отключён"));
+}
+
+#[test]
+fn runs_are_shown_without_the_node_engine() {
+    use burnex_journal::{Event, RunManifest, RunStatus, RunWriter};
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let none = burnex(home.path(), &["status"]);
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("Прогонов ещё не было"), "{}", none.err);
+
+    // Каталог прогона пишет писатель Rust; движок на Node в этом тесте не участвует.
+    let mut writer = RunWriter::create(&home.path().join("runs"), home.path()).unwrap();
+    let run_id = writer.paths.dir.file_name().unwrap().to_string_lossy().to_string();
+    let manifest: RunManifest = serde_json::from_value(json!({
+        "run_id": run_id, "pipeline": "demo", "pipeline_file": "demo.yml", "lock_hash": "0", "project_root": home.path().to_string_lossy(),
+        "workspace": { "mode": "cwd" }, "inputs": {}, "git": {}, "backends": {}, "started_at": "2026-12-30T10:00:00.000Z",
+    }))
+    .unwrap();
+    let status: RunStatus = serde_json::from_value(json!({
+        "run_id": run_id, "pipeline": "demo", "lock_hash": "0", "status": "success", "workspace": { "mode": "cwd" }, "inputs": {},
+        "jobs": [{ "id": "build", "status": "success", "steps": [{ "id": "write", "index": 1, "kind": "run", "key": "k", "status": "success", "attempts": [] }] }],
+        "budget": { "tokens_used": 2500, "wallclock_ms": 60000 }, "updated_at": "2026-12-30T10:01:00.000Z",
+    }))
+    .unwrap();
+    writer.write_manifest(&manifest).unwrap();
+    writer.write_status(&status).unwrap();
+    let (ts, seq) = writer.stamp();
+    writer.event(&serde_json::from_value::<Event>(json!({ "ts": ts, "seq": seq, "kind": "job.started", "job": "build" })).unwrap()).unwrap();
+    let step = writer.paths.dir.join("jobs/build/steps/01-write");
+    std::fs::create_dir_all(&step).unwrap();
+    std::fs::write(step.join("stdout.log"), "первая строка\nвторая строка\n").unwrap();
+    std::fs::write(step.join("stderr.log"), "").unwrap();
+
+    let short = run_id.rsplit('-').next().unwrap();
+    let shown = burnex(home.path(), &["status"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    assert!(shown.out.starts_with(&format!("прогон {short}  demo  успех\n")), "{}", shown.out);
+    assert!(shown.out.contains("  build  успех\n") && shown.out.contains("расход: 2.5k из — токенов, $0.0000 из —, 1m\n"), "{}", shown.out);
+    assert_eq!(burnex(home.path(), &["status", "--run", short]).out, shown.out);
+
+    let usage = burnex(home.path(), &["usage", "latest"]);
+    assert!(usage.out.contains("расход: 2.5k токенов, 1m, —") && usage.out.contains("сводка расхода ещё не записана"), "{}", usage.out);
+
+    let events = burnex(home.path(), &["logs"]);
+    assert!(events.out.contains("\"kind\":\"job.started\""), "{}", events.out);
+    // Логов у шага два, поэтому непустой идёт с заголовком, а пустой не показывается.
+    let log = burnex(home.path(), &["logs", "latest", "build/write"]).out;
+    assert!(log.starts_with("--- ") && log.ends_with("01-write/stdout.log ---\nпервая строка\nвторая строка\n"), "{log}");
+    assert!(burnex(home.path(), &["logs", "latest", "build/absent"]).err.contains("Шаг build/absent в прогоне не найден"));
+
+    // То, чего чтение на Rust не умеет, по-прежнему ведёт движок.
+    assert!(burnex(home.path(), &["status", "--explain"]).err.contains("BURNEX_NODE_BIN"));
 }

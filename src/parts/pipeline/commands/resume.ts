@@ -5,7 +5,7 @@ import { ExitCode, isBurnexError, type ExitCodeValue } from '../../../kernel/err
 import { findProjectRoot, shortRunId, type RunPaths } from '../run/journal/paths.js';
 import type { PipelineCommandEnv } from '../contract.js';
 import { resolveRun } from '../run/journal/reader.js';
-import { describePlan, planResume, readSourceRun } from '../run/resumePlan.js';
+import { assertOwnExecutor, describePlan, planResume, readSourceRun } from '../run/resumePlan.js';
 import { runPipeline } from '../run/runner.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
@@ -41,6 +41,7 @@ export async function continueRestartChain(
 ): Promise<ExitCodeValue> {
   const projectRoot = findProjectRoot(cwd);
   const source = readSourceRun(sourcePaths);
+  assertOwnExecutor(source);
   const config = configForSource(baseConfig, source.manifest.agent_override, cwd, registry);
 
   const { expanded, plan } = planResume({
@@ -101,6 +102,7 @@ export async function runResumeCommand(
   try {
     const sourcePaths = resolveRun(baseConfig.runs.root, projectRoot, args.positional[0]);
     const source = readSourceRun(sourcePaths);
+    assertOwnExecutor(source);
     const config = configForSource(baseConfig, source.manifest.agent_override, cwd, registry);
 
     // Входы берутся из исходного прогона; `--set` их переопределяет и тем

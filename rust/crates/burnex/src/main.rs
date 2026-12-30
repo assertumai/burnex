@@ -4,6 +4,7 @@ mod connection;
 mod develop;
 mod marketplace;
 mod pipelines;
+mod runs;
 mod serve;
 
 use std::io::{IsTerminal, Write};
