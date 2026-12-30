@@ -1,0 +1,55 @@
+version: 1
+kind: pipeline
+name: conditions
+fail_fast: false
+inputs:
+  deploy: { type: bool, default: false }
+jobs:
+  build:
+    steps:
+      - id: compile
+        run: [sh, -c, 'exit 2']
+  test:
+    needs: [build]
+    steps:
+      - id: unit
+        run: echo tested
+  lint:
+    steps:
+      - id: style
+        run: echo clean
+  deploy:
+    needs: [lint]
+    if: "inputs.deploy and jobs.lint.status == 'success'"
+    steps:
+      - id: ship
+        run: echo shipped
+  announce:
+    needs: [deploy]
+    steps:
+      - id: post
+        run: echo announced
+  repair:
+    needs: [build]
+    on: failure
+    steps:
+      - id: fix
+        run: echo repairing
+  calm:
+    needs: [lint]
+    on: failure
+    steps:
+      - id: never
+        run: echo never
+  report:
+    needs: [test]
+    on: always
+    steps:
+      - id: write
+        run: echo report
+  cleanup:
+    needs: all
+    on: always
+    steps:
+      - id: sweep
+        run: echo swept

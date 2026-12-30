@@ -210,6 +210,9 @@ fn scenarios_give_the_same_run_directory_under_both_executors() {
 
     let mut scenarios: Vec<PathBuf> = fs::read_dir(repo().join("rust/pairs/scenarios")).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
     scenarios.sort();
+    // Второй исполнитель может уметь не всё: `BURNEX_PAIR_SKIP` называет сценарии, которые ему не даются.
+    let skip: Vec<String> = std::env::var("BURNEX_PAIR_SKIP").map(|text| text.split(',').map(str::to_string).collect()).unwrap_or_default();
+    scenarios.retain(|path| !skip.iter().any(|name| path.file_name().is_some_and(|file| file.to_string_lossy() == *name)));
     assert!(!scenarios.is_empty());
     let mut failures = Vec::new();
     for scenario in &scenarios {

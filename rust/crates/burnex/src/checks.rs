@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use burnex_base::units::{format_columns, format_duration, format_money, format_tokens, js_number};
-use burnex_document::config::merge::describe_source;
+use burnex_document::config::merge::{Source, describe_source};
 use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
+use burnex_document::model::ExpandedPipeline;
 use burnex_document::lint::{Diagnostic, LintOptions, Severity, adapters, has_errors, lint_pipeline, published_schemas};
 use burnex_document::packages::build_package_index;
 use serde_json::{Map, Value};
@@ -19,6 +20,8 @@ const CONFIG_ERROR: i32 = 2;
 /// Разобранный вызов.
 pub enum Call {
     Lint { target: Option<String>, inputs: Map<String, Value> },
+    /// Прогон исполнителем на Rust: только по явной просьбе (`BURNEX_EXECUTOR=rust`).
+    Run { target: Option<String>, inputs: Map<String, Value> },
     Config { flags: Vec<(String, Value)> },
     Schema { out: Option<String> },
 }
@@ -42,7 +45,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
         };
         let mut value = || inline.clone().or_else(|| rest.next().cloned());
         match (command, name) {
-            ("lint", "input") => {
+            ("lint" | "run", "input") => {
                 let pair = value()?;
                 let (key, text) = pair.split_once('=')?;
                 inputs.insert(key.to_string(), Value::String(text.to_string()));
@@ -55,12 +58,15 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let mut positional = positional.into_iter();
     let call = match command {
         // Адрес `пакет:имя` и `burnex:имя` разрешает движок.
-        "lint" => {
+        "lint" | "run" => {
+            if command == "run" && std::env::var("BURNEX_EXECUTOR").as_deref() != Ok("rust") {
+                return None;
+            }
             let target = positional.next();
             if target.as_ref().is_some_and(|target| target.contains(':') && !target.contains('/')) {
                 return None;
             }
-            Call::Lint { target, inputs }
+            if command == "run" { Call::Run { target, inputs } } else { Call::Lint { target, inputs } }
         }
         "config" => Call::Config { flags },
         "schema" => Call::Schema { out },
@@ -105,13 +111,28 @@ fn engine_root(node_bin: Option<&Path>) -> Option<PathBuf> {
     node_bin?.canonicalize().ok()?.ancestors().find(|dir| dir.join("package.json").is_file()).map(Path::to_path_buf)
 }
 
-fn lint(resolved: &Resolved, cwd: &Path, user_home: &Path, engine: &Path, target: Option<String>, inputs: &Map<String, Value>) -> i32 {
-    let legacy = !cwd.join(".burnex").exists() && cwd.join(".stepcast").exists();
-    let target = target.unwrap_or_else(|| if !cwd.join("burnex.yml").exists() && cwd.join("stepcast.yml").exists() { "stepcast.yml" } else { "burnex.yml" }.to_string());
+fn default_target(cwd: &Path) -> String {
+    if !cwd.join("burnex.yml").exists() && cwd.join("stepcast.yml").exists() { "stepcast.yml" } else { "burnex.yml" }.to_string()
+}
+
+fn print(diagnostic: &Diagnostic) {
+    format_diagnostic(diagnostic).iter().for_each(|line| println!("{line}"));
+}
+
+/// Где исполняется команда: конфигурация, каталог вызова, дом пользователя, корень поставки.
+struct Place<'a> {
+    resolved: &'a Resolved,
+    cwd: &'a Path,
+    user_home: &'a Path,
+    engine: &'a Path,
+}
+
+/// Раскрыть пайплайн и проверить его; отказ раскрытия уже напечатан.
+fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> Option<(ExpandedPipeline, Vec<Diagnostic>)> {
+    let Place { resolved, cwd, user_home, engine } = *place;
     let base = cwd.to_string_lossy();
-    let print = |diagnostic: &Diagnostic| format_diagnostic(diagnostic).iter().for_each(|line| println!("{line}"));
     let expanded = match expand_pipeline(&ExpandOptions {
-        pipeline_path: &burnex_document::paths::resolve(&base, &target),
+        pipeline_path: &burnex_document::paths::resolve(&base, target),
         config: &resolved.config,
         inputs,
         engine_root: &engine.to_string_lossy(),
@@ -121,10 +142,39 @@ fn lint(resolved: &Resolved, cwd: &Path, user_home: &Path, engine: &Path, target
         Ok(expanded) => expanded,
         Err(fault) => {
             print(&Diagnostic { severity: Severity::Error, message: fault.message, file: fault.file, at: fault.at, hint: fault.hint });
-            return CONFIG_ERROR;
+            return None;
         }
     };
-    let mut diagnostics = lint_pipeline(&expanded, &LintOptions { config: &resolved.config, cwd: Some(&base), adapters: &adapters(&resolved.shipped_plugins) });
+    let diagnostics = lint_pipeline(&expanded, &LintOptions { config: &resolved.config, cwd: Some(&base), adapters: &adapters(&resolved.shipped_plugins) });
+    Some((expanded, diagnostics))
+}
+
+/// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
+fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>) -> Result<i32> {
+    let Place { resolved, cwd, .. } = *place;
+    let target = target.unwrap_or_else(|| default_target(cwd));
+    let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(CONFIG_ERROR) };
+    diagnostics.iter().for_each(print);
+    if has_errors(&diagnostics) {
+        return Ok(CONFIG_ERROR);
+    }
+    let runs_root = if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { burnex_home.join("runs") } else { resolved.runs_root()? };
+    burnex_engine::run_pipeline(burnex_engine::RunOptions {
+        expanded: &expanded,
+        config: &resolved.config,
+        project_root: &burnex_journal::find_project_root(cwd),
+        runs_root: &runs_root,
+        bin_path: &node_bin.to_string_lossy(),
+        base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
+        progress: &mut |line| println!("{line}"),
+    })
+}
+
+fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> i32 {
+    let cwd = place.cwd;
+    let legacy = !cwd.join(".burnex").exists() && cwd.join(".stepcast").exists();
+    let target = target.unwrap_or_else(|| default_target(cwd));
+    let Some((_, mut diagnostics)) = expand_and_lint(place, &target, inputs) else { return CONFIG_ERROR };
     if legacy {
         diagnostics.push(Diagnostic {
             severity: Severity::Warning,
@@ -242,7 +292,11 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
     match call {
         Call::Lint { target, inputs } => {
             let Some(engine) = engine_root(node_bin) else { return Ok(None) };
-            Ok(Some(lint(&resolved, &cwd, &user_home, &engine, target, &inputs)))
+            Ok(Some(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs)))
+        }
+        Call::Run { target, inputs } => {
+            let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { anyhow::bail!("исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN") };
+            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs).map(Some)
         }
         Call::Config { .. } => {
             config_report(&resolved).iter().for_each(|line| println!("{line}"));
@@ -268,7 +322,7 @@ mod tests {
         assert!(matches!(parse("config", &words(&["--model", "opus"])), Some(Call::Config { flags }) if flags[0].0 == "defaults.model"));
         assert!(matches!(parse("schema", &words(&["--out=dir"])), Some(Call::Schema { out: Some(_) })));
         // Адрес пакета, раскрытие пайплайна в отчёте, справка и лишние слова — движку.
-        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec![])] {
+        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec!["a.yml"]), ("status", vec![])] {
             assert!(parse(command, &words(&args)).is_none(), "{command} {args:?}");
         }
     }

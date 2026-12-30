@@ -28,3 +28,16 @@ cargo test -p burnex-journal --test pairs -- --nocapture
 
 Новый сценарий — новая папка. Сценарий обязан повторяться знак в знак: без
 обращений к сети, часам и случайным числам.
+
+## Исполнитель на Rust
+
+Вторым исполнителем ставится бинарник Rust с переменной `BURNEX_EXECUTOR=rust`;
+`BURNEX_NODE_BIN` называет корень поставки. Сценарии, которых он ещё не умеет,
+перечисляет `BURNEX_PAIR_SKIP` (через запятую):
+
+```bash
+cargo build -p burnex
+BURNEX_PAIR_SKIP=agent \
+BURNEX_PAIR_EXECUTOR="env BURNEX_EXECUTOR=rust BURNEX_NODE_BIN=$PWD/../dist/src/bin.js $PWD/target/debug/burnex" \
+  cargo test -p burnex-journal --test pairs scenarios -- --nocapture
+```
