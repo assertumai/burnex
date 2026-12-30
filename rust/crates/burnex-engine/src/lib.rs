@@ -155,12 +155,11 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                             return at(&format!("денежный потолок при бэкенде {agent}, не сообщающем цену"));
                         }
                     }
-                    let backend = Some(backend);
-                    if backend.is_some_and(|backend| !backend.credentials.is_empty()) {
+                    if !backend.credentials.is_empty() {
                         return at("учётные данные бэкенда (credentials)");
                     }
-                    if output_schema_path.is_some() {
-                        return at("output_schema шага агента");
+                    if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
+                        return at(&format!("output_schema у бэкенда {agent}"));
                     }
                     if mcp.is_some() {
                         return at("серверы MCP шага агента");
@@ -173,9 +172,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     }
                     if limited(&step.common.budget) {
                         return at("потолок окна лимитов (budget.rate_limit)");
-                    }
-                    if step.common.expect.iter().any(|predicate| matches!(predicate, Predicate::Schema { .. })) {
-                        return at("предикат schema у шага агента");
                     }
                 }
                 StepBody::Plugin { name, fields } if name == "decision" => {

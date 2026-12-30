@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -157,6 +158,8 @@ struct Stream {
     session: Option<String>,
     /// Строки ответа бэкенда, пишущего простым текстом.
     pieces: Vec<String>,
+    /// Структура по схеме, выданная бэкендом.
+    structured: Option<Value>,
 }
 
 impl Stream {
@@ -191,6 +194,7 @@ impl Stream {
                 }
                 self.refusal = outcome.refusal.or(self.refusal.take());
                 self.denials.extend(outcome.denials);
+                self.structured = outcome.structured.or(self.structured.take());
                 true
             }
             Event::Text(line) => {
@@ -222,6 +226,78 @@ impl Stream {
     }
 }
 
+/// Раздел запроса: какую форму ответа ждёт движок.
+fn schema_section(schema: &Path) -> String {
+    let text = fs::read_to_string(schema).unwrap_or_default();
+    format!("## Формат итогового ответа\n\nЗакончи ответ одним блоком ```json с JSON-значением, которое проходит эту JSON Schema.\nПосле блока ничего не пиши: движок возьмёт последний JSON-блок ответа и проверит его схемой.\n\n```json\n{}\n```", text.trim())
+}
+
+/// Индекс закрывающей скобки значения, начатого в `start`, с учётом строк.
+fn balanced_end(text: &[char], start: usize) -> Option<usize> {
+    let (mut depth, mut in_string, mut index) = (0i64, false, start);
+    while index < text.len() {
+        let char = text[index];
+        if in_string {
+            if char == '\\' {
+                index += 1;
+            } else if char == '"' {
+                in_string = false;
+            }
+        } else if char == '"' {
+            in_string = true;
+        } else if char == '{' || char == '[' {
+            depth += 1;
+        } else if char == '}' || char == ']' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Последний JSON итогового текста: последний огороженный блок, разбираемый как JSON,
+/// а без него — последний сбалансированный объект или список хвоста текста.
+fn extract_last_json(text: &str) -> Option<Value> {
+    let parse = |source: &str| if source.is_empty() { None } else { serde_json::from_str::<Value>(source).ok() };
+    let fence = regress::Regex::new("```[A-Za-z]*[ \\t]*\\r?\\n([\\s\\S]*?)```").ok()?;
+    let fences: Vec<&str> = fence.find_iter(text).filter_map(|found| found.group(1).map(|range| &text[range])).collect();
+    if let Some(value) = fences.iter().rev().find_map(|body| parse(body.trim())) {
+        return Some(value);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let from = chars.len().saturating_sub(64 * 1024);
+    let mut best: Option<(usize, Value)> = None;
+    for start in from..chars.len() {
+        if chars[start] != '{' && chars[start] != '[' {
+            continue;
+        }
+        let Some(end) = balanced_end(&chars, start) else { continue };
+        if best.as_ref().is_some_and(|(found, _)| end <= *found) {
+            continue;
+        }
+        if let Some(value) = parse(&chars[start..=end].iter().collect::<String>()) {
+            best = Some((end, value));
+        }
+    }
+    best.map(|(_, value)| value)
+}
+
+/// Структура из итогового текста и результат её проверки схемой вызова.
+fn structured_from_text(schema: &Path, text: Option<&str>) -> (Option<Value>, Value) {
+    let expected = schema.to_string_lossy();
+    let Some(found) = text.and_then(extract_last_json) else {
+        return (None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": "итоговый ответ не содержит JSON: закончи ответ блоком ```json по схеме" }));
+    };
+    match crate::step::schema_remarks(schema, &found) {
+        // Негодная структура дальше не выдаётся: потребитель увидел бы её ответом шага.
+        Some(detail) => (None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": format!("JSON ответа не проходит схему:\n{detail}") })),
+        None => (Some(found), json!({ "predicate": "output_schema", "passed": true, "hard": true, "expected": expected })),
+    }
+}
+
 /// Какой попытке какая модель и нужен ли ей разбор прошлого отказа.
 fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&str>) {
     if attempt <= 1 || attempts.escalation.is_empty() {
@@ -235,10 +311,15 @@ impl Engine<'_> {
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
-        let StepBody::Agent { agent, model, effort, session, prompt, permissions, .. } = &step.body else { bail!("шаг не агентский") };
+        let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let caps = backend::capabilities(agent, config);
         let common = &step.common;
+        // Схему ответа держит движок (в запросе и по итоговому тексту) либо сам бэкенд.
+        let schema = output_schema_path.as_deref().map(Path::new);
+        let text_schema = schema.filter(|_| caps.schema == Some("text"));
+        let native_schema = schema.filter(|_| caps.schema == Some("native"));
+        let mut structured: Option<Value> = None;
         let (job_id, step_id) = (&run.job.id, &common.id);
         // Пространство сессий — работа, её проход, попытка и итерация: новый круг начинает диалог заново.
         let pass = run.pass.map_or_else(String::new, |pass| format!("p{}.", pass.iteration));
@@ -316,12 +397,16 @@ impl Engine<'_> {
             atomic_write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": assembled.entries, "total_tokens": Num(assembled.total_tokens) })))?;
             let failure = previous_failure.as_ref().filter(|_| include_failure).map(|failure| format!("## Прошлая попытка не прошла проверку\n\n{failure}\n\nПочини причину, а не симптом."));
             let text = [Some(assembled.text), Some(prompt.clone()), failure].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let text = match text_schema {
+                Some(schema) => format!("{text}\n\n{}", schema_section(schema)),
+                None => text,
+            };
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let prompt_file = step_dir.join(format!("prompt{suffix}.txt"));
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
             std::io::Write::write_all(&mut file, text.as_bytes())?;
 
-            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch };
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema };
             let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
             env.extend(launch.env);
@@ -384,6 +469,16 @@ impl Engine<'_> {
             if number == 1 && resume && matches!(ended, Ended::Exited(code) if code != Some(0)) && stream.init.is_none() {
                 self.state().sessions.started.remove(&alias);
             }
+            // Структура попытки: из итогового текста по схеме движка либо от бэкенда.
+            structured = None;
+            let mut text_check = None;
+            if let Some(schema) = text_schema {
+                let (value, result) = structured_from_text(schema, stream.text.as_deref());
+                structured = value;
+                text_check = Some(result);
+            } else if native_schema.is_some() {
+                structured = stream.structured.take().or_else(|| stream.text.as_deref().map(str::trim).filter(|text| agent == "codex" && text.starts_with(['{', '['])).and_then(|text| serde_json::from_str(text).ok()));
+            }
             let outcome = |predicate: &str, detail: String| vec![json!({ "predicate": predicate, "passed": false, "hard": true, "detail": detail })];
             let code_text = || exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string());
             let results: Vec<Value> = match ended {
@@ -403,9 +498,14 @@ impl Engine<'_> {
                 _ => {
                     let check_env = self.step_env(run, Some(step), Some(step_dir), 1).0;
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
-                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: None };
+                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: structured.as_ref() };
                     self.evaluate_step(&common.expect, check)?
                 }
+            };
+            // Проверка схемы движка — первым результатом завершившегося вызова: её провал и есть причина повтора.
+            let results: Vec<Value> = match (text_check, ended) {
+                (Some(check), Ended::Exited(_)) => std::iter::once(check).chain(results).collect(),
+                _ => results,
             };
             let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
             reason = failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string());
@@ -477,7 +577,7 @@ impl Engine<'_> {
         if let Some(init) = last.init {
             extra.push(("backend_init", init));
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None })
+        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured })
     }
 }
 

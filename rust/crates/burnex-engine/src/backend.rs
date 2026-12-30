@@ -24,10 +24,21 @@ pub(crate) struct Caps {
     /// Идентификатор диалога выдаёт бэкенд, а не движок.
     pub backend_ids: bool,
     pub effort: bool,
+    /// Как вызов получает структуру по схеме: флагом бэкенда (`native`) либо из текста ответа (`text`).
+    pub schema: Option<&'static str>,
 }
 
 pub(crate) fn capabilities(name: &str, config: &BackendConfig) -> Caps {
-    Caps { sessions: name != "copilot" && config.sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity") }
+    let sessions = name != "copilot" && config.sessions;
+    let native = config.structured_output && matches!(name, "claude" | "codex" | "antigravity");
+    // Схема claude входит в начало запроса: в сессии её держит движок, иначе смена схемы между ходами переписывала бы кеш.
+    let schema = match (native, name) {
+        (true, "claude") if sessions => Some("text"),
+        (true, _) => Some("native"),
+        (false, "codex") => None,
+        (false, _) => Some("text"),
+    };
+    Caps { sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity"), schema }
 }
 
 /// Расход, пришедший записью потока: счётчики под именами журнала и, если есть, `pricing`.
@@ -49,6 +60,8 @@ pub(crate) struct Outcome {
     pub refusal: Option<Refusal>,
     /// Отказы в правах: инструмент и его вход.
     pub denials: Vec<(String, Option<Value>)>,
+    /// Структура по схеме, если бэкенд её выдал.
+    pub structured: Option<Value>,
 }
 
 /// Запись потока бэкенда.
@@ -94,6 +107,9 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
             }
             if let Some(effort) = invocation.effort {
                 push(&["-c", &format!("model_reasoning_effort={}", json!(effort))]);
+            }
+            if let Some(schema) = invocation.schema {
+                push(&["--output-schema", &schema.to_string_lossy()]);
             }
             push(&["-c", "approval_policy=\"never\"", "-"]);
             prompt_on_stdin = true;
@@ -183,6 +199,7 @@ fn parse_claude(record: Value) -> Event {
                 usage,
                 refusal: read_refusal(&record),
                 denials: denials.filter_map(|denial| Some((denial.get("tool_name").or_else(|| denial.get("name")).and_then(Value::as_str)?.to_string(), denial.get("tool_input").or_else(|| denial.get("input")).cloned()))).collect(),
+                structured: record.get("structured_output").cloned(),
             })
         }
         _ => Event::Ignored,
@@ -429,6 +446,8 @@ pub(crate) struct Invocation<'i> {
     pub resume: bool,
     pub permissions: Option<&'i Permissions>,
     pub scratch: &'i Path,
+    /// Схема ответа, которую получает сам бэкенд.
+    pub schema: Option<&'i Path>,
 }
 
 /// Команда запуска `claude` и переменные, которые она добавляет окружению.
@@ -443,6 +462,14 @@ fn launch_claude(config: &BackendConfig, invocation: &Invocation) -> (Vec<String
     }
     if config.sessions {
         push(&[if invocation.resume { "--resume" } else { "--session-id" }, invocation.session.unwrap_or_default()]);
+    }
+    // Схема уходит значением; `$schema` бэкенд не принимает.
+    if let Some(schema) = invocation.schema {
+        let mut parsed: Value = std::fs::read_to_string(schema).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        if let Some(fields) = parsed.as_object_mut() {
+            fields.shift_remove("$schema");
+        }
+        push(&["--json-schema", &parsed.to_string()]);
     }
     let permissions = effective_permissions(invocation.permissions, config.permissions.as_ref());
     let strict = permissions.as_ref().is_some_and(|policy| policy.enforce.as_deref() == Some("strict"));
@@ -510,7 +537,7 @@ mod tests {
 
     #[test]
     fn launch_starts_a_session_with_the_default_model() {
-        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch") };
+        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch"), schema: None };
         let (command, env) = launch_claude(&backend(), &invocation);
         assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
         assert!(env.is_empty());
@@ -520,7 +547,7 @@ mod tests {
     fn launch_resumes_under_strict_permissions_without_user_connectors() {
         let config = BackendConfig { user_mcp: false, permissions: Some(json!({ "enforce": "strict" })), env: IndexMap::from([("X".to_string(), "1".to_string())]), ..backend() };
         let declared = Permissions { mode: None, allow: Some(vec!["Read".into()]), deny: Some(vec!["WebFetch".into(), "Write".into()]), enforce: None };
-        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch") };
+        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None };
         let (command, env) = launch_claude(&config, &invocation);
         let expected = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort", "high", "--resume", "s-2", "--setting-sources", "project", "--permission-mode", "manual", "--add-dir", "/scratch", "--strict-mcp-config", "--allowedTools", "Read Bash(burnex data *)", "--disallowedTools", "WebFetch Write"];
         assert_eq!(command, expected);
@@ -530,7 +557,7 @@ mod tests {
     #[test]
     fn other_backends_launch_with_the_prompt_where_they_read_it() {
         let config = |command: &str| BackendConfig { command: command.into(), default_model: None, ..backend() };
-        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch") };
+        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch"), schema: None };
         let codex = launch("codex", &config("codex"), &invocation(Some("t-1"), true)).unwrap();
         assert_eq!(codex.command, ["codex", "exec", "resume", "t-1", "--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\"", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-c", "approval_policy=\"never\"", "-"]);
         assert!(codex.prompt_on_stdin);
