@@ -83,25 +83,21 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if pipeline.publication.as_ref().is_some_and(|publication| !publication.live_files.is_empty()) {
         return Some("живые файлы публикации (live_files)".to_string());
     }
-    let timed = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.wallclock_ms.is_some());
     if !pipeline.secrets.is_empty() {
         return Some("секреты".to_string());
-    }
-    if timed(&pipeline.budget) || pipeline.loops.iter().any(|item| item.wallclock_ms.is_some()) {
-        return Some("бюджет времени (wallclock)".to_string());
     }
     if expanded.substitutions.values().flatten().any(|item| item.deferred) {
         return Some("подстановки, раскрываемые в ходе прогона (${jobs.…})".to_string());
     }
-    // Шаги агентов исполнитель ведёт без сборки контекста и без потолков расхода.
-    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.tokens.is_some() || budget.cost_micro_usd.is_some() || budget.rate_limit_pct.is_some() || budget.declared_on_exceed.is_some());
+    // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
+    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some());
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents {
         if !pipeline.context.is_empty() {
             return Some("контекст пайплайна (context) у шагов агентов".to_string());
         }
-        if limited(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) {
-            return Some("потолки расхода (budget) у шагов агентов".to_string());
+        if limited(&pipeline.budget) {
+            return Some("потолок окна лимитов (budget.rate_limit)".to_string());
         }
     }
     for job in &pipeline.jobs {
@@ -111,7 +107,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             return at("контекст работы (context) у шагов агентов");
         }
         if agentic && limited(&job.budget) {
-            return at("потолки расхода (budget) у шагов агентов");
+            return at("потолок окна лимитов (budget.rate_limit)");
         }
         if job.output.is_some() {
             return at("выход работы (output)");
@@ -122,9 +118,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
-        }
-        if timed(&job.budget) {
-            return at("бюджет времени (wallclock)");
         }
         if !job.data.is_empty() {
             return at("данные работы (data)");
@@ -156,7 +149,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         return at("контекст и профиль шага агента");
                     }
                     if limited(&step.common.budget) {
-                        return at("потолки расхода (budget) у шагов агентов");
+                        return at("потолок окна лимитов (budget.rate_limit)");
                     }
                     if step.common.expect.iter().any(|predicate| matches!(predicate, Predicate::Schema { .. })) {
                         return at("предикат schema у шага агента");
@@ -166,9 +159,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             }
             if matches!(&step.body, StepBody::Run { output_schema_path: Some(_), .. }) {
                 return at("output_schema командного шага");
-            }
-            if timed(&step.common.budget) {
-                return at("бюджет времени (wallclock)");
             }
         }
     }
@@ -209,6 +199,8 @@ struct LoopRuntime {
     /// Проходов начато.
     iterations: u32,
     outcome: Option<LoopOutcome>,
+    /// Когда цикл начался: от этого момента идёт его бюджет времени.
+    started: Option<Instant>,
     /// Каталоги и якоря участников прошлого прохода: из них берётся дерево точки входа.
     previous: IndexMap<String, Completed>,
 }
@@ -224,6 +216,8 @@ pub(crate) struct State<'a> {
     pub(crate) sessions: agent::Sessions,
     /// Расход попыток шагов.
     pub(crate) usage: usage::UsageBook,
+    /// Первое превышение потолка, остановившее шаг или прогон.
+    pub(crate) exceeded: Option<Value>,
     progress: Box<dyn FnMut(&str) + Send + 'a>,
 }
 
@@ -354,6 +348,12 @@ impl<'a> Engine<'a> {
                 budget[key] = value.clone();
             }
         }
+        if let Some(limit) = pipeline.budget.as_ref().and_then(|limits| limits.wallclock_ms) {
+            budget["wallclock_limit_ms"] = json!(limit);
+        }
+        if let Some(exceeded) = &state.exceeded {
+            budget["exceeded"] = exceeded.clone();
+        }
         let mut document = json!({
             "run_id": self.run_id,
             "pipeline": pipeline.name,
@@ -393,6 +393,7 @@ impl<'a> Engine<'a> {
     // Что планировщик сообщает о циклах.
 
     pub(crate) fn loop_started(&self, def: &Loop) -> Result<()> {
+        self.state().loops.entry(def.id.clone()).or_default().started = Some(Instant::now());
         self.event(json!({ "kind": "loop.started", "loop": def.id, "jobs": def.jobs, "max_iterations": def.max_iterations }))
     }
 
@@ -524,7 +525,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::default(), progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::default(), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -542,6 +543,8 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let scheduled = scheduler::schedule(&engine);
     engine.with_trees(|trees, context| trees.dispose_unused(context))?;
     let status = scheduled?;
+    // Перейдённый потолок прогона останавливает его, даже если все начатые работы дошли до конца.
+    let status = if engine.state().exceeded.is_some() && status != "canceled" { "budget_exceeded" } else { status };
     // Заметку о прошлом провале получает шаг агента; здесь таких шагов нет.
     if options.resume.is_some_and(|plan| plan.failure_note) {
         engine.event(json!({ "kind": "resume.note_undelivered", "detail": "в плане возобновления нет переисполняемых агентских шагов" }))?;

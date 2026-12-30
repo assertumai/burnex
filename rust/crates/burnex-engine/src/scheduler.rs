@@ -217,7 +217,7 @@ impl<'a> Scheduler<'_, 'a> {
         if self.engine.canceled() || outcomes.iter().any(|outcome| outcome.status == "canceled") {
             return verdict("canceled", "canceled", Some("прогон отменён".to_string()), Some("canceled"));
         }
-        if outcomes.iter().any(|outcome| outcome.status == "budget_exceeded") {
+        if outcomes.iter().any(|outcome| outcome.status == "budget_exceeded") || self.engine.loop_exhausted(state.def) {
             return verdict("exhausted", "budget_exceeded", Some("исчерпан бюджет цикла или участника".to_string()), Some("budget_exceeded"));
         }
         if let Some(unrunnable) = outcomes.iter().find(|outcome| is_unrunnable(outcome.cause)) {

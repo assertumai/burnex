@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::anchor::{Anchor, Kind};
 use crate::resume::Decision;
+use crate::usage::Exceeded;
 use crate::job::{JobRun, Trail};
 use crate::process::{Ended, Spawn, run_process};
 use crate::{Engine, document, make_dir};
@@ -81,6 +82,20 @@ pub(crate) struct Performed {
     pub number: u32,
     /// Поля записи шага, которые добавляет его вид.
     pub extra: Vec<(&'static str, Value)>,
+    /// Потолок, перейдённый по ходу шага.
+    pub exceeded: Option<Exceeded>,
+}
+
+/// Где исполняется шаг.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'p> {
+    pub run: &'p JobRun<'p>,
+    pub step: &'p Step,
+    pub dir: &'p Path,
+    pub tree_before: Option<&'p Anchor>,
+    pub trail: &'p Trail,
+    /// Когда шаг начался: от этого момента идёт его бюджет времени.
+    pub started: std::time::Instant,
 }
 
 /// Что видят проверки: исход процесса, его вывод и место вызова.
@@ -258,11 +273,17 @@ impl Engine<'_> {
         self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
         let started = std::time::Instant::now();
 
-        let Performed { status, reason, cause, attempts, number, extra } = match &step.body {
-            StepBody::Run { .. } => self.perform_run(run, step, &step_dir, tree_before.as_ref(), trail)?,
-            StepBody::Agent { .. } => self.perform_agent(run, step, &step_dir, tree_before.as_ref(), trail)?,
-            other => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
+        let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started };
+        // Шаг, перед которым потолок уже перейдён, не запускается.
+        let Performed { status, reason, cause, attempts, number, extra, exceeded } = match (self.exceeded(run, Some((step, started))), &step.body) {
+            (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found) },
+            (None, StepBody::Run { .. }) => self.perform_run(&place)?,
+            (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
+            (None, other) => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
         };
+        if let Some(found) = exceeded.as_ref().filter(|found| status == "budget_exceeded" || found.run) {
+            self.state().exceeded.get_or_insert_with(|| json!({ "scope": found.scope, "dimension": found.dimension, "used": Num(found.used), "limit": Num(found.limit), "at": iso(now_ms()), "job": job_id, "step": step_id }));
+        }
 
         let tree_after = self.bookkeep(job_id, Some(step_id), "снятие якоря", || trail.capture().ok_or_else(|| anyhow::anyhow!("состояние дерева снять не удалось")))?;
         if let (Some(before), Some(after)) = (&tree_before, &tree_after)
@@ -379,7 +400,8 @@ impl Engine<'_> {
     }
 
     /// Попытки командного шага.
-    fn perform_run(&self, run: &JobRun, step: &Step, step_dir: &Path, tree_before: Option<&Anchor>, trail: &Trail) -> Result<Performed> {
+    fn perform_run(&self, place: &Place) -> Result<Performed> {
+        let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
@@ -427,7 +449,7 @@ impl Engine<'_> {
             let results: Vec<Value> = match ended {
                 _ if skip.is_some() => vec![json!({ "predicate": "skip_exit_code", "passed": true, "hard": true, "expected": skip, "actual": exit_code })],
                 Ended::Timeout { force_killed } => outcome("timeout", format!("Шаг не завершился за {} мс{}", js_number(common.timeout_ms.0), if force_killed { " и был добит" } else { "" })),
-                Ended::Canceled => outcome("canceled", "Прогон отменён".to_string()),
+                Ended::Canceled | Ended::Aborted(_) => outcome("canceled", "Прогон отменён".to_string()),
                 Ended::SpawnFailed => outcome("spawn_failed", "Процесс шага не удалось запустить: проверьте команду и её доступность".to_string()),
                 Ended::Exited(_) => {
                     // Проверки видят окружение первой попытки, как у движка.
@@ -475,7 +497,9 @@ impl Engine<'_> {
             attempt["exit_code"] = json!(exit_code);
             attempts.push(attempt);
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra: Vec::new() })
+        // Командный шаг сам расхода не несёт: потолок мог перейти его проверяющий либо время.
+        let exceeded = self.exceeded(run, Some((step, started)));
+        Ok(Performed { status, reason, cause, attempts, number, extra: Vec::new(), exceeded })
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.

@@ -1,0 +1,30 @@
+version: 1
+kind: pipeline
+name: budget-run
+fail_fast: false
+budget: { tokens: 2000, wallclock: 1h }
+jobs:
+  x:
+    steps:
+      - id: ask
+        prompt: Вопрос икс
+  y:
+    needs: [x]
+    steps:
+      - id: ask
+        prompt: Вопрос игрек ПОСЛЕ
+      - id: echo
+        run: [echo, после потолка]
+  z:
+    needs: [y]
+    steps:
+      - id: echo
+        run: [echo, не начнётся]
+  slow:
+    needs: [x]
+    budget: { wallclock: 1s }
+    steps:
+      - id: nap
+        run: [sleep, "1.3"]
+      - id: late
+        run: [echo, поздно]

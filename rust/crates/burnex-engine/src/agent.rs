@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
 use burnex_document::config::typed::BackendConfig;
-use burnex_document::model::{Attempts, Permissions, Step, StepBody};
+use burnex_document::model::{Attempts, Permissions, StepBody};
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Map, Value, json};
 
-use crate::anchor::Anchor;
-use crate::job::{JobRun, Trail};
-use crate::process::{Ended, Spawn, run_process};
+use crate::process::{Ended, Spawn, watch_process};
+use crate::step::Place;
+use crate::usage::Exceeded;
 use crate::step::{Check, Performed};
 use crate::{Engine, document};
 
@@ -286,14 +286,21 @@ struct Stream {
 }
 
 impl Stream {
-    fn line(&mut self, line: &str) {
+    /// Разобрать строку потока; `true` — строка принесла расход.
+    fn line(&mut self, line: &str) -> bool {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            return;
+            return false;
         }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else { return self.unparsed.push(trimmed.to_string()) };
+        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
+            self.unparsed.push(trimmed.to_string());
+            return false;
+        };
         match record["type"].as_str() {
-            Some("system") if record["subtype"] == "init" => self.init = Some(record),
+            Some("system") if record["subtype"] == "init" => {
+                self.init = Some(record);
+                false
+            }
             Some("assistant") => {
                 let message = &record["message"];
                 let tool = message["content"].as_array().into_iter().flatten().find(|block| block["type"] == "tool_use" && block["name"].is_string());
@@ -302,14 +309,15 @@ impl Stream {
                 {
                     self.observed.insert(path.encode_utf16().collect());
                 }
-                let Some(usage) = read_usage(&message["usage"]) else { return };
+                let Some(usage) = read_usage(&message["usage"]) else { return false };
                 // Одно сообщение приходит несколькими записями: его расход считается однажды.
                 if let Some(id) = message["id"].as_str()
                     && !self.seen_messages.insert(id.to_string())
                 {
-                    return;
+                    return false;
                 }
                 self.usage.add(&usage);
+                true
             }
             Some("result") => {
                 if let Some(text) = record["result"].as_str() {
@@ -325,8 +333,9 @@ impl Stream {
                     let Some(tool) = denial.get("tool_name").or_else(|| denial.get("name")).and_then(Value::as_str) else { continue };
                     self.denials.push((tool.to_string(), denial.get("tool_input").or_else(|| denial.get("input")).cloned()));
                 }
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 }
@@ -342,7 +351,8 @@ fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&str>) {
 
 impl Engine<'_> {
     /// Попытки шага агента.
-    pub(crate) fn perform_agent(&self, run: &JobRun, step: &Step, step_dir: &Path, tree_before: Option<&Anchor>, trail: &Trail) -> Result<Performed> {
+    pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
+        let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let common = &step.common;
@@ -365,7 +375,15 @@ impl Engine<'_> {
         let mut refused: Option<Refusal> = None;
         let mut script_calls = 0;
         let mut number = 0;
+        // Потолок, перейдённый расходом попытки: попытка обрывается, новых не будет.
+        let mut exceeded: Option<Exceeded> = None;
         while number < max && status == "failed" && refused.is_none() && (number == 0 || !self.canceled()) {
+            if number > 0 && exceeded.is_none() {
+                exceeded = self.exceeded(run, Some((step, started)));
+            }
+            if exceeded.is_some() {
+                break;
+            }
             number += 1;
             let (include_failure, plan_model) = plan_attempt(number, &common.attempts);
             let (id, resume) = self.state().sessions.acquire(&alias);
@@ -390,11 +408,31 @@ impl Engine<'_> {
             let stderr = step_dir.join(format!("stderr{suffix}.log"));
             let started_at = iso(now_ms());
             let clock = Instant::now();
-            let ended = run_process(&Spawn { argv: &command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(&text) }, self.cancel_flag())?;
-            let wallclock_ms = clock.elapsed().as_millis() as f64;
-
             let mut stream = Stream { usage: Usage { backend: agent.clone(), model: resolved_model.map(str::to_string), ..Usage::default() }, ..Stream::default() };
-            String::from_utf8_lossy(&fs::read(&stdout).unwrap_or_default()).lines().for_each(|line| stream.line(line));
+            // Цена вызова — прирост цены сессии: продолженная сессия сообщает сумму с начала.
+            let cost_before = if config.sessions && resume { self.state().sessions.costs.get(&id).copied() } else { Some(0.0) };
+            let weight = config.cache_read_weight.0;
+            // Учесть расход попытки, как он известен на этот момент.
+            let account = |stream: &mut Stream| -> Value {
+                if let Some(total) = stream.usage.session_cost_usd {
+                    stream.usage.reported_cost_usd = Some(cost_before.map_or(total, |before| (total - before).max(0.0)));
+                }
+                stream.usage.wallclock_ms = clock.elapsed().as_millis() as f64;
+                let usage = stream.usage.document();
+                self.state().usage.record((job_id, step_id), run.attempt, number, round, &usage, weight);
+                usage
+            };
+            // Поток читается по мере прихода: расход, перешедший потолок, обрывает попытку.
+            let mut on_line = |line: &str| -> bool {
+                if stream.line(line) {
+                    account(&mut stream);
+                    if exceeded.is_none() {
+                        exceeded = self.exceeded(run, Some((step, started)));
+                    }
+                }
+                exceeded.is_some()
+            };
+            let ended = watch_process(&Spawn { argv: &command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(&text) }, self.cancel_flag(), Some(&mut on_line))?;
             for line in &stream.unparsed {
                 self.event(json!({ "kind": "backend.unparsed", "job": job_id, "step": step_id, "line": line }))?;
             }
@@ -405,22 +443,13 @@ impl Engine<'_> {
                 }
                 self.event(event)?;
             }
-            // Цена вызова — прирост цены сессии: продолженная сессия сообщает сумму с начала.
-            if let Some(total) = stream.usage.session_cost_usd {
-                let mut state = self.state();
-                let before = if config.sessions && resume { state.sessions.costs.get(&id).copied() } else { Some(0.0) };
-                if config.sessions {
-                    state.sessions.costs.insert(id.clone(), total);
-                }
-                stream.usage.reported_cost_usd = Some(before.map_or(total, |before| (total - before).max(0.0)));
+            let usage = account(&mut stream);
+            if let Some(total) = stream.usage.session_cost_usd.filter(|_| config.sessions) {
+                self.state().sessions.costs.insert(id.clone(), total);
             }
-            stream.usage.wallclock_ms = wallclock_ms;
-            let usage = stream.usage.document();
-            let weight = config.cache_read_weight.0;
-            self.state().usage.record((job_id, step_id), run.attempt, number, round, &usage, weight);
 
             let exit_code = match ended {
-                Ended::Exited(code) => code,
+                Ended::Exited(code) | Ended::Aborted(code) => code,
                 _ => None,
             };
             // Продолжение сессии не состоялось: следующая попытка начнёт диалог заново.
@@ -431,7 +460,7 @@ impl Engine<'_> {
             let code_text = || exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string());
             let results: Vec<Value> = match ended {
                 Ended::Timeout { .. } => outcome("timeout", format!("Шаг не завершился за {} мс", js_number(common.timeout_ms.0))),
-                Ended::Canceled => outcome("canceled", "Прогон отменён".to_string()),
+                Ended::Canceled | Ended::Aborted(_) => outcome("canceled", "Прогон отменён".to_string()),
                 _ if stream.refusal.is_some() => {
                     let refusal = stream.refusal.as_ref().expect("отказ");
                     vec![json!({ "predicate": "backend_refusal", "passed": false, "hard": true, "detail": refusal.describe(), "actual": refusal.document() })]
@@ -453,7 +482,7 @@ impl Engine<'_> {
             let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
             reason = failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string());
             status = match (ended, failed) {
-                (Ended::Canceled, _) => "canceled",
+                (Ended::Canceled | Ended::Aborted(_), _) => "canceled",
                 (_, Some(_)) => "failed",
                 _ => "success",
             };
@@ -484,6 +513,14 @@ impl Engine<'_> {
             last = stream;
         }
 
+        if let Some(found) = &exceeded {
+            self.event(json!({ "kind": "budget.exceeded", "scope": found.scope, "job": job_id, "step": step_id, "dimension": found.dimension, "used": Num(found.used), "limit": Num(found.limit) }))?;
+            // Попытку оборвал потолок, а не отмена прогона.
+            if status == "canceled" && !self.canceled() {
+                (status, reason, cause) = ("budget_exceeded", Some(found.describe()), "budget_exceeded");
+            }
+        }
+
         // Отказ бэкенда повтором не лечится: аутентификацию чинит человек, окно подписки — время.
         if let Some(refusal) = &refused {
             let mut event = json!({ "kind": "backend.refused", "job": job_id, "step": step_id, "attempt": number, "class": refusal.class });
@@ -508,7 +545,7 @@ impl Engine<'_> {
         if let Some(init) = last.init {
             extra.push(("backend_init", init));
         }
-        Ok(Performed { status, reason, cause, attempts, number, extra })
+        Ok(Performed { status, reason, cause, attempts, number, extra, exceeded })
     }
 }
 

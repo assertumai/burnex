@@ -7,6 +7,8 @@
 //            неразборная строка, а итог несёт отказ в правах;
 //   ПОВТОР — ответ «плохо», пока в запросе нет разбора прошлого отказа;
 //   ОКНО   — отказ бэкенда: упор в окно лимита подписки.
+//   ДОЛГО  — после записей потока агент ждёт три секунды: его успевают оборвать по потолку расхода;
+//   ПОСЛЕ  — выдав итог, агент не выходит ещё три секунды: оборванный по итогу, он всегда снят сигналом.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -44,5 +46,9 @@ process.stdin.on('end', () => {
     Object.assign(result, { is_error: true, api_error_status: 429, result: 'usage limit reached' });
   }
   lines.push(JSON.stringify(result));
-  process.stdout.write(`${lines.join('\n')}\n`, () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0));
+  const exit = () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0);
+  const finish = () => process.stdout.write(`${JSON.stringify(result)}\n`, () => (prompt.includes('ПОСЛЕ') ? setTimeout(exit, 3000) : exit()));
+  lines.pop();
+  if (lines.length === 0) return finish();
+  process.stdout.write(`${lines.join('\n')}\n`, () => (prompt.includes('ДОЛГО') ? setTimeout(finish, 3000) : finish()));
 });

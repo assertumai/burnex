@@ -27,6 +27,8 @@ pub(crate) struct JobRun<'j> {
     /// Попытка работы, если она объявляет повторы.
     pub attempt: Option<u32>,
     pub pass: Option<&'j Pass>,
+    /// Когда работа началась: от этого момента идёт её бюджет времени.
+    pub started: std::time::Instant,
 }
 
 /// Состояния дерева по ходу работы.
@@ -164,7 +166,8 @@ impl Engine<'_> {
     /// Попытки работы: отказ повторяется с дерева, каким оно было до первого шага.
     fn run_attempts(&self, job: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
         let limit = job.attempts.max.0 as u32;
-        let run = |attempt| JobRun { job, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass };
+        let started = std::time::Instant::now();
+        let run = |attempt| JobRun { job, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass, started };
         if limit <= 1 {
             return self.run_iterations(run(None), trail);
         }
@@ -174,10 +177,14 @@ impl Engine<'_> {
         };
         let mut last: Option<Outcome> = None;
         for attempt in 1..=limit {
-            if let Some(previous) = last.take()
-                && !self.prepare_job_retry(job, job_dir, cwd, trail)?
-            {
-                return finish(previous, attempt - 1);
+            if let Some(previous) = last.take() {
+                if self.exceeded(&run(None), None).is_some() {
+                    let outcome = Outcome { status: "budget_exceeded", reason: Some(format!("попытки прекращены: бюджет работы {} исчерпан", job.id)), cause: Some("budget_exceeded"), ..Outcome::default() };
+                    return finish(outcome, attempt - 1);
+                }
+                if !self.prepare_job_retry(job, job_dir, cwd, trail)? {
+                    return finish(previous, attempt - 1);
+                }
             }
             self.event(json!({ "kind": "job.attempt.started", "job": job.id, "attempt": attempt }))?;
             let outcome = self.run_iterations(run(Some(attempt)), trail)?;
@@ -247,6 +254,9 @@ impl Engine<'_> {
                 return Ok(self.unpublished_outputs(job).unwrap_or(outcome));
             }
             previous = Some(results);
+            if self.exceeded(&run, None).is_some() {
+                return Ok(Outcome { status: "budget_exceeded", reason: Some(format!("цикл прекращён: бюджет работы {} исчерпан", job.id)), cause: Some("budget_exceeded"), ..Outcome::default() });
+            }
         }
         Ok(Outcome { last_check: previous, ..Outcome::failed(format!("предикаты until не прошли за {} итераций", js_number(until.max_iterations.0)), "until_not_met") })
     }

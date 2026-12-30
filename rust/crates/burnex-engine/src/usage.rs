@@ -1,7 +1,14 @@
 //! Расход прогона: счётчики попыток, сводка `usage.json` и блок бюджета `status.json`.
-//! Перенос `run/budget/accumulator.ts` без потолков, ожиданий и участников ревью.
+//! Перенос `run/budget/accumulator.ts`: потолки токенов, денег и времени; без ожидания
+//! окна лимитов (`rate_limit`) и без участников ревью.
 
-use burnex_base::units::Num;
+use std::time::Instant;
+
+use burnex_base::units::{Num, format_duration, format_money, format_tokens};
+use burnex_document::model::{Budget, Loop, Step};
+
+use crate::Engine;
+use crate::job::JobRun;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
@@ -82,6 +89,97 @@ struct Address {
 /// Попытки шагов одной работы, по шагам.
 type StepEntries<'u> = IndexMap<&'u str, Vec<(&'u Address, &'u Counters)>>;
 
+impl Engine<'_> {
+    /// Перейдённый потолок среди областей шага: шаг, работа, цикл, прогон. Без шага — области работы.
+    pub(crate) fn exceeded(&self, run: &JobRun, step: Option<(&Step, Instant)>) -> Option<Exceeded> {
+        let job = run.job;
+        let pass = run.pass.map_or(0, |pass| pass.iteration);
+        let state = self.state();
+        let mut scopes = Vec::new();
+        if let Some((step, started)) = step {
+            scopes.push(Scope { name: format!("{}/{}", job.id, step.common.id), reach: Reach::Step { job: &job.id, step: &step.common.id, pass }, limits: Limits::of(step.common.budget.as_ref()), started: Some(started) });
+        }
+        // Время работы вне шага считается от начала прогона, как у движка.
+        scopes.push(Scope { name: format!("работа {}", job.id), reach: Reach::Job { job: &job.id, pass }, limits: Limits::of(job.budget.as_ref()), started: step.map(|_| run.started) });
+        if let Some(def) = run.pass.and_then(|pass| self.pipeline.loops.iter().find(|def| def.id == pass.loop_id)) {
+            scopes.push(Self::loop_scope(def, state.loops.get(&def.id).and_then(|runtime| runtime.started)));
+        }
+        if job.budget_exempt != Some(true) {
+            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits::of(self.pipeline.budget.as_ref()), started: None });
+        }
+        state.usage.check(&scopes, self.started.elapsed().as_millis() as f64)
+    }
+
+    fn loop_scope(def: &Loop, started: Option<Instant>) -> Scope<'_> {
+        let limits = Limits { tokens: None, cost_micro_usd: def.cost_micro_usd.map(|value| value.0), wallclock_ms: def.wallclock_ms.map(|value| value.0) };
+        Scope { name: format!("цикл {}", def.id), reach: Reach::Loop(&def.jobs), limits, started }
+    }
+
+    /// Исчерпан ли бюджет цикла: проверяется на границе прохода.
+    pub(crate) fn loop_exhausted(&self, def: &Loop) -> bool {
+        let state = self.state();
+        let scope = Self::loop_scope(def, state.loops.get(&def.id).and_then(|runtime| runtime.started));
+        state.usage.check(&[scope], self.started.elapsed().as_millis() as f64).is_some()
+    }
+}
+
+/// Потолки одной области.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Limits {
+    pub tokens: Option<f64>,
+    pub cost_micro_usd: Option<f64>,
+    pub wallclock_ms: Option<f64>,
+}
+
+impl Limits {
+    pub fn of(budget: Option<&Budget>) -> Self {
+        let Some(budget) = budget else { return Self::default() };
+        Self { tokens: budget.tokens.map(|value| value.0), cost_micro_usd: budget.cost_micro_usd.map(|value| value.0), wallclock_ms: budget.wallclock_ms.map(|value| value.0) }
+    }
+}
+
+/// Чей расход считается в области.
+pub(crate) enum Reach<'a> {
+    /// Шаг в текущем проходе цикла: все его попытки, попытки работы и итерации.
+    Step { job: &'a str, step: &'a str, pass: u32 },
+    /// Работа в текущем проходе цикла.
+    Job { job: &'a str, pass: u32 },
+    /// Участники цикла за все проходы.
+    Loop(&'a [String]),
+    Run,
+}
+
+/// Область бюджета: имя для человека, чей расход, потолки, с какого момента идёт её время.
+pub(crate) struct Scope<'a> {
+    pub name: String,
+    pub reach: Reach<'a>,
+    pub limits: Limits,
+    /// Начало области; у прогона время считается от его начала.
+    pub started: Option<Instant>,
+}
+
+/// Перейдённый потолок.
+#[derive(Clone)]
+pub(crate) struct Exceeded {
+    pub scope: String,
+    /// Потолок всего прогона: он останавливает прогон, даже если шаг дошёл до конца.
+    pub run: bool,
+    pub dimension: &'static str,
+    pub used: f64,
+    pub limit: f64,
+}
+
+impl Exceeded {
+    pub fn describe(&self) -> String {
+        let amounts = match self.dimension {
+            "tokens" => format!("передано {} трафика при потолке {}", format_tokens(self.used), format_tokens(self.limit)),
+            "cost" => format!("потрачено {} при потолке {}", format_money(self.used), format_money(self.limit)),
+            _ => format!("прошло {} при потолке {}", format_duration(self.used), format_duration(self.limit)),
+        };
+        format!("{}: {amounts}", self.scope)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct UsageBook {
     attempts: IndexMap<Address, Counters>,
@@ -124,6 +222,37 @@ impl UsageBook {
             peak: usage["peak_prefix_tokens"].as_f64(),
         };
         self.attempts.insert(address, counters);
+    }
+
+    /// Первый перейдённый потолок среди областей, от ближней к дальней.
+    pub fn check(&self, scopes: &[Scope], run_elapsed_ms: f64) -> Option<Exceeded> {
+        const PASS: u32 = 100_000;
+        for scope in scopes {
+            let within = |address: &Address| match &scope.reach {
+                Reach::Step { job, step, pass } => address.job == *job && address.step == *step && address.round / PASS == *pass,
+                Reach::Job { job, pass } => address.job == *job && address.round / PASS == *pass,
+                Reach::Loop(jobs) => jobs.contains(&address.job),
+                Reach::Run => true,
+            };
+            let mut used = Counters::default();
+            self.attempts.iter().filter(|(address, _)| within(address)).for_each(|(_, counters)| used.add(counters));
+            let run = matches!(scope.reach, Reach::Run);
+            let exceeded = |dimension, used, limit| Some(Exceeded { scope: scope.name.clone(), run, dimension, used, limit });
+            if let Some(limit) = scope.limits.tokens.filter(|limit| used.billable > *limit) {
+                return exceeded("tokens", used.billable, limit);
+            }
+            if let Some(limit) = scope.limits.cost_micro_usd.filter(|limit| used.cost_micro_usd > *limit) {
+                return exceeded("cost", used.cost_micro_usd, limit);
+            }
+            let elapsed = match scope.started.filter(|_| !run) {
+                Some(started) => started.elapsed().as_millis() as f64,
+                None => run_elapsed_ms,
+            };
+            if let Some(limit) = scope.limits.wallclock_ms.filter(|limit| elapsed > *limit) {
+                return exceeded("wallclock", elapsed, limit);
+            }
+        }
+        None
     }
 
     fn total(&self) -> Counters {
