@@ -37,8 +37,13 @@ import { contributionOwner, nativePredicateNames, nativeStepKindNames, pluginPre
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { expandPipeline } from '../dist/src/parts/pipeline/document/expand.js';
+import { jobLockHash, jobToPlain, pipelineLockHash, pipelineToPlain, serializeLock } from '../dist/src/parts/pipeline/document/lock.js';
+import { readLock } from '../dist/src/parts/pipeline/document/lockRead.js';
+import { forStepHash } from '../dist/src/parts/pipeline/document/model.js';
+import { normalizePackagePaths, portableForm } from '../dist/src/parts/pipeline/document/packagePaths.js';
 import { displayInputs } from '../dist/src/parts/pipeline/document/displayInputs.js';
 import { findProjectRoot } from '../dist/src/parts/pipeline/run/journal/paths.js';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
@@ -608,6 +613,78 @@ const REVIEW_JOB = (ref, extra = '') => P(`name: rv\njobs:\n  work:\n    steps:\
 const CODEX = `plugins:\n  - burnex/backends/codex\n`;
 const expandCases = [
   { name: 'простой run', files: { 'work/pipeline.yml': P(RUN) } },
+  {
+    name: 'общие объекты замка и строки, требующие кавычек',
+    files: {
+      'work/pipeline.yml': P(`name: shared
+context_upstream: [a]
+mcp:
+  docs: { command: [npx, docs] }
+env:
+  EMPTY: ""
+  NUM: "42"
+  BOOL: "true"
+  COLON: "a: b"
+  HASH: "a #b"
+  DASH: "- x"
+  QUOTE: "say \\"hi\\""
+  APOS: "it's"
+  BOTH: "it's \\"x\\""
+  TAB: "a\\tb"
+  BELL: "a\\u0007b"
+  TRAIL: "x "
+  LEAD: " x"
+  STAR: "*x"
+  TILDE: "~"
+  FLOAT: "1.5e3"
+  HEX: "0x1F"
+  "odd key: 1": v
+  "": empty-key
+  "123": numeric-key
+jobs:
+  a:
+    permissions: { mode: plan, allow: [Read] }
+    steps:
+      - id: one
+        prompt: |
+          Первая строка
+            с отступом
+
+          третья
+      - id: two
+        prompt: "хвост\\n\\n"
+        permissions: { mode: plan, allow: [Read] }
+      - id: three
+        prompt: "  ведущие пробелы\\nи строка"
+      - id: four
+        prompt: "строка\\n  "
+      - id: five
+        prompt: "короткая\\n "
+      - id: six
+        prompt: "\\nначало с пустой\\nстроки"
+      - id: seven
+        prompt: "--- маркер"
+  b:
+    needs: [a]
+    mcp: {}
+    context_upstream: [a]
+    steps:
+      - id: one
+        prompt: "ключ: значение\\nвторая # не комментарий\\n"
+      - id: two
+        run: "echo 'одинарные' && echo \\"двойные\\""
+  c:
+    needs: [a]
+    steps:
+      - id: one
+        prompt: Раз
+      - id: two
+        prompt: Два
+        mcp:
+          own: { url: http://x }
+`),
+    },
+  },
   { name: 'без имени и с командой списком', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        run: [echo, hi]\n        shell: [bash, -c]\n`) } },
   {
     name: 'входы, подстановки, окружение, бюджеты',
@@ -1174,6 +1251,41 @@ jobs:
   { name: 'отказ: лишний параметр with', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    uses: ./j.yml\n    with: { x: 1 }\n`), 'work/j.yml': `version: 1\nkind: job\nsteps:\n  - id: s\n    run: x\n` } },
 ];
 
+
+/**
+ * Замок раскрытого пайплайна: текст YAML и, по работам, текст, от которого
+ * берётся хеш определения работы. Сам хеш зависит от места на диске, поэтому
+ * сверяется текст; здесь же проверено, что он даёт тот самый хеш.
+ */
+function lockOf(pipeline) {
+  const { jobs: _jobs, loops: _loops, ...plainPipeline } = pipelineToPlain(pipeline);
+  const { scope: _scope, trees: _trees, ...workspace } = plainPipeline.workspace;
+  const shared = { ...plainPipeline, workspace };
+  const materials = {};
+  for (const job of pipeline.jobs) {
+    const { tree: _tree, ...jobWorkspace } = job.workspace;
+    const loop = pipeline.loops.find((candidate) => candidate.jobs.includes(job.id));
+    const forHash = { ...jobToPlain(job), workspace: jobWorkspace, steps: jobToPlain({ ...job, steps: job.steps.map(forStepHash) }).steps };
+    const material = JSON.stringify(normalizePackagePaths({ shared, job: forHash, ...(loop === undefined ? {} : { loop: pipelineToPlain(pipeline).loops.find((entry) => entry.id === loop.id) }) }, portableForm()));
+    const hash = createHash('sha256').update(material).digest('hex').slice(0, 16);
+    if (hash !== jobLockHash(pipeline, job)) throw new Error(`хеш работы ${job.id} считается иначе, чем в генераторе векторов`);
+    materials[job.id] = material;
+  }
+  const yaml = serializeLock(pipeline);
+  if (createHash('sha256').update(yaml).digest('hex').slice(0, 16) !== pipelineLockHash(pipeline)) throw new Error('хеш пайплайна считается иначе, чем в генераторе векторов');
+  // Отпечаток контекста профиля берётся от абсолютных путей и зависит от места на диске.
+  const steady = (text) => text.replace(/(profile_context_fingerprint"?: ?"?sha256:)[0-9a-f]{64}/g, '$1<отпечаток>');
+  const dir = mkdtempSync(join(tmpdir(), 'burnex-lock-'));
+  let read;
+  try {
+    writeFileSync(join(dir, 'pipeline.lock.yml'), yaml);
+    read = readLock(join(dir, 'pipeline.lock.yml'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return { yaml: steady(yaml), read, materials: Object.fromEntries(Object.entries(materials).map(([job, material]) => [job, steady(material)])) };
+}
+
 /** Раскрыть проект случая настоящим движком; пути в ответе обезличены. */
 async function expandVector(entry) {
   const root = mkdtempSync(join(tmpdir(), 'burnex-expand-'));
@@ -1192,6 +1304,7 @@ async function expandVector(entry) {
         .replaceAll(root, '<root>')
         .replaceAll(engine, '<engine>'),
     );
+  let lock;
   try {
     const expected = await outcomeAsync(async () => {
       const { resolved, registry } = await resolveWithPlugins({ cwd: work, home }, {});
@@ -1202,9 +1315,10 @@ async function expandVector(entry) {
         inputs: entry.inputs ?? {},
         scriptRoots: { project: work, home, builtin: join(engine, 'src', 'builtin', 'scripts') },
       });
+      lock = lockOf(expanded.pipeline);
       return plain(expanded);
     });
-    return { ...entry, expected: mask(expected) };
+    return { ...entry, expected: mask(expected), ...(lock === undefined ? {} : { lock: mask(lock) }) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1243,12 +1357,15 @@ async function repoVector(path) {
         .replaceAll(home, '<home>')
         .replaceAll(engine, '<engine>'),
     );
+  let lock;
   try {
     const expected = await outcomeAsync(async () => {
       const { resolved, registry } = await resolveWithPlugins({ cwd, home }, {});
-      return plain(expandPipeline({ pipelinePath, config: resolved.config, registry, inputs, scriptRoots: { project: cwd, home, builtin: join(engine, 'src', 'builtin', 'scripts') } }));
+      const expanded = expandPipeline({ pipelinePath, config: resolved.config, registry, inputs, scriptRoots: { project: cwd, home, builtin: join(engine, 'src', 'builtin', 'scripts') } });
+      lock = lockOf(expanded.pipeline);
+      return plain(expanded);
     });
-    return { path, cwd: mask(cwd), inputs, expected: mask(expected) };
+    return { path, cwd: mask(cwd), inputs, expected: mask(expected), lock: mask(lock) };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

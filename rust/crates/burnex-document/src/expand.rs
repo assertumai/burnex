@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use burnex_base::Fault;
 use burnex_base::units::{Amount, Num, js_number, js_trim, parse_count, parse_duration, parse_exit_code, parse_money, parse_percent, parse_tokens};
@@ -262,8 +262,8 @@ struct StepDefaults<'a> {
     step_prefix: String,
     timeout_ms: f64,
     session_mode: String,
-    permissions: Option<Permissions>,
-    mcp: Option<McpServers>,
+    permissions: Option<Arc<Permissions>>,
+    mcp: Option<Arc<McpServers>>,
     skip_exit_code: Option<f64>,
     shell: Option<Vec<String>>,
 }
@@ -442,8 +442,8 @@ impl Expansion<'_> {
         Ok(choice)
     }
 
-    fn permissions(raw: &Value, defaults: &StepDefaults) -> Option<Permissions> {
-        raw.get("permissions").map(to_permissions).or_else(|| defaults.permissions.clone())
+    fn permissions(raw: &Value, defaults: &StepDefaults) -> Option<Arc<Permissions>> {
+        raw.get("permissions").map(to_permissions).map(Arc::new).or_else(|| defaults.permissions.clone())
     }
 
     /// Участник стратегии: выбор агента с профилями стратегии поверх настроек.
@@ -646,7 +646,7 @@ impl Expansion<'_> {
                 prompt_source,
                 output_schema_path: output_schema(self)?,
                 permissions: Self::permissions(raw, defaults),
-                mcp: raw.get("mcp").map(to_mcp).or_else(|| defaults.mcp.clone()),
+                mcp: raw.get("mcp").map(to_mcp).map(Arc::new).or_else(|| defaults.mcp.clone()),
                 profile: choice.profile.map(|profile| profile.name),
                 profile_context_fingerprint: if context.is_empty() { None } else { fingerprint },
                 profile_context: (!context.is_empty()).then_some(context),
@@ -1052,14 +1052,14 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
         return Err(Fault::new(format!("Живой файл объявлен дважды: {}", duplicate.path)).file(Some(pipeline_path)).at(Some("workspace.live_files")));
     }
 
-    let pipeline_workspace = Workspace {
+    let pipeline_workspace = Arc::new(Workspace {
         mode: workspace_field("mode").and_then(Value::as_str).map_or_else(|| config.defaults.workspace.mode.clone(), str::to_string),
         path: workspace_field("path").and_then(Value::as_str).map(str::to_string),
         inherit: None,
         scope: workspace_field("scope").and_then(Value::as_str).map(str::to_string),
         trees: strings(workspace_field("trees")),
         tree: None,
-    };
+    });
     check_pipeline_trees(&pipeline_workspace, pipeline_path)?;
     let declared_trees = pipeline_workspace.trees.clone().unwrap_or_else(|| vec![DEFAULT_TREE.to_string()]);
     let publication = (workspace_field("source").is_some() || workspace_field("preserve_local_changes").is_some() || workspace_field("live_files").is_some()).then(|| Publication {
@@ -1104,7 +1104,9 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
         }
     }
     let mut jobs_by_entry_key: IndexMap<String, Vec<String>> = IndexMap::new();
-    let pipeline_mcp = doc.get("mcp").map(to_mcp);
+    let pipeline_mcp = doc.get("mcp").map(to_mcp).map(Arc::new);
+    // Тождество объекта сохраняется, как в прежнем движке: замок печатает общий объект якорем.
+    let pipeline_context_upstream = Arc::new(doc.get("context_upstream").cloned().unwrap_or_else(|| json!("all")));
 
     let mut jobs: Vec<Job> = Vec::new();
     let mut pending: Vec<PendingImplementer> = Vec::new();
@@ -1207,14 +1209,14 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
             pipeline_workspace.clone()
         } else {
             let inherited = if mode == pipeline_workspace.mode { pipeline_workspace.path.clone() } else { None };
-            Workspace {
+            Arc::new(Workspace {
                 path: raw_workspace.and_then(|workspace| text(workspace, "path")).or(inherited),
                 inherit: raw_workspace.and_then(|workspace| text(workspace, "inherit")),
                 mode,
                 scope: None,
                 trees: None,
                 tree,
-            }
+            })
         };
 
         let raw_steps: Vec<&Value> = body.get("steps").and_then(Value::as_array).into_iter().flatten().collect();
@@ -1234,8 +1236,8 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
             return Err(in_file(Fault::new("Цикл until объявлен с пустым check")).at(Some(&format!("{at}.until.check"))).hint("Условие выхода из цикла должно быть хотя бы одно"));
         }
 
-        let job_permissions = body.get("permissions").map(to_permissions);
-        let job_mcp = body.get("mcp").map(to_mcp);
+        let job_permissions = body.get("permissions").map(to_permissions).map(Arc::new);
+        let job_mcp = body.get("mcp").map(to_mcp).map(Arc::new);
         let job_skip_exit_code = match (body.get("skip_exit_code"), doc.get("skip_exit_code")) {
             (Some(own), _) => Some(to_skip_exit_code(own, &expansion.substitutions, &format!("{at}.skip_exit_code"))?),
             (None, Some(shared)) => Some(to_skip_exit_code(shared, &expansion.substitutions, "skip_exit_code")?),
@@ -1343,7 +1345,7 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
             workspace,
             env: env_of(body.get("env")),
             context,
-            context_upstream: body.get("context_upstream").or_else(|| doc.get("context_upstream")).cloned().unwrap_or_else(|| json!("all")),
+            context_upstream: body.get("context_upstream").cloned().map_or_else(|| pipeline_context_upstream.clone(), Arc::new),
             inputs: strings(body.get("inputs")).unwrap_or_default(),
             data,
             outputs,
@@ -1502,7 +1504,7 @@ pub fn expand_pipeline(options: &ExpandOptions) -> Result<ExpandedPipeline, Faul
             env_deny: config.env_deny.iter().cloned().chain(strings(doc.get("env_deny")).unwrap_or_default()).collect(),
             secrets,
             context,
-            context_upstream: doc.get("context_upstream").cloned().unwrap_or_else(|| json!("all")),
+            context_upstream: pipeline_context_upstream,
             budget,
             mcp: pipeline_mcp,
             concurrency,

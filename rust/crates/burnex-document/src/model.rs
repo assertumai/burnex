@@ -2,6 +2,8 @@
 //! `uses` и применения умолчаний. Дальше движок работает только с ней.
 //! Имена полей в JSON те же, что у модели TypeScript (`document/model.ts`).
 
+use std::sync::Arc;
+
 use burnex_base::units::Num;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -390,9 +392,9 @@ pub enum StepBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         output_schema_path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        permissions: Option<Permissions>,
+        permissions: Option<Arc<Permissions>>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        mcp: Option<McpServers>,
+        mcp: Option<Arc<McpServers>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -445,7 +447,7 @@ pub enum StepBody {
         prompt_source: Option<String>,
         output_schema_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        permissions: Option<Permissions>,
+        permissions: Option<Arc<Permissions>>,
         strategy: StrategyOrigin,
         mode: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -467,7 +469,7 @@ pub enum StepBody {
         prompt_source: Option<String>,
         output_schema_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        permissions: Option<Permissions>,
+        permissions: Option<Arc<Permissions>>,
         strategy: StrategyOrigin,
         rounds: Num,
         participants: Vec<Participant>,
@@ -541,11 +543,11 @@ pub struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<Map<String, Value>>,
     pub session: String,
-    pub workspace: Workspace,
+    pub workspace: Arc<Workspace>,
     pub env: IndexMap<String, String>,
     pub context: Vec<ContextEntry>,
     /// Какие работы выше по графу дают контекст: слово либо список.
-    pub context_upstream: Value,
+    pub context_upstream: Arc<Value>,
     pub inputs: Vec<String>,
     pub data: Vec<String>,
     pub outputs: Vec<String>,
@@ -557,10 +559,10 @@ pub struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Budget>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<Permissions>,
+    pub permissions: Option<Arc<Permissions>>,
     /// Объявление MCP-серверов самой работы, не унаследованное.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<McpServers>,
+    pub mcp: Option<Arc<McpServers>>,
     pub steps: Vec<Step>,
 }
 
@@ -607,7 +609,7 @@ pub struct Pipeline {
     pub file: String,
     pub knowledge: crate::config::typed::Knowledge,
     pub inputs: Map<String, Value>,
-    pub workspace: Workspace,
+    pub workspace: Arc<Workspace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication: Option<Publication>,
     pub env: IndexMap<String, String>,
@@ -616,11 +618,11 @@ pub struct Pipeline {
     pub secrets: Vec<SecretDeclaration>,
     pub context: Vec<ContextEntry>,
     /// Какие работы выше по графу дают контекст: слово либо список.
-    pub context_upstream: Value,
+    pub context_upstream: Arc<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Budget>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<McpServers>,
+    pub mcp: Option<Arc<McpServers>>,
     pub concurrency: Num,
     pub fail_fast: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

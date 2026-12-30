@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use burnex_document::config::resolve::{ProjectFile, ResolveOptions, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
+use burnex_document::lock::{job_lock_material, parse_lock, serialize_lock};
+use burnex_document::model::ExpandedPipeline;
 use serde_json::{Map, Value, json};
 
 fn engine_root() -> PathBuf {
@@ -54,11 +56,76 @@ fn expand_case(case: &Value, engine: &str) -> Value {
             project_root: Some(&work),
         })
     })();
+    let lock = outcome.as_ref().ok().map(|expanded| lock_of(expanded, engine));
     let got = match outcome {
         Ok(expanded) => json!({ "ok": expanded }),
         Err(fault) => json!({ "error": fault }),
     };
-    mask(&got, &root, engine)
+    json!({ "expected": mask(&got, &root, engine), "lock": lock.map(|lock| mask(&lock, &root, engine)) })
+}
+
+/// Текст замка и, по работам, текст, от которого берётся хеш работы.
+fn lock_of(expanded: &ExpandedPipeline, engine: &str) -> Value {
+    let pipeline = &expanded.pipeline;
+    let materials: Map<String, Value> = pipeline.jobs.iter().map(|job| (job.id.clone(), json!(steady(&job_lock_material(pipeline, job, engine))))).collect();
+    let yaml = serialize_lock(pipeline);
+    json!({ "yaml": steady(&yaml), "read": parse_lock(&yaml), "materials": materials })
+}
+
+/// Отпечаток контекста профиля берётся от абсолютных путей и зависит от места на диске.
+fn steady(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("profile_context_fingerprint") {
+        let Some(mark) = rest[at..].find("sha256:").filter(|mark| *mark <= "profile_context_fingerprint\": \"".len()) else {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        let end = at + mark + "sha256:".len();
+        out.push_str(&rest[..end]);
+        out.push_str("<отпечаток>");
+        rest = &rest[end + 64..];
+    }
+    out + rest
+}
+
+/// Первое расхождение двух текстов: строка и её вид в обоих.
+fn text_diff(got: &str, expected: &str) -> Option<String> {
+    if got == expected {
+        return None;
+    }
+    let (mut ours, mut theirs) = (got.lines(), expected.lines());
+    let mut line = 1;
+    loop {
+        match (ours.next(), theirs.next()) {
+            (Some(a), Some(b)) if a == b => line += 1,
+            (a, b) => return Some(format!("строка {line}:\n  Rust:       {a:?}\n  TypeScript: {b:?}")),
+        }
+    }
+}
+
+fn lock_diff(got: &Value, expected: &Value) -> Option<String> {
+    if expected.is_null() && got.is_null() {
+        return None;
+    }
+    if let Some(difference) = text_diff(got["yaml"].as_str().unwrap_or_default(), expected["yaml"].as_str().unwrap_or_default()) {
+        return Some(format!("замок, {difference}"));
+    }
+    if let Some(difference) = common::diff(&got["read"], &expected["read"]) {
+        return Some(format!("чтение замка: {difference}"));
+    }
+    for (job, material) in expected["materials"].as_object().into_iter().flatten() {
+        let ours = got["materials"][job].as_str().unwrap_or_default();
+        let theirs = material.as_str().unwrap_or_default();
+        if ours != theirs {
+            let at = ours.bytes().zip(theirs.bytes()).position(|(a, b)| a != b).unwrap_or(ours.len().min(theirs.len()));
+            let from = (0..=at.saturating_sub(80)).rev().find(|index| ours.is_char_boundary(*index) && theirs.is_char_boundary(*index)).unwrap_or(0);
+            let cut = |text: &str| text[from..].chars().take(200).collect::<String>();
+            return Some(format!("хеш работы {job}:\n  Rust:       {}\n  TypeScript: {}", cut(ours), cut(theirs)));
+        }
+    }
+    None
 }
 
 #[test]
@@ -73,7 +140,7 @@ fn pipelines_expand_as_typescript_does() {
             continue;
         }
         let got = expand_case(case, &engine);
-        if let Some(difference) = common::diff(&got, &case["expected"]) {
+        if let Some(difference) = common::diff(&got["expected"], &case["expected"]).or_else(|| lock_diff(&got["lock"], case.get("lock").unwrap_or(&Value::Null))) {
             failures.push(format!("{name}: {difference}"));
         }
     }
@@ -89,8 +156,9 @@ fn expand_repo(path: &str, inputs: &Map<String, Value>, engine: &str) -> (Value,
         let resolved = resolve_config(&ResolveOptions { cwd: PathBuf::from(&cwd), home: home.path().to_path_buf(), global_path: None, project: ProjectFile::default(), flags: Vec::new() })?;
         expand_pipeline(&ExpandOptions { pipeline_path: &pipeline, config: &resolved.config, inputs, engine_root: engine, home: &home.path().to_string_lossy(), project_root: Some(&cwd) })
     })();
+    let lock = outcome.as_ref().ok().map(|expanded| lock_of(expanded, engine));
     let got = match outcome {
-        Ok(expanded) => json!({ "ok": expanded }),
+        Ok(expanded) => json!({ "ok": expanded, "lock": lock }),
         Err(fault) => json!({ "error": fault }),
     };
     (got, home.path().to_string_lossy().into_owned())
@@ -105,7 +173,9 @@ fn repository_pipelines_expand_as_typescript_does() {
         let path = case["path"].as_str().unwrap();
         let (got, home) = expand_repo(path, case["inputs"].as_object().unwrap(), &engine);
         let got = mask(&serde_json::from_str(&serde_json::to_string(&got).unwrap().replace(&home, "<home>")).unwrap(), "\u{0}", &engine);
-        if let Some(difference) = common::diff(&got, &case["expected"]) {
+        let (mut got, lock) = (got.clone(), got["lock"].clone());
+        got.as_object_mut().unwrap().remove("lock");
+        if let Some(difference) = common::diff(&got, &case["expected"]).or_else(|| lock_diff(&lock, &case["lock"])) {
             failures.push(format!("{path}: {difference}"));
         }
     }

@@ -15,7 +15,7 @@ indexmap = { version = "2", features = ["serde"] }
 rpassword = "7"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 semver = { version = "1", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tempfile = "3"

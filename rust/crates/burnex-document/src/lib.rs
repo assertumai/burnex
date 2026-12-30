@@ -12,6 +12,7 @@ pub mod glob;
 pub mod graph;
 pub mod interpolate;
 pub mod load;
+pub mod lock;
 pub mod model;
 pub mod outputs;
 pub mod packages;
@@ -20,6 +21,7 @@ pub mod paths;
 pub mod schema;
 pub mod strategy;
 pub mod uses;
+pub mod yaml_out;
 
 use serde_json::Value;
 
