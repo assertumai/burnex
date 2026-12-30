@@ -1,0 +1,87 @@
+{
+ "command": "labels",
+ "cases": [
+  {
+   "name": "две метки",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12,
+    "labels": [
+     "bug",
+     "ui"
+    ]
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": [
+      {
+       "id": 1,
+       "name": "bug",
+       "color": "d73a4a"
+      },
+      {
+       "id": 2,
+       "name": "ui",
+       "color": "0e8a16"
+      },
+      {
+       "id": 3,
+       "name": "old",
+       "color": "ffffff"
+      }
+     ]
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/acme/shop/issues/12/labels",
+     "body": {
+      "labels": [
+       "bug",
+       "ui"
+      ]
+     }
+    }
+   ],
+   "expect_output": {
+    "labels": [
+     "bug",
+     "ui",
+     "old"
+    ]
+   }
+  },
+  {
+   "name": "PR не найден",
+   "input": {
+    "repo": "acme/shop",
+    "number": 99,
+    "labels": [
+     "bug"
+    ]
+   },
+   "answers": [
+    {
+     "status": 404,
+     "body": {
+      "message": "Not Found"
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/acme/shop/issues/99/labels",
+     "body": {
+      "labels": [
+       "bug"
+      ]
+     }
+    }
+   ],
+   "expect_error_contains": "Not Found"
+  }
+ ]
+}

@@ -1,0 +1,82 @@
+{
+ "command": "request-review",
+ "cases": [
+  {
+   "name": "два ревьюера",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12,
+    "reviewers": [
+     "boris",
+     "anna"
+    ]
+   },
+   "answers": [
+    {
+     "status": 201,
+     "body": {
+      "number": 12,
+      "requested_reviewers": [
+       {
+        "login": "boris",
+        "id": 2
+       },
+       {
+        "login": "anna",
+        "id": 1
+       }
+      ]
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/acme/shop/pulls/12/requested_reviewers",
+     "body": {
+      "reviewers": [
+       "boris",
+       "anna"
+      ]
+     }
+    }
+   ],
+   "expect_output": {
+    "requested": [
+     "anna",
+     "boris"
+    ]
+   }
+  },
+  {
+   "name": "автор не может быть ревьюером",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12,
+    "reviewers": [
+     "author"
+    ]
+   },
+   "answers": [
+    {
+     "status": 422,
+     "body": {
+      "message": "Review cannot be requested from pull request author."
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/acme/shop/pulls/12/requested_reviewers",
+     "body": {
+      "reviewers": [
+       "author"
+      ]
+     }
+    }
+   ],
+   "expect_error_contains": "Review cannot be requested from pull request author."
+  }
+ ]
+}
