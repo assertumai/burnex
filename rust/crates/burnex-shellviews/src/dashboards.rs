@@ -205,6 +205,31 @@ fn build(roots: &Roots) -> (Vec<Value>, Vec<Value>) {
     (dashboards, failures)
 }
 
+/// Отпечаток каталога дашбордов: имя, время правки и размер каждого файла;
+/// каталога нет — `-`, пуст — `empty` (`dashboardsDirFingerprint`).
+fn dir_fingerprint(dir: &str) -> String {
+    if !Path::new(dir).exists() {
+        return "-".to_string();
+    }
+    let ids = list_dashboard_ids(dir);
+    if ids.is_empty() {
+        return "empty".to_string();
+    }
+    let parts: Vec<String> = ids.iter().map(|id| crate::stat_part(&dashboard_path(dir, id))).collect();
+    parts.join(",")
+}
+
+/// Отпечаток состава дашбордов: каталоги дома и проекта, каталог каждого
+/// действующего пакета и состав самих пакетов (`dashboardsFingerprint`,
+/// `daemon/watcher.ts`). Сдвиг отпечатка — повод пересобрать состав.
+pub fn dashboards_fingerprint(roots: &Roots) -> String {
+    let index = crate::packages::package_index(roots);
+    let home = dir_fingerprint(&join(&[&home_root(&roots.home).to_string_lossy(), DASHBOARDS_DIR_NAME]));
+    let project = roots.project().map_or("-".to_string(), |project| dir_fingerprint(&project_dashboards_dir(&project)));
+    let packages: Vec<String> = index.packages.iter().filter(|entry| entry.manifest.is_ok() && !entry.shadowed).map(|entry| format!("{}/{}:{}", entry.layer.name(), entry.name, dir_fingerprint(&join(&[&entry.dir, DASHBOARDS_DIR_NAME])))).collect();
+    format!("{home}|{project}|{}|{}", packages.join(","), crate::packages::packages_fingerprint(&index))
+}
+
 /// `GET /api/dashboards`: действующие дашборды и отказы файлов.
 pub fn dashboards_get(roots: &Roots) -> Reply {
     let (dashboards, failures) = build(roots);

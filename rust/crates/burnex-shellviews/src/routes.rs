@@ -459,6 +459,19 @@ pub(crate) fn build(roots: &Roots) -> Result<Built, Refusal> {
     Ok(Built { entries, disabled, failures, nav_groups: merge_groups(&layers) })
 }
 
+/// Отпечаток таблицы маршрутов: файлы трёх слоёв, `routes.yml` каждого
+/// действующего пакета и состав самих пакетов (`routesFingerprint`,
+/// `daemon/watcher.ts`). Сдвиг отпечатка — повод пересобрать таблицу.
+pub fn routes_fingerprint(roots: &Roots) -> String {
+    let index = crate::packages::package_index(roots);
+    let mut paths = vec![builtin_routes_path(roots), home_routes_path(roots)];
+    paths.extend(roots.project().map(|project| project_routes_path(&project)));
+    paths.extend(index.packages.iter().filter(|entry| entry.manifest.is_ok() && !entry.shadowed).map(|entry| join(&[&entry.dir, ROUTES_FILE_NAME])));
+    let mut parts: Vec<String> = paths.iter().map(|path| crate::stat_part(path)).collect();
+    parts.push(crate::packages::packages_fingerprint(&index));
+    parts.join("|")
+}
+
 /// `GET /api/routes`: действующая таблица с источниками и диагностикой.
 ///
 /// Нынешний демон при отказе сборки держит последнюю успешную таблицу; у

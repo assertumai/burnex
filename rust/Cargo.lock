@@ -376,6 +376,7 @@ dependencies = [
  "burnex-shellviews",
  "burnex-views",
  "futures-core",
+ "futures-util",
  "getrandom 0.3.4",
  "regress",
  "reqwest",

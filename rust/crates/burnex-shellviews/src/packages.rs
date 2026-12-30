@@ -170,6 +170,18 @@ fn compare_problems(a: &Value, b: &Value) -> Ordering {
     locale_compare(&text(&a["packages"][0]), &text(&b["packages"][0])).then_with(|| locale_compare(&text(&a["kind"]), &text(&b["kind"]))).then_with(|| locale_compare(&text(&a["id"]), &text(&b["id"])))
 }
 
+/// Отпечаток пакетов обоих корней: имя, слой, состояние и манифест каждого
+/// (`packagesFingerprint`, `daemon/watcher.ts`).
+pub fn packages_fingerprint(index: &PackageIndex) -> String {
+    let parts: Vec<String> = index.packages.iter().map(|entry| format!("{}/{}:{}:{}", entry.layer.name(), entry.name, status_of(entry), crate::stat_part(&join(&[&entry.dir, "package.yml"])))).collect();
+    parts.join(",")
+}
+
+/// Указатель пакетов демона: проект, в котором он поднят, и дом.
+pub fn package_index(roots: &Roots) -> PackageIndex {
+    build_package_index(roots.project().as_deref(), &join(&[&home_root(&roots.home).to_string_lossy(), "config.yml"]))
+}
+
 /// `GET /api/packages`: сводка пакетов, отказы их ресурсов и каталоги слоёв.
 ///
 /// Отказы плагинов пакетов видит только состав строк Node: дом, где пакет

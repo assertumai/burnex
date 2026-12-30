@@ -78,6 +78,16 @@ impl From<Refusal> for (u16, String) {
     }
 }
 
+/// Часть отпечатка наблюдателя по одному файлу: путь, время правки и размер;
+/// отсутствие файла — законное состояние (`statPart`, `daemon/watcher.ts`).
+pub fn stat_part(path: &str) -> String {
+    let stamp = std::fs::metadata(path).ok().and_then(|meta| Some((meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos(), meta.len())));
+    match stamp {
+        Some((modified, size)) => format!("{path}:{modified}:{size}"),
+        None => format!("{path}:-"),
+    }
+}
+
 /// Тело запроса в JSON: пустое тело — `{}`.
 pub(crate) fn read_body(body: &str) -> Result<Value, (u16, String)> {
     if body.len() > MAX_BODY_BYTES {

@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 pub mod decide;
+pub mod events;
 pub mod schedule;
 mod shell;
 
@@ -46,6 +47,8 @@ struct App {
     port: u16,
     /// Где лежат пайплайны; без этого их маршруты ведёт только Node.
     pipelines: Option<schedule::Place>,
+    /// Наблюдатель потока событий и его слушатели.
+    events: Arc<events::Hub>,
 }
 
 type Shared = State<Arc<App>>;
@@ -428,6 +431,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
         token: session_token()?,
         port,
         pipelines,
+        events: events::Hub::new(events::POLL),
     });
     let kernel_routes = Router::new()
         .route("/session", get(session))
@@ -443,6 +447,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
     Ok(screens
         .nest("/api/kernel", kernel_routes)
         .route("/api/packages/{*parts}", any(package_endpoint))
+        .route("/api/events", any(events::stream))
         .route("/api/schedule", get(schedule_screen).fallback(forward_any))
         .route("/api/run/decision", post(run_decision).fallback(forward_any))
         .fallback(forward_any)
