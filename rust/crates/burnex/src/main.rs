@@ -3,6 +3,7 @@
 mod connection;
 mod develop;
 mod pipelines;
+mod serve;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package mock <пакет> <команда> <вход> <файл ответов>
                                           Запустить команду на заготовленных ответах вместо сети
   burnex package <пакет> --help           Команды пакета
+  burnex serve [--port <порт>]            Интерфейс в браузере: сервер ядра перед сервером движка
   burnex package <пакет> <команда> [вход]  Исполнить команду пакета
 
 Подключения (команды ядра):
@@ -106,6 +108,7 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
         ["connection", rest @ ..] => connection::run(&kernel()?, rest),
+        ["serve", rest @ ..] => serve::run(kernel()?, rest),
         [command, ..] => {
             let kernel = kernel()?;
             match kernel.short_command_owner(command)? {

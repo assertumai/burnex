@@ -44,6 +44,9 @@ export async function runUpCommand(
 ): Promise<ExitCodeValue> {
   // Отказ вне macOS раньше чтения конфигурации: причина не зависит от неё.
   if (args.flags.install === true) requireMacos(host, '--install');
+  if (args.flags.port !== undefined && args.flags.foreground !== true) {
+    throw new Error('--port работает только вместе с --foreground: порт демона задаёт ui.port конфигурации');
+  }
 
   // Перенос ~/.stepcast → ~/.burnex делают команды, трогающие домашний каталог
   // намеренно (`up`, `update`, install.sh), а не каждое чтение путей.
@@ -62,7 +65,12 @@ export async function runUpCommand(
     manifest: readManifestQuietly(installManifestPath(process.env, host.home)),
     fallback: binPath(),
   });
-  const port = config.ui.port;
+  // Передний сервер на Rust держит порт витрины сам и поднимает этот сервер
+  // позади себя на свободном порту (docs/rust-decisions.md, этап П5).
+  const port = args.flags.port === undefined ? config.ui.port : Number(args.flags.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`--port: нужен номер порта от 0 до 65535, получено «${String(args.flags.port)}»`);
+  }
 
   if (args.flags.foreground === true) {
     let server;
@@ -134,6 +142,10 @@ export const row = commandRow({
       install: {
         kind: 'boolean',
         description: 'поставить демон на автозапуск через launchd (только macOS)',
+      },
+      port: {
+        kind: 'string',
+        description: 'порт вместо ui.port конфигурации; только вместе с --foreground',
       },
     },
   },

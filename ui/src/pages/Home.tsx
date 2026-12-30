@@ -16,6 +16,7 @@ import { declaration as runsDeclaration } from '../../../src/parts/ui/screens/ru
 import { declaration as scrumDeclaration } from '../../../src/parts/ui/screens/scrum/declaration.ts';
 import { declaration as scheduleDeclaration } from '../../../src/parts/ui/screens/schedule/declaration.ts';
 import { declaration as secretsDeclaration } from '../../../src/parts/ui/screens/secrets/declaration.ts';
+import { declaration as connectionsDeclaration } from '../../../src/parts/ui/screens/connections/declaration.ts';
 import { declaration as systemDeclaration } from '../../../src/parts/ui/screens/system/declaration.ts';
 import { declaration as usageDeclaration } from '../../../src/parts/ui/screens/usage/declaration.ts';
 import { declaration as widgetsDeclaration } from '../../../src/parts/ui/screens/widgets/declaration.ts';
@@ -179,6 +180,11 @@ export const SECTIONS: readonly SectionGroup[] = [
         target: screenTarget(secretsDeclaration.id),
         title: secretsDeclaration.title,
         description: 'Which secrets the pipelines and backends expect and whether each one resolves here; values are never shown.',
+      },
+      {
+        target: screenTarget(connectionsDeclaration.id),
+        title: connectionsDeclaration.title,
+        description: 'Access of packages to external services: the hosts you approved and where each token is kept.',
       },
     ],
   },

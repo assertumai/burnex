@@ -104,6 +104,13 @@ routes:
     target: { screen: screen-secrets }
     nav: { order: 30, group: workspace, icon: key-round }
 
+  # Подключения пакетов к внешним сервисам. Данные отдаёт ядро на Rust через
+  # передний сервер (docs/rust-decisions.md, этап П5).
+  - id: screen-connections
+    path: /connections
+    target: { screen: screen-connections }
+    nav: { order: 40, group: workspace, icon: link }
+
   # Реестр проектов витрины: остальные экраны показывают только добавленные
   # сюда проекты (`src/parts/ui/projects.ts`).
   - id: screen-projects

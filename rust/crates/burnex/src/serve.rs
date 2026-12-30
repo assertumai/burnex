@@ -1,0 +1,84 @@
+//! Команда `burnex serve`: передний сервер демона. Держит порт интерфейса,
+//! маршруты ядра и пакетов исполняет сам, остальное пересылает движку на Node,
+//! который поднимает позади себя на свободном порту.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use burnex_kernel::{Kernel, Status};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
+
+const DEFAULT_PORT: u16 = 7717;
+const NODE_START: Duration = Duration::from_secs(30);
+
+pub fn run(kernel: Arc<Kernel>, words: &[&str]) -> Result<i32> {
+    let (mut port, mut upstream) = (DEFAULT_PORT, None);
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        match *word {
+            "--port" => port = rest.next().and_then(|value| value.parse().ok()).context("после --port нужен номер порта")?,
+            "--upstream" => upstream = Some(rest.next().context("после --upstream нужен адрес сервера движка")?.to_string()),
+            other => bail!("неизвестный флаг {other}. Вызов: burnex serve [--port <порт>] [--upstream <адрес>]"),
+        }
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(kernel, port, upstream))
+}
+
+/// Поднять движок на Node на свободном порту и дождаться, пока он начнёт слушать.
+async fn start_node(bin: &Path) -> Result<(Child, String)> {
+    // Порт выбирает система: слушатель закрывается, и тот же номер достаётся движку.
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?.local_addr()?.port();
+    let mut child = Command::new("node")
+        .arg(bin)
+        .args(["up", "--foreground", "--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("не запущен node")?;
+    let started = tokio::time::Instant::now();
+    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
+        if let Some(status) = child.try_wait()? {
+            bail!("движок на Node не поднялся: {status}");
+        }
+        ensure!(started.elapsed() < NODE_START, "движок на Node не начал слушать порт {port} за {} с", NODE_START.as_secs());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok((child, format!("http://127.0.0.1:{port}")))
+}
+
+async fn serve(kernel: Arc<Kernel>, port: u16, upstream: Option<String>) -> Result<i32> {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await.with_context(|| format!("порт {port} занят. Остановить прежний демон: burnex down"))?;
+    let port = listener.local_addr()?.port();
+
+    let pipelines = kernel.snapshot()?.entries.get("pipelines").is_some_and(|entry| entry.status == Status::Active);
+    let node_bin = std::env::var_os("BURNEX_NODE_BIN");
+    let (mut node, upstream) = match (upstream, node_bin) {
+        (Some(address), _) => (None, Some(address)),
+        (None, Some(bin)) if pipelines => {
+            let (child, address) = start_node(Path::new(&bin)).await?;
+            (Some(child), Some(address))
+        }
+        _ => (None, None),
+    };
+    println!("интерфейс: http://127.0.0.1:{port}");
+    if upstream.is_none() {
+        println!("движок пайплайнов не запущен: работают только маршруты ядра и пакетов");
+    }
+
+    let server = burnex_server::serve(listener, kernel, upstream);
+    let node_exit = async {
+        match &mut node {
+            Some(child) => child.wait().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        outcome = server => outcome.map(|()| 0),
+        status = node_exit => bail!("движок на Node остановился: {}", status?),
+        _ = tokio::signal::ctrl_c() => Ok(0),
+    }
+}

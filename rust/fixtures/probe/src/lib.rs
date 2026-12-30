@@ -90,6 +90,10 @@ impl Package for Probe {
     }
 
     fn endpoint(name: &str, request: Request) -> Response {
+        if name == "headers" {
+            let names: Vec<String> = request.headers.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+            return Response::json(200, &format!("[{}]", names.join(",")));
+        }
         let body = format!("{} {name}/{}?{} {}", request.method, request.path, request.query, String::from_utf8_lossy(&request.body));
         Response { status: 201, headers: vec![("x-probe".to_string(), "1".to_string())], body: body.into_bytes() }
     }

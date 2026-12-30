@@ -1554,6 +1554,88 @@ export async function fetchPipelines(): Promise<PipelinesOverview> {
 }
 
 /**
+ * Подключения пакетов к внешним сервисам. Их держит ядро на Rust: маршруты
+ * `/api/kernel/…` исполняет передний сервер (`rust/crates/burnex-server`).
+ * Токен в этих типах есть только на входе: в ответах ядра поля для него нет.
+ */
+export type ConnectionToken =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'env'; readonly variable: string }
+  | { readonly kind: 'keychain'; readonly service: string };
+
+export interface ConnectionView {
+  readonly name: string;
+  readonly hosts: readonly string[];
+  readonly token: ConnectionToken;
+  readonly packages: readonly string[];
+  /** У подключения есть адрес проверки связи. */
+  readonly check: boolean;
+}
+
+/** Работающий пакет с описанием интеграции: для него подключение можно создать. */
+export interface ConnectionOffer {
+  readonly package: string;
+  readonly service: string;
+  readonly hosts: readonly string[];
+  readonly check: boolean;
+}
+
+export interface ConnectionsOverview {
+  readonly connections: readonly ConnectionView[];
+  readonly available: readonly ConnectionOffer[];
+}
+
+const KERNEL_ABSENT = 'The kernel does not answer. Connections are served by the Rust kernel: open the dashboard through `burnex serve`.';
+
+/** Ответ ядра. Без переднего сервера запрос попадает движку на Node, и тот отдаёт не JSON или отказ без поля `error`. */
+async function kernelJson<T>(response: Response): Promise<T> {
+  if (response.headers.get('content-type')?.includes('application/json') !== true) throw new Error(KERNEL_ABSENT);
+  const data = (await response.json()) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? KERNEL_ABSENT);
+  return data;
+}
+
+let kernelSession: Promise<string> | undefined;
+
+/** Изменяющий запрос к ядру несёт токен сеанса; страница берёт его один раз. */
+async function kernelWrite(method: 'POST' | 'DELETE', path: string, body?: unknown): Promise<Response> {
+  kernelSession ??= fetch('/api/kernel/session').then(async (response) => (await kernelJson<{ token: string }>(response)).token);
+  let token: string;
+  try {
+    token = await kernelSession;
+  } catch (error) {
+    kernelSession = undefined;
+    throw error;
+  }
+  const response = await fetch(path, {
+    method,
+    headers: { 'x-burnex-session': token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  // Демон перезапустился и сменил токен: следующий запрос возьмёт новый.
+  if (response.status === 403) kernelSession = undefined;
+  return response;
+}
+
+export async function fetchConnections(): Promise<ConnectionsOverview> {
+  return kernelJson<ConnectionsOverview>(await fetch('/api/kernel/connections'));
+}
+
+/** Создать подключение: одобрены ровно те адреса, что показаны в `offer`. */
+export async function createConnection(offer: ConnectionOffer, token: string): Promise<void> {
+  await kernelJson(await kernelWrite('POST', '/api/kernel/connections', { package: offer.package, hosts: offer.hosts, token }));
+}
+
+export async function checkConnection(name: string): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  return kernelJson(await kernelWrite('POST', `/api/kernel/connections/${encodeURIComponent(name)}/check`));
+}
+
+export async function removeConnection(name: string): Promise<void> {
+  const response = await kernelWrite('DELETE', `/api/kernel/connections/${encodeURIComponent(name)}`);
+  if (!response.ok) await kernelJson(response);
+}
+
+/**
  * Секреты проектов (`ui-secrets-screen`): зеркало `src/parts/ui/secrets.ts`.
  * Поля значения нет намеренно — демон его не отдаёт, и тип не даёт странице
  * случайно сослаться на несуществующее.

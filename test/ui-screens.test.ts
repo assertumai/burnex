@@ -99,6 +99,7 @@ describe('ui-screens: состав экранов у демона', () => {
       'screen-agents',
       'screen-backlog',
       'screen-cleanup',
+      'screen-connections',
       'screen-decisions',
       'screen-discussion-strategies',
       'screen-home',
@@ -352,7 +353,7 @@ describe('ui-screens: строка каркаса снята патчем', () =
     // нет. Без разбора этого случая первое же обращение к составу дало бы
     // `TypeError` мимо всякого разбора отказа и уронило бы демон.
     const rows = ['ui-shell', 'screen-home', 'screen-runs', 'screen-run', 'screen-pipelines', 'screen-widgets',
-      'screen-backlog', 'screen-scrum', 'screen-usage', 'screen-cleanup', 'screen-agents', 'screen-review-strategies', 'screen-discussion-strategies', 'screen-secrets', 'screen-projects', 'screen-schedule', 'screen-system',
+      'screen-backlog', 'screen-scrum', 'screen-usage', 'screen-cleanup', 'screen-agents', 'screen-review-strategies', 'screen-discussion-strategies', 'screen-secrets', 'screen-connections', 'screen-projects', 'screen-schedule', 'screen-system',
       'screen-routes', 'screen-navigation', 'screen-decisions', 'screen-proposals', 'ui-dashboards', 'screen-packages', 'ui-run-launch'];
     writePatch(
       home,

@@ -25,4 +25,4 @@ commands:
   hang: Сетевой вызов без ответа
 parts:
   steps: { echo: Вернуть вход }
-  endpoints: { echo: Вернуть запрос }
+  endpoints: { echo: Вернуть запрос, headers: Имена заголовков запроса }

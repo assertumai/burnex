@@ -1,0 +1,309 @@
+//! Передний сервер демона. Держит порт интерфейса, сам исполняет маршруты ядра
+//! (сеанс, подключения) и endpoints пакетов, остальное пересылает серверу на Node.
+//!
+//! Порт петлевой, но открыт любой странице в браузере пользователя, поэтому:
+//! - заголовок `Host` обязан называть петлевой адрес (подмена DNS чужим сайтом);
+//! - изменяющий запрос к маршрутам ядра и пакетов несёт токен сеанса;
+//! - ответ пакета отдаётся с `content-security-policy: sandbox`: страница пакета
+//!   не получает прав страницы интерфейса.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Request, State};
+use axum::http::header::{CONTENT_SECURITY_POLICY, HOST, ORIGIN, X_CONTENT_TYPE_OPTIONS};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, delete, get, post};
+use burnex_kernel::{Kernel, PartKind, Status, TokenInput};
+use burnex_manifest::TokenSource;
+use burnex_sandbox::{Sandbox, WebRequest};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+/// Заголовок с токеном сеанса.
+pub const SESSION_HEADER: &str = "x-burnex-session";
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Заголовки одного соединения: дальше они не пересылаются.
+const HOP_HEADERS: &[&str] = &["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"];
+
+struct App {
+    kernel: Arc<Kernel>,
+    sandbox: Sandbox,
+    /// Адрес сервера на Node, например `http://127.0.0.1:7718`.
+    upstream: Option<String>,
+    client: reqwest::Client,
+    token: String,
+    port: u16,
+}
+
+type Shared = State<Arc<App>>;
+
+fn fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
+    (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+fn session_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("нет источника случайных чисел: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Сравнение без раннего выхода: время ответа не выдаёт совпавшее начало токена.
+fn same(left: &str, right: &str) -> bool {
+    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+fn loopback(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+/// Запрос пришёл со своей же страницы или не из браузера.
+fn own_origin(headers: &HeaderMap, port: u16) -> bool {
+    let Some(origin) = headers.get(ORIGIN) else { return true };
+    let Some(rest) = origin.to_str().ok().and_then(|origin| origin.strip_prefix("http://")) else { return false };
+    rest.rsplit_once(':').is_some_and(|(host, origin_port)| loopback(host) && origin_port == port.to_string())
+}
+
+/// Каждый запрос: `Host` называет петлевой адрес и порт сервера.
+async fn guard_host(State(app): Shared, request: Request, next: Next) -> Response {
+    let host = request.headers().get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+    let known = host.rsplit_once(':').is_some_and(|(name, port)| loopback(name) && port == app.port.to_string());
+    if !known {
+        return fail(StatusCode::FORBIDDEN, "запрос пришёл не на петлевой адрес демона");
+    }
+    next.run(request).await
+}
+
+/// Изменяющий запрос к маршрутам ядра и пакетов: своя страница и токен сеанса.
+fn guard_write(app: &App, method: &Method, headers: &HeaderMap) -> Result<(), Response> {
+    if matches!(*method, Method::GET | Method::HEAD) {
+        return Ok(());
+    }
+    if !own_origin(headers, app.port) {
+        return Err(fail(StatusCode::FORBIDDEN, "запрос пришёл с чужой страницы"));
+    }
+    let sent = headers.get(SESSION_HEADER).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    if !same(sent, &app.token) {
+        return Err(fail(StatusCode::FORBIDDEN, format!("нет токена сеанса: заголовок {SESSION_HEADER}, значение даёт GET /api/kernel/session")));
+    }
+    Ok(())
+}
+
+async fn guard_kernel(State(app): Shared, request: Request, next: Next) -> Response {
+    match guard_write(&app, request.method(), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal,
+    }
+}
+
+/// Токен сеанса. Чужая страница ответ не прочтёт: заголовков CORS сервер не ставит.
+async fn session(State(app): Shared, headers: HeaderMap) -> Response {
+    let cross_site = headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none");
+    if cross_site || !own_origin(&headers, app.port) {
+        return fail(StatusCode::FORBIDDEN, "запрос пришёл с чужой страницы");
+    }
+    ([("cache-control", "no-store")], axum::Json(json!({ "token": app.token }))).into_response()
+}
+
+fn connections_view(kernel: &Kernel) -> Result<Value> {
+    let file = kernel.connections()?;
+    let connections: Vec<Value> = file
+        .connections
+        .iter()
+        .map(|(name, connection)| {
+            let token = match &connection.token {
+                None => json!({ "kind": "none" }),
+                Some(TokenSource::Env(variable)) => json!({ "kind": "env", "variable": variable }),
+                Some(TokenSource::Keychain { service, .. }) => json!({ "kind": "keychain", "service": service }),
+            };
+            json!({ "name": name, "hosts": connection.approved_hosts, "token": token, "packages": connection.packages, "check": connection.check.is_some() })
+        })
+        .collect();
+    // Пакеты, для которых подключение можно создать: работающие и с описанием интеграции.
+    let snapshot = kernel.snapshot()?;
+    let available: Vec<Value> = snapshot
+        .entries
+        .values()
+        .filter(|entry| entry.status == Status::Active)
+        .filter_map(|entry| {
+            let name = entry.package.name();
+            let integration = kernel.integration(name).ok()?;
+            Some(json!({ "package": name, "service": integration.service, "hosts": integration.hosts, "check": integration.check.is_some() }))
+        })
+        .collect();
+    Ok(json!({ "connections": connections, "available": available }))
+}
+
+async fn list_connections(State(app): Shared) -> Response {
+    match connections_view(&app.kernel) {
+        Ok(view) => axum::Json(view).into_response(),
+        Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewConnection {
+    package: String,
+    /// Адреса, которые пользователь видел и одобрил на экране.
+    hosts: Vec<String>,
+    /// Токен: ядро кладёт его в хранилище ОС и больше никому не отдаёт.
+    token: Option<String>,
+    /// Имя переменной окружения с токеном — вместо токена.
+    env: Option<String>,
+    #[serde(default = "yes")]
+    check: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn create_connection(State(app): Shared, axum::Json(new): axum::Json<NewConnection>) -> Response {
+    let integration = match app.kernel.integration(&new.package) {
+        Ok(integration) => integration,
+        Err(error) => return fail(StatusCode::NOT_FOUND, format!("{error:#}")),
+    };
+    // Согласие дано на показанные адреса: если пакет за это время сменил список, согласие не годится.
+    if new.hosts != integration.hosts {
+        return fail(StatusCode::CONFLICT, format!("пакет «{}» просит адреса {}, а одобрены {}. Обновите страницу", new.package, integration.hosts.join(", "), new.hosts.join(", ")));
+    }
+    let input = match (new.token, new.env) {
+        (Some(_), Some(_)) => return fail(StatusCode::BAD_REQUEST, "задайте либо токен, либо переменную окружения"),
+        (Some(token), None) if token.trim().is_empty() => return fail(StatusCode::BAD_REQUEST, "токен пуст"),
+        (Some(token), None) => TokenInput::Secret(token.trim().to_string()),
+        (None, Some(variable)) => TokenInput::Env(variable),
+        (None, None) => TokenInput::Keep,
+    };
+    match app.kernel.connect(&new.package, input, new.check).await {
+        Ok(name) => (StatusCode::CREATED, axum::Json(json!({ "name": name }))).into_response(),
+        Err(error) => fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")),
+    }
+}
+
+async fn check_connection(State(app): Shared, Path(name): Path<String>) -> Response {
+    match app.kernel.check_connection(&name).await {
+        Ok(()) => axum::Json(json!({ "ok": true })).into_response(),
+        Err(error) => axum::Json(json!({ "ok": false, "error": format!("{error:#}") })).into_response(),
+    }
+}
+
+async fn remove_connection(State(app): Shared, Path(name): Path<String>) -> Response {
+    match app.kernel.disconnect(&name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(StatusCode::NOT_FOUND, format!("{error:#}")),
+    }
+}
+
+fn pairs(headers: &HeaderMap, skip: &[&str]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(name, _)| !skip.contains(&name.as_str()))
+        .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_string())))
+        .collect()
+}
+
+/// Endpoint пакета: `/api/packages/<пакет>/<имя>[/<путь>]`.
+async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let parts: Vec<&str> = parts.split('/').collect();
+    let [package, name, rest @ ..] = parts.as_slice() else { return forward(&app, method, uri, headers, body).await };
+    if let Err(refusal) = guard_write(&app, &method, &headers) {
+        return refusal;
+    }
+    if let Err(error) = app.kernel.target(package, PartKind::Endpoint, name) {
+        return fail(StatusCode::NOT_FOUND, format!("{error:#}"));
+    }
+    // Пакет не видит ни токена сеанса, ни куки и авторизации страницы.
+    let request = WebRequest {
+        method: method.to_string(),
+        path: rest.join("/"),
+        query: uri.query().unwrap_or_default().to_string(),
+        headers: pairs(&headers, &["cookie", "authorization", SESSION_HEADER, "host"]),
+        body: body.to_vec(),
+    };
+    let answer = match app.sandbox.endpoint(package, name, &request).await {
+        Ok(answer) => answer,
+        Err(error) => return fail(StatusCode::BAD_GATEWAY, format!("{error:#}")),
+    };
+    let mut response = Response::new(Body::from(answer.body));
+    *response.status_mut() = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    for (name, value) in answer.headers {
+        let name = name.to_ascii_lowercase();
+        if HOP_HEADERS.contains(&name.as_str()) || name == "set-cookie" {
+            continue;
+        }
+        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            response.headers_mut().append(name, value);
+        }
+    }
+    // Ответ пакета не исполняется как страница интерфейса: без скриптов и со своим пустым источником.
+    response.headers_mut().insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    response.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
+}
+
+/// Всё, чего передний сервер не знает, уходит серверу на Node. Ответ идёт потоком: SSE не копится.
+async fn forward(app: &App, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(upstream) = &app.upstream else { return fail(StatusCode::NOT_FOUND, "этот маршрут исполняет сервер на Node, а он не запущен") };
+    let target = format!("{upstream}{}", uri.path_and_query().map(|path| path.as_str()).unwrap_or("/"));
+    let mut request = app.client.request(method, target).body(body);
+    for (name, value) in &headers {
+        if !HOP_HEADERS.contains(&name.as_str()) && name.as_str() != SESSION_HEADER {
+            request = request.header(name, value);
+        }
+    }
+    let answer = match request.send().await {
+        Ok(answer) => answer,
+        Err(error) => return fail(StatusCode::BAD_GATEWAY, format!("сервер на Node не отвечает: {error}")),
+    };
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = answer.status();
+    for (name, value) in answer.headers() {
+        if !HOP_HEADERS.contains(&name.as_str()) {
+            response.headers_mut().append(name, value.clone());
+        }
+    }
+    *response.body_mut() = Body::from_stream(answer.bytes_stream());
+    response
+}
+
+async fn forward_any(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    forward(&app, method, uri, headers, body).await
+}
+
+/// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
+pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Result<Router> {
+    let app = Arc::new(App {
+        sandbox: Sandbox::new(kernel.clone())?,
+        kernel,
+        upstream: upstream.map(|address| address.trim_end_matches('/').to_string()),
+        // Перенаправления отдаются браузеру как есть, срока у запроса нет: поток событий живёт часами.
+        client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().build().context("клиент пересылки")?,
+        token: session_token()?,
+        port,
+    });
+    let kernel_routes = Router::new()
+        .route("/session", get(session))
+        .route("/connections", get(list_connections).post(create_connection))
+        .route("/connections/{name}", delete(remove_connection))
+        .route("/connections/{name}/check", post(check_connection))
+        .layer(middleware::from_fn_with_state(app.clone(), guard_kernel));
+    Ok(Router::new()
+        .nest("/api/kernel", kernel_routes)
+        .route("/api/packages/{*parts}", any(package_endpoint))
+        .fallback(forward_any)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(app.clone(), guard_host))
+        .with_state(app))
+}
+
+/// Слушать до остановки процесса.
+pub async fn serve(listener: TcpListener, kernel: Arc<Kernel>, upstream: Option<String>) -> Result<()> {
+    let port = listener.local_addr()?.port();
+    axum::serve(listener, router(kernel, upstream, port)?).await.context("сервер остановился")
+}
