@@ -131,6 +131,15 @@ fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome 
     let mut source = None;
     if let Ok(text) = fs::read_to_string(scenario.join("resume")) {
         fs::write(home.join("second"), "").unwrap();
+        // Сценарий с файлом `decide` отвечает между заходами на каждое ожидание первого прогона:
+        // его процесса уже нет, и решение применит возобновление.
+        if let Ok(decision) = fs::read_to_string(scenario.join("decide")) {
+            let events = fs::read_to_string(run_dir.join("events.ndjson")).unwrap_or_default();
+            for event in events.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).filter(|event| event["kind"] == "decision.awaiting") {
+                fs::create_dir_all(run_dir.join("decisions")).unwrap();
+                fs::write(run_dir.join("decisions").join(format!("{}.json", event["wait_id"].as_str().unwrap_or_default())), &decision).unwrap();
+            }
+        }
         let first = run_dir.file_name().unwrap().to_string_lossy().to_string();
         output = Command::new(&executor[0]).args(&executor[1..]).arg("resume").args(text.lines()).arg(&first).current_dir(&project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", &home).env("LANG", "C.UTF-8").output().unwrap();
         console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

@@ -36,6 +36,52 @@ pub(crate) fn unsupported(fields: &Value) -> Option<&'static str> {
     outcomes_of(fields).values().any(|outcome| outcome["effect"] == "restart").then_some("исход restart у шага decision")
 }
 
+/// Запись решения по форме: объект с `outcome` и необязательными `reason`, `restart_from` — строками.
+fn well_formed(raw: &Value) -> bool {
+    raw.as_object().is_some_and(|fields| fields.get("outcome").is_some_and(Value::is_string) && fields.keys().all(|key| matches!(key.as_str(), "outcome" | "reason" | "restart_from")) && fields.values().all(Value::is_string))
+}
+
+/// Решение исходного прогона, ждущее применения в новом: человек ответил прогону, чей процесс уже не жил.
+pub(crate) struct Carried {
+    pub job: String,
+    pub step: String,
+    /// Прогон, которому решение было записано.
+    pub source: String,
+    pub wait_id: String,
+    pub record: Value,
+}
+
+/// Неприменённые решения исходного прогона: записи на диске и решения, перенесённые в него самого, —
+/// иначе цепочка из двух возобновлений теряла бы решение на втором звене.
+pub(crate) fn collect_pending(source_dir: &std::path::Path, source_run_id: &str) -> Result<Vec<Carried>> {
+    let mut awaiting: indexmap::IndexMap<String, (String, String)> = indexmap::IndexMap::new();
+    let mut pending: indexmap::IndexMap<String, Carried> = indexmap::IndexMap::new();
+    let text = |event: &Value, key: &str| event[key].as_str().unwrap_or_default().to_string();
+    for event in fs::read_to_string(source_dir.join("events.ndjson"))?.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        let key = format!("{}/{}", text(&event, "job"), text(&event, "step"));
+        match event["kind"].as_str() {
+            Some("decision.awaiting") => drop(awaiting.insert(text(&event, "wait_id"), (text(&event, "job"), text(&event, "step")))),
+            Some("decision.carried") => {
+                let record: Map<String, Value> = ["outcome", "reason", "restart_from"].into_iter().filter_map(|field| Some((field.to_string(), event.get(field)?.clone()))).collect();
+                pending.insert(key, Carried { job: text(&event, "job"), step: text(&event, "step"), source: text(&event, "source"), wait_id: text(&event, "wait_id"), record: Value::Object(record) });
+            }
+            Some("decision.applied") => {
+                awaiting.shift_remove(&text(&event, "wait_id"));
+                pending.shift_remove(&key);
+            }
+            _ => {}
+        }
+    }
+    // Запись на диске сильнее перенесённой: она свежее и адресована ожиданию самого исходного прогона.
+    for (wait_id, (job, step)) in awaiting {
+        let record = fs::read_to_string(source_dir.join("decisions").join(format!("{wait_id}.json"))).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(well_formed);
+        if let Some(record) = record {
+            pending.insert(format!("{job}/{step}"), Carried { job, step, source: source_run_id.to_string(), wait_id, record });
+        }
+    }
+    Ok(pending.into_values().collect())
+}
+
 /// Предложенное решение, проверенное по перечню ожидания; отказ — текстом для события.
 fn validate(outcomes: &Map<String, Value>, outcome: &str, reason: Option<&str>) -> Result<Value, String> {
     burnex_journal::decision::validate(outcomes, Proposed { outcome, reason, restart_from: None }, None).map_err(|refusal| refusal.message)
@@ -77,16 +123,23 @@ impl Engine<'_> {
         // Отказанное содержимое файла не разбирается повторно, пока его не сменят.
         let mut refused: Option<String> = None;
         let mut expiry_refused = false;
+        // Решение, перенесённое возобновлением, — первым же тактом и один раз: следующая итерация спрашивает заново.
+        let mut carried = self.state().carried_decisions.remove(&format!("{job_id}/{step_id}"));
         let decided: Option<(Value, &str)> = loop {
             if self.canceled() {
                 break None;
+            }
+            if let Some((record, source)) = carried.take() {
+                match validate(&outcomes, record["outcome"].as_str().unwrap_or_default(), record["reason"].as_str()) {
+                    Ok(decision) => break Some((decision, "user")),
+                    Err(detail) => refuse(format!("решение, перенесённое из прогона {}, не применено: {detail}", burnex_journal::short_run_id(&source)))?,
+                }
             }
             if let Ok(text) = fs::read_to_string(&file)
                 && refused.as_deref() != Some(&text)
             {
                 let proposed = serde_json::from_str::<Value>(&text).map_err(|error| format!("{name} нечитаем: {error}")).and_then(|raw| {
-                    let fields = raw.as_object().filter(|fields| fields.keys().all(|key| matches!(key.as_str(), "outcome" | "reason" | "restart_from")) && fields.values().all(Value::is_string));
-                    match fields.and_then(|fields| fields.get("outcome")).and_then(Value::as_str) {
+                    match raw["outcome"].as_str().filter(|_| well_formed(&raw)) {
                         Some(outcome) => validate(&outcomes, outcome, raw["reason"].as_str()),
                         None => Err(format!("{name} не по форме: нужен объект с полем outcome и необязательными reason, restart_from — строками")),
                     }

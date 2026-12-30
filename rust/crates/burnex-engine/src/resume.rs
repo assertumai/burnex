@@ -164,10 +164,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
     for item in &pipeline.jobs {
-        // Решение, не применённое прошлым прогоном, движок переносит в новый; исполнитель этого не умеет.
-        if item.steps.iter().any(|step| matches!(step.body, StepBody::Plugin { .. })) {
-            return job("есть шаг decision", item);
-        }
         // Работа с общей сессией повторяется целиком, и её until идёт с первой итерации; пошаговый перенос внутри until исполнитель не ведёт.
         if item.until.is_some() && item.session != "shared" {
             return job("работа объявляет until без общей сессии", item);

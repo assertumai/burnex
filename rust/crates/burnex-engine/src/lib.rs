@@ -29,7 +29,7 @@ mod usage;
 mod wait;
 mod workspace;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -306,6 +306,8 @@ pub(crate) struct State<'a> {
     pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
+    /// Решения, перенесённые из исходного прогона: «работа/шаг» → запись решения и прогон, которому она писалась.
+    pub carried_decisions: HashMap<String, (Value, String)>,
     /// Отрезки ожидания решения и сна до сброса окна лимита: в бюджет времени они не входят.
     pub waits: Vec<(Instant, Instant)>,
     /// Отрезки сна до сброса окна лимита: их объединение ограничено пределом `defaults.max_wait`.
@@ -685,7 +687,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -773,6 +775,23 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
                 }
                 burnex_lanes::live::copy_tree(&entry.path(), &engine.run_dir.join(&name))?;
                 engine.event(json!({ "kind": "run_dir.carried", "path": name.to_string_lossy(), "source": plan.source_run_id }))?;
+            }
+            Ok(())
+        })?;
+    }
+    // Неприменённое решение исходного прогона получит шаг `decision` первым же тактом ожидания,
+    // вместо второго вопроса тому же человеку. Без переноса прогон спросит заново — хуже, но не неверно.
+    if let Some(plan) = options.resume {
+        engine.bookkeep_run("перенос неприменённых решений", || {
+            for entry in decision::collect_pending(&plan.source_dir, &plan.source_run_id)? {
+                let mut event = json!({ "kind": "decision.carried", "wait_id": entry.wait_id, "job": entry.job, "step": entry.step, "source": entry.source, "outcome": entry.record["outcome"] });
+                for field in ["reason", "restart_from"] {
+                    if let Some(value) = entry.record.get(field) {
+                        event[field] = value.clone();
+                    }
+                }
+                engine.state().carried_decisions.insert(format!("{}/{}", entry.job, entry.step), (entry.record, entry.source));
+                engine.event(event)?;
             }
             Ok(())
         })?;
