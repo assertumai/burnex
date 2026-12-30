@@ -1,12 +1,13 @@
 //! Контекст шага агента: файлы и тексты, которые движок кладёт в запрос перед словами шага.
-//! Перенос `domain/context/assemble.ts` без записей знания, `item_refs` и контекста профиля.
+//! Перенос `domain/context/assemble.ts`.
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, bail};
 use burnex_base::units::format_tokens;
-use burnex_document::model::ContextEntry;
+use burnex_document::model::{ContextEntry, KnowledgeSelector};
+use burnex_knowledge::{KnowledgeSource, Selector};
 use serde_json::{Value, json};
 
 /// Что собрать.
@@ -22,6 +23,8 @@ pub(crate) struct Sources<'a> {
     pub max_tokens: f64,
     /// Предел выдержки движка, когда она есть в контексте.
     pub note_max_tokens: Option<f64>,
+    /// Источник знания работы, если практика памяти объявлена.
+    pub knowledge: Option<&'a dyn KnowledgeSource>,
 }
 
 /// Собранный контекст: текст для запроса и записи отчёта `context.json`.
@@ -44,6 +47,8 @@ struct Item {
     origins: Vec<String>,
     /// Путь файла; у текста его нет.
     path: Option<String>,
+    /// Идентификатор единицы знания, если запись пришла от источника: отчёт называет её им.
+    knowledge_id: Option<String>,
     content: String,
     tokens: f64,
     pinned: bool,
@@ -193,6 +198,69 @@ fn item_ref_paths(record: &str, workspace: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
+/// Повторное объявление записи: уровень дописывается, способ передачи поднимается только более сильным объявлением.
+fn merge(existing: &mut Item, origin: &str, mode: &str, inline_threshold: f64) {
+    if !existing.origins.iter().any(|known| known == origin) {
+        existing.origins.push(origin.to_string());
+    }
+    let declared = strength(mode, existing.tokens, inline_threshold);
+    if declared > if existing.inline { 1 + u8::from(existing.pinned) } else { 0 } {
+        existing.pinned = declared == 2;
+        existing.inline = declared != 0;
+    }
+}
+
+/// Путь относительно рабочего дерева; путь вне его называется как есть.
+fn relative_to(path: &Path, workspace: &Path) -> String {
+    path.strip_prefix(workspace).ok().filter(|rest| !rest.as_os_str().is_empty()).map_or_else(|| path.to_string_lossy().into_owned(), |rest| rest.to_string_lossy().replace('\\', "/"))
+}
+
+/// Отказ источника знания словами движка: одно сообщение, без подсказки.
+fn worded(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<burnex_base::Fault>() {
+        Some(fault) => anyhow::anyhow!("{}", fault.message),
+        None => error,
+    }
+}
+
+/// Запись знания: отобранное источником проходит запрет, порог вставки, общий предел и склейку,
+/// как файловая запись. `context_exclude` к знанию не применяется: он исключает пути, а знание объявлено селектором.
+fn knowledge(selector: &KnowledgeSelector, budget: Option<f64>, origin: &str, sources: &Sources, items: &mut Vec<Item>, denied_keys: &mut HashSet<PathBuf>, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<()> {
+    let Some(source) = sources.knowledge else { bail!("Запись контекста knowledge объявлена без источника знания") };
+    let selector = match selector {
+        KnowledgeSelector::Index => Selector::Index,
+        KnowledgeSelector::Scope { scope } => Selector::Scope { scope: scope.clone(), budget },
+        KnowledgeSelector::Id { id } => Selector::Id { id: id.clone(), budget },
+    };
+    for entry in source.select(&selector).map_err(worded)? {
+        let Some(path) = &entry.path else {
+            // Знание без файла склеивается по идентификатору: оглавление, объявленное на двух уровнях, уходит агенту один раз.
+            if let Some(existing) = items.iter_mut().find(|item| item.path.is_none() && item.knowledge_id.as_deref() == Some(entry.id.as_str())) {
+                merge(existing, origin, "auto", sources.inline_threshold);
+                continue;
+            }
+            items.push(Item { origin: origin.to_string(), origins: vec![origin.to_string()], path: None, knowledge_id: Some(entry.id), content: entry.text.unwrap_or_default(), tokens: entry.tokens, pinned: true, inline: true });
+            continue;
+        };
+        let absolute = normalize(&sources.workspace.join(path));
+        let relative = relative_to(&absolute, sources.workspace);
+        if let Some(pattern) = matching(&relative, sources.deny) {
+            if denied_keys.insert(absolute.clone()) {
+                note(Note::Denied(&relative, pattern))?;
+            }
+            continue;
+        }
+        if let Some(existing) = items.iter_mut().find(|item| item.path.as_deref() == Some(relative.as_str())) {
+            merge(existing, origin, "auto", sources.inline_threshold);
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&absolute) else { bail!("Источник знания назвал нечитаемый файл: {relative}") };
+        let tokens = estimate_tokens(&content);
+        items.push(Item { origin: origin.to_string(), origins: vec![origin.to_string()], path: Some(relative), knowledge_id: Some(entry.id), content, tokens, pinned: false, inline: tokens <= sources.inline_threshold });
+    }
+    Ok(())
+}
+
 pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<Assembled> {
     let mut items: Vec<Item> = Vec::new();
     let mut denied_keys: HashSet<PathBuf> = HashSet::new();
@@ -200,13 +268,13 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
         if items.iter().any(|item| item.path.as_deref() == Some(path.as_str())) {
             continue;
         }
-        items.push(Item { origin: "upstream".to_string(), origins: vec!["upstream".to_string()], path: Some(path.clone()), content: content.clone(), tokens: estimate_tokens(content), pinned: false, inline: true });
+        items.push(Item { origin: "upstream".to_string(), origins: vec!["upstream".to_string()], path: Some(path.clone()), knowledge_id: None, content: content.clone(), tokens: estimate_tokens(content), pinned: false, inline: true });
     }
     for (origin, entries) in &sources.levels {
         for entry in *entries {
             let (paths, mode) = match entry {
                 ContextEntry::Text { text } => {
-                    items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: None, content: text.clone(), tokens: estimate_tokens(text), pinned: true, inline: true });
+                    items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: None, knowledge_id: None, content: text.clone(), tokens: estimate_tokens(text), pinned: true, inline: true });
                     continue;
                 }
                 ContextEntry::Path { path: pattern, mode, required } => {
@@ -218,11 +286,14 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                 }
                 // Каждый путь записи пункта идёт дальше, как файл записи `path`.
                 ContextEntry::ItemRefs { path, mode } => (item_ref_paths(path, sources.workspace)?, mode.as_str()),
-                ContextEntry::Knowledge { .. } => bail!("запись контекста этого вида исполнитель не собирает"),
+                ContextEntry::Knowledge { selector, budget } => {
+                    knowledge(selector, budget.map(|budget| budget.0), origin, sources, &mut items, &mut denied_keys, note)?;
+                    continue;
+                }
             };
             for path in paths {
                 // Путь вне рабочего дерева называется как есть.
-                let relative = path.strip_prefix(sources.workspace).ok().filter(|rest| !rest.as_os_str().is_empty()).map_or_else(|| path.to_string_lossy().into_owned(), |rest| rest.to_string_lossy().replace('\\', "/"));
+                let relative = relative_to(&path, sources.workspace);
                 if let Some(pattern) = matching(&relative, sources.deny) {
                     if denied_keys.insert(path.clone()) {
                         note(Note::Denied(&relative, pattern))?;
@@ -235,20 +306,13 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                 }
                 // Файл, объявленный на нескольких уровнях, входит один раз, по самому сильному объявлению.
                 if let Some(existing) = items.iter_mut().find(|item| item.path.as_deref() == Some(relative.as_str())) {
-                    if !existing.origins.contains(origin) {
-                        existing.origins.push(origin.clone());
-                    }
-                    let declared = strength(mode, existing.tokens, sources.inline_threshold);
-                    if declared > if existing.inline { 1 + u8::from(existing.pinned) } else { 0 } {
-                        existing.pinned = declared == 2;
-                        existing.inline = declared != 0;
-                    }
+                    merge(existing, origin, mode, sources.inline_threshold);
                     continue;
                 }
                 let Ok(content) = std::fs::read_to_string(&path) else { bail!("Не удалось прочитать файл контекста: {relative}") };
                 let tokens = estimate_tokens(&content);
                 let declared = strength(mode, tokens, sources.inline_threshold);
-                items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: Some(relative), content, tokens, pinned: declared == 2, inline: declared != 0 });
+                items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: Some(relative), knowledge_id: None, content, tokens, pinned: declared == 2, inline: declared != 0 });
             }
         }
     }
@@ -296,7 +360,10 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
     let entries = items
         .iter()
         .map(|item| {
-            let mut entry = json!({ "origin": item.origin, "kind": if item.path.is_some() { "path" } else { "text" } });
+            let mut entry = json!({ "origin": item.origin, "kind": if item.knowledge_id.is_some() { "knowledge" } else if item.path.is_some() { "path" } else { "text" } });
+            if let Some(id) = &item.knowledge_id {
+                entry["id"] = json!(id);
+            }
             if let Some(path) = &item.path {
                 entry["path"] = json!(path);
             }

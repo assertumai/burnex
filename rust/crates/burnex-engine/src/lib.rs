@@ -240,8 +240,7 @@ fn uncollectable(entries: &[burnex_document::model::ContextEntry], late: bool) -
         ContextEntry::Text { .. } => None,
         ContextEntry::Path { path, .. } if Some(if late { without_late(path) } else { path.clone() }).is_some_and(|path| context::is_pattern(&path) && path.contains(['[', '{'])) => Some("шаблон контекста со скобками"),
         ContextEntry::Path { .. } => None,
-        ContextEntry::Knowledge { .. } => Some("запись знания в контексте"),
-        ContextEntry::ItemRefs { .. } => None,
+        ContextEntry::Knowledge { .. } | ContextEntry::ItemRefs { .. } => None,
     })
 }
 
@@ -387,6 +386,11 @@ impl<'a> Engine<'a> {
         let elapsed = self.started.elapsed().as_secs();
         let line = format!("+{}:{:02}:{:02}  {text}", elapsed / 3600, elapsed / 60 % 60, elapsed % 60);
         (self.state().progress)(&line);
+    }
+
+    /// Источник знания по дереву работы, если практика памяти объявлена.
+    pub(crate) fn knowledge_source(&self, root: &Path) -> Result<Option<Box<dyn burnex_knowledge::KnowledgeSource>>> {
+        burnex_knowledge::create_knowledge_source(&self.pipeline.knowledge, &root.to_string_lossy(), self.config.project.spec.dir.as_deref(), None).map_err(|fault| anyhow::anyhow!("{}", fault.message))
     }
 
     /// Изменить запись работы.

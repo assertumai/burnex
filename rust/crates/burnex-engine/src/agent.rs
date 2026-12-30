@@ -364,6 +364,8 @@ impl Engine<'_> {
         let timeout = Duration::from_millis(common.timeout_ms.0 as u64);
         let bounded = common.expect.iter().any(|predicate| matches!(predicate, burnex_document::model::Predicate::ChangedOnly { .. }));
 
+        // Источник знания работы: отбор идёт по её дереву, а не по каталогу запуска.
+        let knowledge = self.knowledge_source(&run.cwd)?;
         let max = (common.attempts.max.0 as u32).max(1);
         let mut attempts: Vec<Value> = Vec::new();
         let (mut status, mut reason, mut cause) = ("failed", None::<String>, "expect_failed");
@@ -422,7 +424,7 @@ impl Engine<'_> {
             } else {
                 Vec::new()
             };
-            let sources = context::Sources { workspace: &run.cwd, levels, upstream, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0, note_max_tokens: iteration_note.as_ref().map(|_| limits.note_max_tokens.0) };
+            let sources = context::Sources { workspace: &run.cwd, levels, upstream, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0, note_max_tokens: iteration_note.as_ref().map(|_| limits.note_max_tokens.0), knowledge: knowledge.as_deref() };
             let mut note = |note: context::Note| match note {
                 context::Note::Denied(path, pattern) => self.event(json!({ "kind": "context.denied", "job": job_id, "step": step_id, "path": path, "pattern": pattern })),
                 context::Note::Downgraded(path, tokens) => self.event(json!({ "kind": "context.downgraded", "job": job_id, "step": step_id, "path": path, "tokens": Num(tokens) })),

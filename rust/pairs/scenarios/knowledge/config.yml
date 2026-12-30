@@ -1,0 +1,10 @@
+version: 1
+project:
+  knowledge:
+    provider: fs
+    dir: knowledge
+context:
+  inline_threshold: 200
+  max_tokens: 6k
+  deny:
+    - "knowledge/hidden.md"

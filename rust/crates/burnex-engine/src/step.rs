@@ -35,8 +35,8 @@ pub(crate) struct StepDone {
 /// Умеет ли исполнитель эту проверку.
 pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
     match predicate {
-        // Память проекта и судья — дело шагов агентов.
-        Predicate::KnowledgeValid | Predicate::Judge { .. } => false,
+        // Судья — дело шагов агентов.
+        Predicate::Judge { .. } => false,
         Predicate::Matches { pattern } | Predicate::NotMatches { pattern } => compile(pattern).is_some(),
         _ => true,
     }
@@ -784,7 +784,27 @@ impl Engine<'_> {
                         verdict("script", code == Some(0), json!(path), &|| told().unwrap_or_else(|| format!("код возврата {}", code.map_or_else(|| "нет".to_string(), |code| code.to_string()))))
                     }
                 },
-                Predicate::KnowledgeValid | Predicate::Judge { .. } => bail!("проверка не поддержана исполнителем"),
+                // Целостность памяти: шаг валит только красное нарушение, жёлтое видно в подробности.
+                Predicate::KnowledgeValid => match self.knowledge_source(cwd)? {
+                    None => json!({ "predicate": "knowledge_valid", "passed": true, "hard": false, "detail": "не вычислен: практика памяти не объявлена" }),
+                    Some(source) => {
+                        let verdict = source.check(false)?;
+                        let describe = |level: burnex_knowledge::Level| {
+                            let found: Vec<String> = verdict.problems.iter().filter(|problem| problem.level == level).map(|problem| format!("{}: {}", problem.id.as_ref().map_or_else(|| problem.kind.clone(), |id| format!("{id} ({})", problem.kind)), problem.detail)).collect();
+                            (found.len(), found.join("; "))
+                        };
+                        let ((red, red_detail), (yellow, yellow_detail)) = (describe(burnex_knowledge::Level::Red), describe(burnex_knowledge::Level::Yellow));
+                        let mut result = json!({ "predicate": "knowledge_valid", "passed": red == 0, "hard": true, "expected": "память без красных нарушений" });
+                        if red > 0 {
+                            result["actual"] = json!(red);
+                            result["detail"] = json!(red_detail);
+                        } else if yellow > 0 {
+                            result["detail"] = json!(format!("устаревает: {yellow_detail}"));
+                        }
+                        result
+                    }
+                },
+                Predicate::Judge { .. } => bail!("проверка не поддержана исполнителем"),
             });
         }
         Ok(results)
