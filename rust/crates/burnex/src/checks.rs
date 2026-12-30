@@ -27,7 +27,8 @@ pub enum Call {
     Run { target: Option<String>, inputs: Map<String, Value>, strict: bool },
     /// Возобновление прогона, который вёл исполнитель на Rust: прогон Node возобновляет Node.
     Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
-    Config { flags: Vec<(String, Value)> },
+    /// `pipeline` — раскрыть пайплайн и показать агента, модель и effort каждого шага.
+    Config { flags: Vec<(String, Value)>, pipeline: Option<String> },
     Schema { out: Option<String> },
 }
 
@@ -37,6 +38,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let mut inputs = Map::new();
     let mut flags = Vec::new();
     let mut out = None;
+    let mut pipeline = None;
     let (mut from, mut dry_run) = (None, false);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -59,6 +61,14 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
                 inputs.insert(key.to_string(), Value::String(text.to_string()));
             }
             ("config", "model" | "agent") => flags.push((format!("defaults.{name}"), Value::String(value()?))),
+            // Адрес `burnex:имя` и `пакет:имя` разрешает движок.
+            ("config", "pipeline") => {
+                let target = value()?;
+                if target.contains(':') && !target.contains('/') {
+                    return None;
+                }
+                pipeline = Some(target);
+            }
             ("schema", "out") => out = Some(value()?),
             _ => return None,
         }
@@ -78,7 +88,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
             if command == "run" { Call::Run { target, inputs, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust") } } else { Call::Lint { target, inputs } }
         }
         "resume" => Call::Resume { run: positional.next(), inputs, from, dry_run },
-        "config" => Call::Config { flags },
+        "config" => Call::Config { flags, pipeline },
         "schema" => Call::Schema { out },
         _ => return None,
     };
@@ -158,6 +168,11 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
 
 fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
     if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Ok(burnex_home.join("runs")) } else { Ok(resolved.runs_root()?) }
+}
+
+fn refuse_at(fault: burnex_base::Fault) -> i32 {
+    print(&Diagnostic { severity: Severity::Error, message: fault.message, file: fault.file, at: fault.at, hint: fault.hint });
+    CONFIG_ERROR
 }
 
 fn refuse(message: String, hint: Option<String>) -> i32 {
@@ -337,7 +352,7 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
     let cwd = std::env::current_dir()?;
     let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let flags = match &call {
-        Call::Config { flags } => flags.clone(),
+        Call::Config { flags, .. } => flags.clone(),
         _ => Vec::new(),
     };
     let options = ResolveOptions { cwd: cwd.clone(), home: user_home.clone(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() };
@@ -363,8 +378,18 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { return Ok(None) };
             resume_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, run.as_deref(), (&inputs, from.as_deref(), dry_run))
         }
-        Call::Config { .. } => {
+        Call::Config { pipeline, .. } => {
+            let Some(target) = pipeline else {
+                config_report(&resolved).iter().for_each(|line| println!("{line}"));
+                return Ok(Some(0));
+            };
+            let Some(engine_root) = engine_root(node_bin) else { return Ok(None) };
             config_report(&resolved).iter().for_each(|line| println!("{line}"));
+            let place = burnex_project::Place { burnex_home: burnex_home.to_path_buf(), user_home, engine_root };
+            match burnex_project::config_agents::agents_report(&place, &resolved, &cwd, &target) {
+                Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+                Err(fault) => return Ok(Some(refuse_at(fault))),
+            }
             Ok(Some(0))
         }
         Call::Schema { out } => schema(&cwd, out).map(Some),
@@ -384,12 +409,13 @@ mod tests {
         assert!(matches!(parse("lint", &words(&[])), Some(Call::Lint { target: None, .. })));
         assert!(matches!(parse("lint", &words(&["a.yml", "--input", "who=все", "--input=n=1"])), Some(Call::Lint { target: Some(_), inputs }) if inputs.len() == 2));
         assert!(matches!(parse("lint", &words(&["./dir:x/a.yml"])), Some(Call::Lint { .. })));
-        assert!(matches!(parse("config", &words(&["--model", "opus"])), Some(Call::Config { flags }) if flags[0].0 == "defaults.model"));
+        assert!(matches!(parse("config", &words(&["--model", "opus"])), Some(Call::Config { flags, pipeline: None }) if flags[0].0 == "defaults.model"));
+        assert!(matches!(parse("config", &words(&["--pipeline", "a.yml"])), Some(Call::Config { pipeline: Some(_), .. })));
         assert!(matches!(parse("schema", &words(&["--out=dir"])), Some(Call::Schema { out: Some(_) })));
         // Прогон по умолчанию берёт исполнитель на Rust.
         assert!(matches!(parse("run", &words(&["a.yml"])), Some(Call::Run { target: Some(_), .. })));
         // Адрес пакета, раскрытие пайплайна в отчёте, справка и лишние слова — движку.
-        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "a.yml"]), ("schema", vec!["лишнее"]), ("run", vec!["burnex:feature"]), ("run", vec!["--help"]), ("status", vec![])] {
+        for (command, args) in [("lint", vec!["burnex:feature"]), ("lint", vec!["a.yml", "b.yml"]), ("lint", vec!["--help"]), ("lint", vec!["--input", "без-знака"]), ("config", vec!["--pipeline", "burnex:feature"]), ("schema", vec!["лишнее"]), ("run", vec!["burnex:feature"]), ("run", vec!["--help"]), ("status", vec![])] {
             assert!(parse(command, &words(&args)).is_none(), "{command} {args:?}");
         }
     }
