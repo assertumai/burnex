@@ -1,0 +1,812 @@
+{
+ "command": "changed-files",
+ "cases": [
+  {
+   "name": "две страницы",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": [
+      {
+       "filename": "src/file000.rs",
+       "status": "modified",
+       "additions": 0,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file001.rs",
+       "status": "modified",
+       "additions": 1,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file002.rs",
+       "status": "modified",
+       "additions": 2,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file003.rs",
+       "status": "modified",
+       "additions": 3,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file004.rs",
+       "status": "modified",
+       "additions": 4,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file005.rs",
+       "status": "modified",
+       "additions": 5,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file006.rs",
+       "status": "modified",
+       "additions": 6,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file007.rs",
+       "status": "modified",
+       "additions": 7,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file008.rs",
+       "status": "modified",
+       "additions": 8,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file009.rs",
+       "status": "modified",
+       "additions": 9,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file010.rs",
+       "status": "modified",
+       "additions": 10,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file011.rs",
+       "status": "modified",
+       "additions": 11,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file012.rs",
+       "status": "modified",
+       "additions": 12,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file013.rs",
+       "status": "modified",
+       "additions": 13,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file014.rs",
+       "status": "modified",
+       "additions": 14,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file015.rs",
+       "status": "modified",
+       "additions": 15,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file016.rs",
+       "status": "modified",
+       "additions": 16,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file017.rs",
+       "status": "modified",
+       "additions": 17,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file018.rs",
+       "status": "modified",
+       "additions": 18,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file019.rs",
+       "status": "modified",
+       "additions": 19,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file020.rs",
+       "status": "modified",
+       "additions": 20,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file021.rs",
+       "status": "modified",
+       "additions": 21,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file022.rs",
+       "status": "modified",
+       "additions": 22,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file023.rs",
+       "status": "modified",
+       "additions": 23,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file024.rs",
+       "status": "modified",
+       "additions": 24,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file025.rs",
+       "status": "modified",
+       "additions": 25,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file026.rs",
+       "status": "modified",
+       "additions": 26,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file027.rs",
+       "status": "modified",
+       "additions": 27,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file028.rs",
+       "status": "modified",
+       "additions": 28,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file029.rs",
+       "status": "modified",
+       "additions": 29,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file030.rs",
+       "status": "modified",
+       "additions": 30,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file031.rs",
+       "status": "modified",
+       "additions": 31,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file032.rs",
+       "status": "modified",
+       "additions": 32,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file033.rs",
+       "status": "modified",
+       "additions": 33,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file034.rs",
+       "status": "modified",
+       "additions": 34,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file035.rs",
+       "status": "modified",
+       "additions": 35,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file036.rs",
+       "status": "modified",
+       "additions": 36,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file037.rs",
+       "status": "modified",
+       "additions": 37,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file038.rs",
+       "status": "modified",
+       "additions": 38,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file039.rs",
+       "status": "modified",
+       "additions": 39,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file040.rs",
+       "status": "modified",
+       "additions": 40,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file041.rs",
+       "status": "modified",
+       "additions": 41,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file042.rs",
+       "status": "modified",
+       "additions": 42,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file043.rs",
+       "status": "modified",
+       "additions": 43,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file044.rs",
+       "status": "modified",
+       "additions": 44,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file045.rs",
+       "status": "modified",
+       "additions": 45,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file046.rs",
+       "status": "modified",
+       "additions": 46,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file047.rs",
+       "status": "modified",
+       "additions": 47,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file048.rs",
+       "status": "modified",
+       "additions": 48,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file049.rs",
+       "status": "modified",
+       "additions": 49,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file050.rs",
+       "status": "modified",
+       "additions": 50,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file051.rs",
+       "status": "modified",
+       "additions": 51,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file052.rs",
+       "status": "modified",
+       "additions": 52,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file053.rs",
+       "status": "modified",
+       "additions": 53,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file054.rs",
+       "status": "modified",
+       "additions": 54,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file055.rs",
+       "status": "modified",
+       "additions": 55,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file056.rs",
+       "status": "modified",
+       "additions": 56,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file057.rs",
+       "status": "modified",
+       "additions": 57,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file058.rs",
+       "status": "modified",
+       "additions": 58,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file059.rs",
+       "status": "modified",
+       "additions": 59,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file060.rs",
+       "status": "modified",
+       "additions": 60,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file061.rs",
+       "status": "modified",
+       "additions": 61,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file062.rs",
+       "status": "modified",
+       "additions": 62,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file063.rs",
+       "status": "modified",
+       "additions": 63,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file064.rs",
+       "status": "modified",
+       "additions": 64,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file065.rs",
+       "status": "modified",
+       "additions": 65,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file066.rs",
+       "status": "modified",
+       "additions": 66,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file067.rs",
+       "status": "modified",
+       "additions": 67,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file068.rs",
+       "status": "modified",
+       "additions": 68,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file069.rs",
+       "status": "modified",
+       "additions": 69,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file070.rs",
+       "status": "modified",
+       "additions": 70,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file071.rs",
+       "status": "modified",
+       "additions": 71,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file072.rs",
+       "status": "modified",
+       "additions": 72,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file073.rs",
+       "status": "modified",
+       "additions": 73,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file074.rs",
+       "status": "modified",
+       "additions": 74,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file075.rs",
+       "status": "modified",
+       "additions": 75,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file076.rs",
+       "status": "modified",
+       "additions": 76,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file077.rs",
+       "status": "modified",
+       "additions": 77,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file078.rs",
+       "status": "modified",
+       "additions": 78,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file079.rs",
+       "status": "modified",
+       "additions": 79,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file080.rs",
+       "status": "modified",
+       "additions": 80,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file081.rs",
+       "status": "modified",
+       "additions": 81,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file082.rs",
+       "status": "modified",
+       "additions": 82,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file083.rs",
+       "status": "modified",
+       "additions": 83,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file084.rs",
+       "status": "modified",
+       "additions": 84,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file085.rs",
+       "status": "modified",
+       "additions": 85,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file086.rs",
+       "status": "modified",
+       "additions": 86,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file087.rs",
+       "status": "modified",
+       "additions": 87,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file088.rs",
+       "status": "modified",
+       "additions": 88,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file089.rs",
+       "status": "modified",
+       "additions": 89,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file090.rs",
+       "status": "modified",
+       "additions": 90,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file091.rs",
+       "status": "modified",
+       "additions": 91,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file092.rs",
+       "status": "modified",
+       "additions": 92,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file093.rs",
+       "status": "modified",
+       "additions": 93,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file094.rs",
+       "status": "modified",
+       "additions": 94,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file095.rs",
+       "status": "modified",
+       "additions": 95,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file096.rs",
+       "status": "modified",
+       "additions": 96,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file097.rs",
+       "status": "modified",
+       "additions": 97,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file098.rs",
+       "status": "modified",
+       "additions": 98,
+       "deletions": 1
+      },
+      {
+       "filename": "src/file099.rs",
+       "status": "modified",
+       "additions": 99,
+       "deletions": 1
+      }
+     ]
+    },
+    {
+     "status": 200,
+     "body": [
+      {
+       "filename": "docs/note0.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      },
+      {
+       "filename": "docs/note1.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      },
+      {
+       "filename": "docs/note2.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      }
+     ]
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/12/files?per_page=100&page=1",
+     "body": null
+    },
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/12/files?per_page=100&page=2",
+     "body": null
+    }
+   ],
+   "expect_output": {
+    "count": 103,
+    "additions": 4965,
+    "files": [
+     "src/file000.rs",
+     "src/file001.rs",
+     "src/file002.rs",
+     "src/file003.rs",
+     "src/file004.rs",
+     "src/file005.rs",
+     "src/file006.rs",
+     "src/file007.rs",
+     "src/file008.rs",
+     "src/file009.rs",
+     "src/file010.rs",
+     "src/file011.rs",
+     "src/file012.rs",
+     "src/file013.rs",
+     "src/file014.rs",
+     "src/file015.rs",
+     "src/file016.rs",
+     "src/file017.rs",
+     "src/file018.rs",
+     "src/file019.rs",
+     "src/file020.rs",
+     "src/file021.rs",
+     "src/file022.rs",
+     "src/file023.rs",
+     "src/file024.rs",
+     "src/file025.rs",
+     "src/file026.rs",
+     "src/file027.rs",
+     "src/file028.rs",
+     "src/file029.rs",
+     "src/file030.rs",
+     "src/file031.rs",
+     "src/file032.rs",
+     "src/file033.rs",
+     "src/file034.rs",
+     "src/file035.rs",
+     "src/file036.rs",
+     "src/file037.rs",
+     "src/file038.rs",
+     "src/file039.rs",
+     "src/file040.rs",
+     "src/file041.rs",
+     "src/file042.rs",
+     "src/file043.rs",
+     "src/file044.rs",
+     "src/file045.rs",
+     "src/file046.rs",
+     "src/file047.rs",
+     "src/file048.rs",
+     "src/file049.rs",
+     "src/file050.rs",
+     "src/file051.rs",
+     "src/file052.rs",
+     "src/file053.rs",
+     "src/file054.rs",
+     "src/file055.rs",
+     "src/file056.rs",
+     "src/file057.rs",
+     "src/file058.rs",
+     "src/file059.rs",
+     "src/file060.rs",
+     "src/file061.rs",
+     "src/file062.rs",
+     "src/file063.rs",
+     "src/file064.rs",
+     "src/file065.rs",
+     "src/file066.rs",
+     "src/file067.rs",
+     "src/file068.rs",
+     "src/file069.rs",
+     "src/file070.rs",
+     "src/file071.rs",
+     "src/file072.rs",
+     "src/file073.rs",
+     "src/file074.rs",
+     "src/file075.rs",
+     "src/file076.rs",
+     "src/file077.rs",
+     "src/file078.rs",
+     "src/file079.rs",
+     "src/file080.rs",
+     "src/file081.rs",
+     "src/file082.rs",
+     "src/file083.rs",
+     "src/file084.rs",
+     "src/file085.rs",
+     "src/file086.rs",
+     "src/file087.rs",
+     "src/file088.rs",
+     "src/file089.rs",
+     "src/file090.rs",
+     "src/file091.rs",
+     "src/file092.rs",
+     "src/file093.rs",
+     "src/file094.rs",
+     "src/file095.rs",
+     "src/file096.rs",
+     "src/file097.rs",
+     "src/file098.rs",
+     "src/file099.rs",
+     "docs/note0.md",
+     "docs/note1.md",
+     "docs/note2.md"
+    ]
+   }
+  },
+  {
+   "name": "одна страница",
+   "input": {
+    "repo": "acme/shop",
+    "number": 13
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": [
+      {
+       "filename": "docs/note0.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      },
+      {
+       "filename": "docs/note1.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      },
+      {
+       "filename": "docs/note2.md",
+       "status": "added",
+       "additions": 5,
+       "deletions": 0
+      }
+     ]
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/13/files?per_page=100&page=1",
+     "body": null
+    }
+   ],
+   "expect_output": {
+    "count": 3,
+    "additions": 15,
+    "files": [
+     "docs/note0.md",
+     "docs/note1.md",
+     "docs/note2.md"
+    ]
+   }
+  }
+ ],
+ "package": "github"
+}

@@ -7,7 +7,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.64"
+burnex-sdk = { path = "../../sdk" }
 
 [profile.release]
 opt-level = "s"

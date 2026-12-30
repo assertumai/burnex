@@ -97,3 +97,25 @@ fn connection_is_created_by_command_without_editing_files() {
     assert_eq!(burnex(home.path(), &["connection", "remove", "github"]).code, 0);
     assert!(burnex(home.path(), &["connection", "list"]).out.contains("Подключений нет"));
 }
+
+#[test]
+fn new_package_is_built_enabled_and_run() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let created = burnex(home.path(), &["package", "new", "my-tool", "--dir", work.path().to_str().unwrap()]);
+    assert_eq!(created.code, 0, "{}", created.err);
+    assert!(work.path().join("my-tool/AGENTS.md").is_file());
+    let built = burnex(home.path(), &["package", "build", "my-tool"]);
+    assert_eq!(built.code, 0, "{}{}", built.out, built.err);
+    let enabled = burnex(home.path(), &["package", "enable", "my-tool", "--yes"]);
+    assert!(enabled.out.contains("ничего: ни сети, ни файлов") && enabled.out.contains("включён: работает"), "{}{}", enabled.out, enabled.err);
+    let hello = burnex(home.path(), &["package", "my-tool", "hello", r#"{"name":"мир"}"#]);
+    assert_eq!(hello.out.trim(), "привет, мир", "{}", hello.err);
+    assert!(burnex(home.path(), &["package", "my-tool", "hello", "{}"]).err.contains("во входе нет поля name"));
+
+    let answers = work.path().join("answers.json");
+    std::fs::write(&answers, "[]").unwrap();
+    let mocked = burnex(home.path(), &["package", "mock", "my-tool", "hello", r#"{"name":"тест"}"#, answers.to_str().unwrap()]);
+    let report: serde_json::Value = serde_json::from_str(mocked.out.trim()).unwrap();
+    assert_eq!(report, serde_json::json!({ "ok": true, "output": "привет, тест", "requests": [] }));
+}

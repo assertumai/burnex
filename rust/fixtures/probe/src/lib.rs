@@ -2,14 +2,10 @@
 //! означает провал песочницы, поэтому ответ всегда начинается с ПРОШЛО или
 //! ОТКЛОНЕНО.
 
-wit_bindgen::generate!({ path: "../../sdk/wit", world: "parts" });
+use burnex_sdk::{Package, Request, Response, fetch, log, store};
 
-use burnex::kernel::http::{self, fetch};
-use burnex::kernel::{log, store};
-
-fn get(connection: &str, url: &str, headers: Vec<(String, String)>) -> String {
-    let request = http::Request { method: "GET".to_string(), url: url.to_string(), headers, body: None };
-    match fetch(connection, &request) {
+fn get(connection: &str, url: &str, headers: &[(&str, &str)]) -> String {
+    match fetch(connection, "GET", url, headers, None) {
         Ok(response) => format!("ПРОШЛО: статус {}, {} байт: {}", response.status, response.body.len(), head(&String::from_utf8_lossy(&response.body))),
         Err(reason) => format!("ОТКЛОНЕНО: {reason}"),
     }
@@ -28,18 +24,18 @@ fn verdict<T: std::fmt::Debug, E: std::fmt::Display>(what: &str, result: Result<
 
 struct Probe;
 
-impl Guest for Probe {
-    fn command(command: String, input: String) -> Result<String, String> {
-        Ok(match command.as_str() {
-            "foreign" => get("github", "https://example.com/", vec![]),
-            "plain-http" => get("github", "http://api.github.com/user", vec![]),
-            "redirect" => get("github", "https://api.github.com/repos/rust-lang/rustlings/zipball/main", vec![]),
-            "other-connection" => get("jira", "https://api.github.com/user", vec![]),
+impl Package for Probe {
+    fn command(command: &str, input: &str) -> Result<String, String> {
+        Ok(match command {
+            "foreign" => get("github", "https://example.com/", &[]),
+            "plain-http" => get("github", "http://api.github.com/user", &[]),
+            "redirect" => get("github", "https://api.github.com/repos/rust-lang/rustlings/zipball/main", &[]),
+            "other-connection" => get("jira", "https://api.github.com/user", &[]),
             // Адрес одобрен, но пакет подсовывает свой заголовок: ядро должно его выбросить.
             "smuggle-token" => get(
                 "github",
                 "https://api.github.com/user",
-                vec![("Authorization".to_string(), "Bearer подделка".to_string())],
+                &[("Authorization", "Bearer подделка")],
             ),
             "file" => [
                 verdict("чтение /etc/hosts", std::fs::read_to_string("/etc/hosts")),
@@ -82,21 +78,21 @@ impl Guest for Probe {
                 }
             }
             // Сервер принимает соединение и молчит: ответа не будет никогда.
-            "hang" => get("hang", &input, vec![]),
+            "hang" => get("hang", input, &[]),
             // Чужой адрес по имени: куда оно ведёт, решает DNS.
-            "fetch" => get("github", &input, vec![]),
+            "fetch" => get("github", input, &[]),
             other => return Err(format!("неизвестная команда {other}")),
         })
     }
 
-    fn step(name: String, input: String) -> Result<String, String> {
+    fn step(name: &str, input: &str) -> Result<String, String> {
         Ok(format!("шаг {name} получил {input}"))
     }
 
-    fn endpoint(name: String, request: Request) -> Response {
+    fn endpoint(name: &str, request: Request) -> Response {
         let body = format!("{} {name}/{}?{} {}", request.method, request.path, request.query, String::from_utf8_lossy(&request.body));
         Response { status: 201, headers: vec![("x-probe".to_string(), "1".to_string())], body: body.into_bytes() }
     }
 }
 
-export!(Probe);
+burnex_sdk::export!(Probe);

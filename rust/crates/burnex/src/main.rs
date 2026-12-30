@@ -1,6 +1,7 @@
 //! Исполняемый файл Burnex: собирает ядро и встроенные пакеты, разбирает команды ядра.
 
 mod connection;
+mod develop;
 mod pipelines;
 
 use std::io::{IsTerminal, Write};
@@ -21,6 +22,10 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package add <папка>              Зарегистрировать папку как пакет
   burnex package enable <пакет> [--yes]   Включить пакет; --yes даёт согласие на его права
   burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
+  burnex package new <имя> [--dir <куда>] Новый пакет из шаблона
+  burnex package build <пакет>            Собрать код пакета
+  burnex package mock <пакет> <команда> <вход> <файл ответов>
+                                          Запустить команду на заготовленных ответах вместо сети
   burnex package <пакет> --help           Команды пакета
   burnex package <пакет> <команда> [вход]  Исполнить команду пакета
 
@@ -47,6 +52,10 @@ fn main() -> ExitCode {
 }
 
 fn kernel() -> Result<Arc<Kernel>> {
+    plain_kernel().map(Arc::new)
+}
+
+fn plain_kernel() -> Result<Kernel> {
     let home = match std::env::var_os("BURNEX_HOME") {
         Some(home) => PathBuf::from(home),
         None => match std::env::var_os("HOME") {
@@ -56,7 +65,7 @@ fn kernel() -> Result<Arc<Kernel>> {
     };
     let project = Paths::find_project(&std::env::current_dir()?, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
-    Ok(Arc::new(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })])))
+    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })]))
 }
 
 fn run(args: &[String]) -> Result<i32> {
@@ -87,7 +96,12 @@ fn run(args: &[String]) -> Result<i32> {
         }
         ["package", "enable", name, rest @ ..] => enable(&kernel()?, name, rest.contains(&"--yes")),
         ["package", "disable", name, rest @ ..] => disable(&kernel()?, name, rest.contains(&"--yes")),
-        ["package", word @ ("new" | "remove" | "info"), ..] => bail!("команда «package {word}» ещё не реализована"),
+        ["package", "new", name] => develop::new(&*kernel()?, name, &std::env::current_dir()?),
+        ["package", "new", name, "--dir", parent] => develop::new(&*kernel()?, name, Path::new(parent)),
+        ["package", "build", target] => develop::build(&*kernel()?, target),
+        ["package", "mock", package, command, input, answers] => develop::mock(plain_kernel()?, package, command, input, Path::new(answers)),
+        ["package", word @ ("new" | "build" | "mock"), ..] => bail!("команда «package {word}» вызвана не так. Справка: burnex --help"),
+        ["package", word @ ("remove" | "info"), ..] => bail!("команда «package {word}» ещё не реализована"),
         ["package", name, "--help" | "-h"] => help(&kernel()?, name),
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
@@ -163,17 +177,20 @@ fn print_permissions(permissions: &Permissions) {
 }
 
 fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
-    let mut outcome = kernel.enable(name, yes)?;
+    // Права показываются всегда, и с --yes тоже: пользователь видит, на что согласился.
+    let mut outcome = kernel.enable(name, false)?;
     if let EnableOutcome::NeedsConsent(permissions) = &outcome {
         println!("Пакет «{name}» содержит код и просит:");
         print_permissions(permissions);
         println!("Всё остальное ему запрещено.");
-        if !std::io::stdin().is_terminal() {
-            println!("Дать согласие: burnex package enable {name} --yes");
-            return Ok(1);
-        }
-        if !confirm("Включить?")? {
-            return Ok(1);
+        if !yes {
+            if !std::io::stdin().is_terminal() {
+                println!("Дать согласие: burnex package enable {name} --yes");
+                return Ok(1);
+            }
+            if !confirm("Включить?")? {
+                return Ok(1);
+            }
         }
         outcome = kernel.enable(name, true)?;
     }

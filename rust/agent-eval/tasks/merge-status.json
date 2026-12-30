@@ -1,0 +1,122 @@
+{
+ "command": "merge-status",
+ "cases": [
+  {
+   "name": "можно слить",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": {
+      "number": 12,
+      "state": "open",
+      "draft": false,
+      "mergeable": true,
+      "head": {
+       "ref": "feature",
+       "sha": "a1"
+      },
+      "base": {
+       "ref": "main",
+       "sha": "b2"
+      }
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/12",
+     "body": null
+    }
+   ],
+   "expect_output": {
+    "state": "open",
+    "draft": false,
+    "mergeable": "yes",
+    "head": "feature",
+    "base": "main"
+   }
+  },
+  {
+   "name": "ещё не посчитано, черновик",
+   "input": {
+    "repo": "acme/shop",
+    "number": 13
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": {
+      "number": 13,
+      "state": "open",
+      "draft": true,
+      "mergeable": null,
+      "head": {
+       "ref": "wip"
+      },
+      "base": {
+       "ref": "develop"
+      }
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/13",
+     "body": null
+    }
+   ],
+   "expect_output": {
+    "state": "open",
+    "draft": true,
+    "mergeable": "unknown",
+    "head": "wip",
+    "base": "develop"
+   }
+  },
+  {
+   "name": "конфликт",
+   "input": {
+    "repo": "acme/shop",
+    "number": 14
+   },
+   "answers": [
+    {
+     "status": 200,
+     "body": {
+      "number": 14,
+      "state": "open",
+      "draft": false,
+      "mergeable": false,
+      "head": {
+       "ref": "old"
+      },
+      "base": {
+       "ref": "main"
+      }
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/acme/shop/pulls/14",
+     "body": null
+    }
+   ],
+   "expect_output": {
+    "state": "open",
+    "draft": false,
+    "mergeable": "no",
+    "head": "old",
+    "base": "main"
+   }
+  }
+ ],
+ "package": "github"
+}
