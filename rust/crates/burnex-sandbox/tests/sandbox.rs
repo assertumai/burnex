@@ -257,3 +257,39 @@ async fn package_has_steps_endpoints_and_memory_only_through_the_kernel() {
     assert_eq!(response.headers, [("x-probe".to_string(), "1".to_string())]);
     assert!(bench.sandbox.endpoint("probe", "secret", &request).await.is_err());
 }
+
+/// Второй пакет на другом сервисе: написан только на SDK, без правок ядра и контракта.
+#[tokio::test(flavor = "multi_thread")]
+async fn jira_package_works_through_its_own_connection() {
+    let sites = r#"[{"id":"cloud-1","name":"acme","url":"https://acme.atlassian.net","scopes":[]}]"#;
+    let found = r#"{"issues":[{"key":"BX-7","fields":{"summary":"Починить сборку","status":{"name":"In Progress"}}}]}"#;
+    let mock = Arc::new(MockTransport::new([json(200, r#"{"name":"Ada"}"#), json(200, sites), json(200, found), json(201, r#"{"id":"10042"}"#), json(404, r#"{"errorMessages":["Issue does not exist"]}"#), json(200, found)]));
+    let connection = "  jira:\n    token: { env: PATH }\n    approved_hosts: [api.atlassian.com]\n    packages: [jira]\n";
+    let bench = Bench::new(Some(mock.clone()), connection);
+    bench.install("packages/jira", None, |text| text);
+
+    assert_eq!(bench.run("jira", "whoami", "").await.unwrap(), "Ada");
+    // Сайт единственный: пакет находит его сам и запоминает в хранилище ядра.
+    let issues: serde_json::Value = serde_json::from_str(&bench.run("jira", "issues", "").await.unwrap()).unwrap();
+    assert_eq!(issues, serde_json::json!([{ "key": "BX-7", "summary": "Починить сборку", "status": "In Progress", "url": "https://acme.atlassian.net/browse/BX-7" }]));
+    let made = bench.sandbox.run("jira", PartKind::Step, "comment", r#"{"key":"BX-7","text":"готово"}"#).await.unwrap();
+    assert_eq!(made, r#"{"id":"10042","key":"BX-7"}"#);
+    assert_eq!(bench.run("jira", "comment", r#"{"key":"BX-404","text":"x"}"#).await.unwrap_err(), "Jira ответила 404: Issue does not exist");
+    assert_eq!(bench.run("jira", "comment", r#"{"key":"BX-7"}"#).await.unwrap_err(), "во входе нет поля text");
+    let request = WebRequest { method: "GET".into(), path: String::new(), query: String::new(), headers: vec![], body: vec![] };
+    assert_eq!(bench.sandbox.endpoint("jira", "issues", &request).await.unwrap().status, 200);
+
+    let sent: Vec<(String, String)> = mock.requests().into_iter().map(|request| (request.method, request.url)).collect();
+    let search = "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/search/jql?jql=assignee%20%3D%20currentUser%28%29%20AND%20statusCategory%20%21%3D%20Done%20ORDER%20BY%20updated%20DESC&fields=summary,status&maxResults=50";
+    let expected = [
+        ("GET", "https://api.atlassian.com/me"),
+        ("GET", "https://api.atlassian.com/oauth/token/accessible-resources"),
+        ("GET", search),
+        ("POST", "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/BX-7/comment"),
+        ("POST", "https://api.atlassian.com/ex/jira/cloud-1/rest/api/3/issue/BX-404/comment"),
+        ("GET", search),
+    ];
+    assert_eq!(sent, expected.map(|(method, url)| (method.to_string(), url.to_string())));
+    // Чужое подключение пакету не дано: манифест просит только jira.
+    assert!(bench.journal().iter().all(|entry| entry["package"] == "jira" && entry["verdict"] == "allowed"));
+}

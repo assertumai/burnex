@@ -76,9 +76,28 @@ async fn serve(kernel: Arc<Kernel>, port: u16, upstream: Option<String>) -> Resu
             None => std::future::pending().await,
         }
     };
-    tokio::select! {
+    let outcome = tokio::select! {
         outcome = server => outcome.map(|()| 0),
-        status = node_exit => bail!("движок на Node остановился: {}", status?),
-        _ = tokio::signal::ctrl_c() => Ok(0),
+        status = node_exit => status.map_err(Into::into).and_then(|status| bail!("движок на Node остановился: {status}")),
+        _ = stop_signal() => Ok(0),
+    };
+    // Движок позади не должен пережить передний сервер: порт интерфейса уже никто не держит.
+    if let Some(mut child) = node {
+        child.kill().await.ok();
     }
+    outcome
+}
+
+/// Прерывание из терминала или просьба остановиться (`kill`, launchd).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("обработчик SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.ok();
 }

@@ -44,18 +44,54 @@ const PackageNeedsSchema = z
   })
   .strict();
 
-export const PackageManifestSchema = z
+const PackageNameSchema = z
+  .string()
+  .regex(PACKAGE_NAME_PATTERN, { message: 'имя пакета — kebab-slug: строчные латинские буквы, цифры и дефисы' });
+const PackageVersionSchema = z.string().regex(SEMVER_PATTERN, { message: 'версия пакета — semver: MAJOR.MINOR.PATCH' });
+
+const PackageManifestV1Schema = z
   .object({
     version: z.literal(1),
     kind: z.literal('package'),
-    name: z
-      .string()
-      .regex(PACKAGE_NAME_PATTERN, { message: 'имя пакета — kebab-slug: строчные латинские буквы, цифры и дефисы' }),
+    name: PackageNameSchema,
     description: z.string().min(1),
-    package_version: z.string().regex(SEMVER_PATTERN, { message: 'версия пакета — semver: MAJOR.MINOR.PATCH' }),
+    package_version: PackageVersionSchema,
     needs: PackageNeedsSchema.optional(),
   })
   .strict();
+
+/**
+ * Манифест версии 2 — пакет ядра на Rust (`rust/crates/burnex-manifest`,
+ * docs/rust-decisions.md). Движок на Node берёт из него то же, что из версии 1:
+ * имя, описание, версию и зависимости, — а ресурсы пакета находит по каталогам.
+ * Код пакета, его права и пределы проверяет и исполняет ядро; здесь эти поля
+ * только допущены, чтобы один каталог пакета читали оба движка.
+ */
+const PackageManifestV2Schema = z
+  .object({
+    version: z.literal(2),
+    kind: z.literal('package'),
+    name: PackageNameSchema,
+    description: z.string().min(1),
+    package_version: PackageVersionSchema,
+    kernel: z.string().optional(),
+    requires: z
+      .object({
+        packages: z.record(z.string(), z.string()).optional(),
+        backends: UniqueNamesSchema.optional(),
+        mcp: UniqueNamesSchema.optional(),
+      })
+      .strict()
+      .optional(),
+    permissions: z.unknown().optional(),
+    limits: z.unknown().optional(),
+    wasm: z.string().optional(),
+    commands: z.record(z.string(), z.string()).optional(),
+    parts: z.unknown().optional(),
+  })
+  .strict();
+
+export const PackageManifestSchema = z.discriminatedUnion('version', [PackageManifestV1Schema, PackageManifestV2Schema]);
 
 export type PackageManifestDocument = z.infer<typeof PackageManifestSchema>;
 
@@ -142,12 +178,20 @@ export function readPackageManifest(packageDir: string): PackageManifestResult {
       name: doc.name,
       description: doc.description,
       version: doc.package_version,
-      needs: {
-        backends: doc.needs?.backends ?? [],
-        mcp: doc.needs?.mcp ?? [],
-        secrets: doc.needs?.secrets ?? [],
-        packages: doc.needs?.packages ?? [],
-      },
+      needs:
+        doc.version === 1
+          ? {
+              backends: doc.needs?.backends ?? [],
+              mcp: doc.needs?.mcp ?? [],
+              secrets: doc.needs?.secrets ?? [],
+              packages: doc.needs?.packages ?? [],
+            }
+          : {
+              backends: doc.requires?.backends ?? [],
+              mcp: doc.requires?.mcp ?? [],
+              secrets: [],
+              packages: Object.keys(doc.requires?.packages ?? {}),
+            },
     },
   };
 }

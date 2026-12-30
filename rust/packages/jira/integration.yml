@@ -1,0 +1,7 @@
+# Запрос пакета, а не разрешение: адреса одобряет пользователь в подключении.
+# Jira Cloud через общий шлюз Atlassian: адрес один для всех сайтов,
+# сайт выбирается идентификатором в пути.
+service: jira
+auth: bearer
+hosts: [api.atlassian.com]
+check: https://api.atlassian.com/me

@@ -67,6 +67,30 @@ describe('packages-manifest: манифест пакета', () => {
     assert.match(reason, /plugins/);
   });
 
+  it('манифест версии 2 читается: зависимости берутся из requires, поля ядра допущены', () => {
+    // Тот же каталог пакета читает ядро на Rust: код, права и пределы — его забота.
+    const text = manifestText({
+      version: 2,
+      kernel: '^0.1',
+      wasm: 'target/wasm32-wasip2/release/hello.wasm',
+      requires: { packages: { github: '^0.2' }, backends: ['claude'] },
+      permissions: { connections: ['github'] },
+      limits: { call_ms: 5000 },
+      commands: { hello: 'Поздороваться' },
+      parts: { endpoints: { pulls: 'Мои PR' } },
+    });
+    const result = readPackageManifest(packageDir('hello', text));
+    assert.equal(result.ok, true, failureOf(result.ok ? { ok: false, failure: { file: '', message: '' } } : result));
+    if (!result.ok) return;
+    assert.deepEqual(result.manifest.needs, { backends: ['claude'], mcp: [], secrets: [], packages: ['github'] });
+  });
+
+  it('манифест версии 2 остаётся строгим: needs и неизвестное поле отклонены', () => {
+    assert.equal(readPackageManifest(packageDir('hello', manifestText({ version: 2, needs: { backends: ['claude'] } }))).ok, false);
+    assert.equal(readPackageManifest(packageDir('hello', manifestText({ version: 2, surprise: true }))).ok, false);
+    assert.equal(readPackageManifest(packageDir('hello', manifestText({ version: 3 }))).ok, false);
+  });
+
   it('версия не semver называет поле package_version', () => {
     const result = readPackageManifest(packageDir('hello', manifestText({ package_version: '1.0' })));
     assert.equal(result.ok, false);

@@ -1,0 +1,20 @@
+version: 2
+kind: package
+name: jira
+description: Jira Cloud — задачи и комментарии через подключение пользователя
+package_version: 0.1.0
+kernel: ^0.1
+wasm: target/wasm32-wasip2/release/jira.wasm
+permissions:
+  connections: [jira]
+commands:
+  whoami: Показать, под каким аккаунтом работает подключение
+  sites: Сайты Jira, доступные подключению
+  use: Выбрать сайт. Вход — JSON с полем site, имя или идентификатор
+  issues: Мои незакрытые задачи. Вход необязателен — JSON с полем jql
+  comment: Оставить комментарий к задаче. Вход — JSON с key и text
+parts:
+  steps:
+    comment: Оставить комментарий к задаче. Вход — JSON с key и text
+  endpoints:
+    issues: Мои незакрытые задачи
