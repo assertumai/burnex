@@ -1,0 +1,116 @@
+{
+ "agent_policy": "force",
+ "runs": {
+  "root": "~/.burnex/runs",
+  "keep": "30d"
+ },
+ "defaults": {
+  "agent": "claude",
+  "workspace": {
+   "mode": "cwd"
+  },
+  "session": "shared",
+  "concurrency": 1,
+  "fail_fast": true,
+  "step_timeout": "30m",
+  "stall_timeout": "5m",
+  "max_wait": "6h"
+ },
+ "limits": {
+  "tokens": "20M",
+  "cost": "$100",
+  "wallclock": "4h",
+  "concurrency": 8,
+  "attempts": 5,
+  "iterations": 10
+ },
+ "env_deny": [
+  "*_TOKEN",
+  "*_SECRET",
+  "*_PASSWORD",
+  "*_KEY",
+  "*_CREDENTIALS",
+  "AWS_*",
+  "KUBECONFIG"
+ ],
+ "context": {
+  "inline_threshold": "4k",
+  "max_tokens": "120k",
+  "note_max_tokens": "4k",
+  "deny": [
+   "**/.env*",
+   "**/*.pem",
+   "**/*.key",
+   "**/id_rsa*",
+   "**/.git/**"
+  ]
+ },
+ "runners": {
+  "node": {
+   "command": [
+    "node"
+   ],
+   "extensions": [
+    ".js",
+    ".mjs",
+    ".cjs"
+   ],
+   "wrapper": "burnex:step"
+  },
+  "node-ts": {
+   "command": [
+    "node",
+    "--experimental-strip-types"
+   ],
+   "extensions": [
+    ".ts",
+    ".mts"
+   ],
+   "wrapper": "burnex:step"
+  },
+  "python3": {
+   "command": [
+    "python3"
+   ],
+   "extensions": [
+    ".py"
+   ]
+  },
+  "sh": {
+   "command": [
+    "sh"
+   ],
+   "extensions": [
+    ".sh"
+   ]
+  }
+ },
+ "backends": {
+  "claude": {
+   "command": "claude",
+   "default_model": "sonnet",
+   "enabled": true,
+   "concurrency": 2,
+   "cache_read_weight": 0.1,
+   "sessions": true,
+   "structured_output": true,
+   "strict_permissions": true,
+   "mcp": true,
+   "env": {
+    "DISABLE_AUTOUPDATER": "1"
+   }
+  }
+ },
+ "ui": {
+  "port": 7717
+ },
+ "project": {
+  "knowledge": {
+   "index_max_tokens": "2k",
+   "spec_index_max_tokens": "2k",
+   "unit_max_tokens": "1k",
+   "stale_after": "14d",
+   "timeout": "10s"
+  }
+ }
+}

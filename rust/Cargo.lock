@@ -178,6 +178,7 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+ "yaml_serde",
 ]
 
 [[package]]

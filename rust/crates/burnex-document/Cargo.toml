@@ -9,3 +9,6 @@ burnex-base = { path = "../burnex-base" }
 indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+yaml_serde.workspace = true

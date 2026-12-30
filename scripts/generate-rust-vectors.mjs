@@ -23,6 +23,13 @@ import { needsVarName, parseJobOutputs } from '../dist/src/parts/pipeline/run/jo
 
 import { describeSource, flatten, matchesKeyPattern, mergeLayers, unflatten } from '../dist/src/parts/pipeline/config/merge.js';
 
+import { z } from 'zod';
+import { parse as parseYaml } from 'yaml';
+import { readdirSync } from 'node:fs';
+import { RawConfigSchema } from '../dist/src/parts/pipeline/config/schema.js';
+import { BUILTIN_CONFIG } from '../dist/src/parts/pipeline/config/defaults.js';
+import { JobDocumentSchema, PipelineDocumentSchema } from '../dist/src/parts/pipeline/document/schema.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -201,6 +208,101 @@ const keyPatterns = [
   ['backends.claude', 'backends.*.credentials.**'], ['a.b.c', '**'], ['a', '**'], ['a.b', '*'], ['a', '*'], ['a.b.c', 'a.**.c'], ['a.b', '**.b'], ['', ''], ['a..b', 'a.*.b'],
 ];
 
+const REPO = new URL('../', import.meta.url);
+const documentSchemas = { config: RawConfigSchema, pipeline: PipelineDocumentSchema, job: JobDocumentSchema };
+
+/**
+ * Вердикт zod. `byCode` — документ по форме годен, а отклонён проверкой,
+ * написанной кодом (`refine`): в выгруженную схему она не попадает, и Rust
+ * переносит такие проверки отдельно.
+ */
+function verdict(schema, document) {
+  const result = documentSchemas[schema].safeParse(document);
+  if (result.success) return { valid: true };
+  return { valid: false, ...(result.error.issues.every((issue) => issue.code === 'custom') ? { byCode: true } : {}) };
+}
+
+/** Файлы YAML репозитория, на которых сверяются разбор и схема. */
+function yamlFiles(dir, schema) {
+  let names;
+  try {
+    names = readdirSync(new URL(dir, REPO)).filter((name) => name.endsWith('.yml')).sort();
+  } catch {
+    return [];
+  }
+  return names.map((name) => ({ schema, file: `${dir}${name}` }));
+}
+const schemaFiles = [
+  ...yamlFiles('.burnex/pipelines/', 'pipeline'),
+  ...yamlFiles('.burnex/jobs/', 'job'),
+  ...yamlFiles('src/builtin/pipelines/', 'pipeline'),
+  ...yamlFiles('src/builtin/pipelines/jobs/', 'job'),
+  ...['linear', 'failure', 'outputs', 'inputs', 'agent'].map((name) => ({ schema: 'pipeline', file: `rust/pairs/scenarios/${name}/pipeline.yml` })),
+];
+
+const basePipeline = {
+  version: 1,
+  kind: 'pipeline',
+  name: 'demo',
+  inputs: { change: { type: 'string', required: true } },
+  jobs: {
+    build: { steps: [{ id: 'code', prompt: 'Сделай ${inputs.change}' }, { id: 'test', run: 'npm test', expect: [{ exit_code: 0 }] }] },
+    ship: { needs: ['build'], if: 'not inputs.skip', steps: [{ id: 'push', run: ['git', 'push'] }] },
+  },
+};
+/** Копия документа с правкой по пути: так получаются испорченные варианты. */
+function mutated(base, path, value) {
+  const copy = structuredClone(base);
+  let cursor = copy;
+  for (const segment of path.slice(0, -1)) cursor = cursor[segment];
+  const last = path.at(-1);
+  if (value === undefined) delete cursor[last];
+  else cursor[last] = value;
+  return copy;
+}
+const pipelineDocs = [
+  basePipeline,
+  ...[
+    [['unknown'], 1], [['jobs'], undefined], [['jobs'], {}], [['jobs'], []], [['version'], 2], [['version'], '1'], [['kind'], 'job'], [['kind'], undefined], [['name'], ''], [['name'], 5],
+    [['name'], 'Имя с пробелом'], [['inputs', 'change', 'type'], 'text'], [['inputs', 'change', 'extra'], 1], [['inputs', 'x'], { type: 'bool', default: false }],
+    [['inputs', 'x'], { type: 'number', default: 3 }], [['jobs', 'build', 'steps'], []], [['jobs', 'build', 'steps'], undefined], [['jobs', 'build', 'steps', 0, 'id'], undefined],
+    [['jobs', 'build', 'steps', 0, 'id'], 'Плохой id'], [['jobs', 'build', 'steps', 0, 'run'], 'echo'], [['jobs', 'build', 'steps', 0, 'prompt'], undefined],
+    [['jobs', 'build', 'steps', 0, 'unknown'], true], [['jobs', 'build', 'steps', 1, 'expect'], [{ exit_code: 'zero' }]], [['jobs', 'build', 'steps', 1, 'expect'], [{ nothing: 1 }]],
+    [['jobs', 'build', 'steps', 1, 'expect'], [{ changed_only: ['src/**'] }]], [['jobs', 'build', 'steps', 1, 'run'], []], [['jobs', 'build', 'steps', 1, 'run'], ['']],
+    [['jobs', 'build', 'steps', 1, 'run'], 5], [['jobs', 'build', 'steps', 1, 'timeout'], '5m'], [['jobs', 'build', 'steps', 1, 'timeout'], 300], [['jobs', 'build', 'steps', 1, 'attempts'], 0],
+    [['jobs', 'build', 'steps', 1, 'attempts'], 3], [['jobs', 'ship', 'needs'], 'build'], [['jobs', 'ship', 'needs'], 'all'], [['jobs', 'ship', 'needs'], []], [['jobs', 'ship', 'needs'], [1]],
+    [['jobs', 'ship', 'if'], true], [['jobs', 'ship', 'if'], ''], [['jobs', 'ship', 'outputs'], ['sha', 'branch']], [['jobs', 'ship', 'outputs'], ['1bad']], [['jobs', 'ship', 'lane'], 'a'],
+    [['jobs', 'Bad Name'], { steps: [{ id: 'x', run: 'true' }] }], [['jobs', 'reuse'], { uses: './jobs/review.yml', with: { change: '${inputs.change}' } }],
+    [['jobs', 'reuse'], { uses: './jobs/review.yml', steps: [{ id: 'x', run: 'true' }] }], [['workspace'], { mode: 'worktree' }], [['workspace'], { mode: 'somewhere' }],
+    [['env'], { NODE_ENV: 'test' }], [['env'], { BURNEX_X: '1' }], [['env'], { 'bad-name': '1' }], [['env_deny'], ['AWS_*']], [['env_deny'], 'AWS_*'], [['budget'], { tokens: '2M', cost: 5 }],
+    [['budget'], { tokens: -1 }], [['budget'], { unknown: 1 }], [['concurrency'], 2], [['concurrency'], 0], [['concurrency'], 1.5], [['fail_fast'], false], [['fail_fast'], 'no'],
+    [['triggers'], { schedule: [{ cron: '0 9 * * 1-5', timezone: 'Europe/Berlin' }] }], [['triggers'], { schedule: [] }], [['triggers'], { schedule: [{ timezone: 'UTC' }] }],
+    [['loops'], { fix: { jobs: ['build', 'ship'], max_iterations: 3 } }], [['loops'], { fix: { jobs: ['build'] } }], [['agent'], 'codex'], [['model_tier'], 'deep'], [['model_tier'], 'Deep'],
+    [['model_tier'], '${inputs.tier}'], [['effort'], 'high'], [['effort'], ' '], [['context'], [{ path: 'docs/a.md' }]], [['context'], [{ text: 'заметка' }]], [['context'], [{}]],
+    [['secrets'], { token: { env: 'API_TOKEN' } }], [['shell'], 'bash'], [['skip_exit_code'], 78], [['skip_exit_code'], 'x'], [['mcp'], { servers: {} }], [['project'], { check: 'npm run check' }],
+  ].map(([path, value]) => mutated(basePipeline, path, value)),
+  null, 'строка', [], 5,
+];
+const configDocs = [
+  BUILTIN_CONFIG, {},
+  ...[
+    [['unknown'], 1], [['version'], 1], [['version'], 2], [['kind'], 'config'], [['kind'], 'pipeline'], [['runs', 'root'], '/tmp/runs'], [['runs', 'root'], 5], [['runs', 'keep'], '7d'],
+    [['runs', 'keep'], 7], [['runs', 'extra'], 1], [['defaults', 'agent'], 'codex'], [['defaults', 'agent'], ''], [['defaults', 'concurrency'], 4], [['defaults', 'concurrency'], 0],
+    [['defaults', 'concurrency'], '4'], [['defaults', 'workspace'], { mode: 'copy' }], [['defaults', 'workspace'], { mode: 'x' }], [['defaults', 'session'], 'per_step'],
+    [['defaults', 'session'], 'never'], [['defaults', 'fail_fast'], false], [['limits', 'tokens'], '5M'], [['limits', 'tokens'], 5000000], [['limits', 'cost'], '$20'], [['limits', 'attempts'], 0],
+    [['limits', 'attempts'], 2.5], [['env_deny'], ['AWS_*']], [['env_deny'], 'AWS_*'], [['context'], { deny: ['secrets/**'], max_tokens: '100k' }], [['context'], { unknown: 1 }],
+    [['plugins'], ['./plugins/a.js', 'burnex-plugin-x']], [['plugins'], [1]], [['backends', 'claude'], { command: 'claude', enabled: false }], [['backends', 'claude'], { command: '' }],
+    [['backends', 'claude'], { unknown: 1 }], [['backends', 'x'], { command: 'x', env: { A: 'b' }, credentials: { token: { env: 'X_TOKEN' } } }], [['runners', 'node'], { command: ['node'], extensions: ['.js'] }],
+    [['runners', 'node'], { command: [], extensions: ['.js'] }], [['runners', 'node'], { command: ['node'], extensions: ['js'] }], [['ui'], { port: 7777 }], [['ui'], { port: 'x' }],
+    [['project'], { check: 'npm run check', tools: ['git'] }], [['project'], { tools: [] }], [['project'], { edit_paths: ['src/**'] }], [['project'], { edit_paths: ['/abs'] }],
+    [['project'], { spec: { dir: 'openspec', tool: 'openspec' } }], [['project'], { knowledge: { provider: 'fs', dir: 'knowledge' } }], [['project'], { knowledge: { provider: 'web' } }],
+    [['project'], { proposals: 'queue' }], [['project'], { proposals: 'later' }], [['project'], { nested_repos: [{ dir: 'web', check: 'yarn test' }] }], [['agent_policy'], 'fallback'],
+    [['agent_policy'], 'always'], [['agents'], { reviewer: { backend: 'claude', model: 'opus' } }], [['agents'], { 'Bad Name': { backend: 'claude' } }], [['agents'], { reviewer: {} }],
+    [['pipeline_agents'], { 'self-improve': { agent: 'codex' } }], [['step_agents'], { demo: { build: { code: { agent: 'claude', effort: 'high' } } } }], [['step_agents'], { demo: { build: 'claude' } }],
+  ].map(([path, value]) => mutated(BUILTIN_CONFIG, path, value)),
+  null, 'строка', [],
+];
+
 const toScope = (scope) => ({ ...scope, deferred: new Set(scope.deferred) });
 const mapEntries = (result) => ({ value: result.value, substitutions: [...result.substitutions.entries()] });
 
@@ -214,6 +316,16 @@ const files = {
     }),
   })),
   'expr-scope.json': exprScope,
+  'schema.json': {
+    files: schemaFiles.map((entry) => {
+      const parsed = parseYaml(readFileSync(new URL(entry.file, REPO), 'utf8'));
+      return { ...entry, parsed, ...verdict(entry.schema, parsed) };
+    }),
+    documents: [
+      ...pipelineDocs.map((document) => ({ schema: 'pipeline', document, ...verdict('pipeline', document) })),
+      ...configDocs.map((document) => ({ schema: 'config', document, ...verdict('config', document) })),
+    ],
+  },
   'config-merge.json': {
     sources: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { source, described: describeSource(source) }])),
     options: mergeOptions,
@@ -272,6 +384,13 @@ const files = {
     ),
   },
 };
+
+// Схемы и встроенные умолчания нужны Rust во время работы, а не только в тестах:
+// они лежат рядом с кодом и вшиваются в исполняемый файл.
+for (const [name, schema] of Object.entries(documentSchemas)) {
+  files[`../crates/burnex-document/schemas/${name}.schema.json`] = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+}
+files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
 
 let stale = false;
 for (const [name, content] of Object.entries(files)) {
