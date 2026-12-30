@@ -51,7 +51,8 @@ fn remove(path: &Path) {
     };
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+/// Скопировать файл, ссылку или каталог целиком поверх того, что лежит в `to`.
+pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;

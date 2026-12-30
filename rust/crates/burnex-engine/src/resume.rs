@@ -81,6 +81,10 @@ pub(crate) struct StepPlan {
 /// План возобновления.
 pub struct Plan {
     pub(crate) source_run_id: String,
+    /// Каталог исходного прогона: из него переносятся выходы шагов, данные работ и файлы шагов.
+    pub(crate) source_dir: PathBuf,
+    /// Выходы работ, перенесённых целиком.
+    pub(crate) outputs: HashMap<String, Value>,
     pub(crate) steps: Vec<StepPlan>,
     /// К какому состоянию и какие пути дерева вернуть перед прогоном.
     pub(crate) restore: Option<(Anchor, Vec<String>)>,
@@ -153,14 +157,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         return Some(what);
     }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
-    // Значения подстановок и выходы работ движок переносит из исходного прогона; исполнитель этого не умеет.
-    if expanded.substitutions.values().flatten().any(|item| item.deferred) {
-        return Some("возобновление пайплайна с подстановками, раскрываемыми в ходе прогона (${jobs.…})".to_string());
-    }
     for item in &pipeline.jobs {
-        if item.output.is_some() {
-            return job("работа публикует выход (output)", item);
-        }
         // Решение, не применённое прошлым прогоном, движок переносит в новый; исполнитель этого не умеет.
         if item.steps.iter().any(|step| matches!(step.body, StepBody::Plugin { .. })) {
             return job("есть шаг decision", item);
@@ -393,7 +390,11 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     let inputs_before = source.status["inputs"].as_object();
     let same_inputs = pipeline.inputs.keys().chain(inputs_before.into_iter().flat_map(|inputs| inputs.keys())).all(|key| pipeline.inputs.get(key) == inputs_before.and_then(|inputs| inputs.get(key)));
 
+    let graph = graph_of(pipeline);
     let mut steps: Vec<StepPlan> = Vec::new();
+    // Выходы работ, перенесённых целиком, в порядке исполнения: они входят в ключ шагов ниже по графу.
+    let mut outputs: HashMap<String, Value> = HashMap::new();
+    let mut upstream: Vec<(&str, Value)> = Vec::new();
     let mut ignored: HashSet<String> = HashSet::new();
     let mut produced: HashSet<String> = HashSet::new();
     let mut last_reused: Option<&Value> = None;
@@ -407,12 +408,20 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
             steps.extend(job.steps.iter().map(|step| StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision: Decision::Skip(reason.clone()) }));
             continue;
         }
+        let output = record.and_then(|record| record["output"].as_str()).and_then(|path| serde_json::from_str::<Value>(&fs::read_to_string(path).ok()?).ok());
+        // Работа публиковала выход, а его файла нет: перенесённые шаги выход не восстановят.
+        let output_unrecoverable = job.output.is_some() && record.is_some_and(|record| record["output"].is_string()) && output.is_none();
+        // Тот же состав, что видит исполнитель: работы выше по графу, по порядку имён.
+        let mut above: Vec<Value> = upstream.iter().filter(|(owner, _)| graph.upstream.get(&job.id).is_some_and(|names| names.contains(*owner))).map(|(owner, value)| json!({ "job": owner, "value": value })).collect();
+        above.sort_by(|left, right| left["job"].as_str().cmp(&right["job"].as_str()));
+        let above = Value::Array(above);
+        let first = steps.len();
         for step in &job.steps {
             let previous = record.and_then(|record| steps_of(record).iter().find(|item| item["id"].as_str() == Some(&step.common.id)));
             let address = format!("{}/{}", job.id, step.common.id);
             let is_from_point = from.is_some_and(|from| from.job == job.id && from.step.as_ref().is_none_or(|id| id == &step.common.id));
             reached_from |= is_from_point;
-            let question = Question { job, step, previous, poisoned: poisoned.as_deref(), from, is_above: from.is_some() && !reached_from, is_from_point, produced_after: produced_from.get(&address), engine_root, config };
+            let question = Question { job, step, previous, poisoned: poisoned.as_deref(), from, is_above: from.is_some() && !reached_from, is_from_point, produced_after: produced_from.get(&address), engine_root, config, upstream: &above, output_unrecoverable };
             let (reason, edits) = question.invalidation(expanded, tree);
             ignored.extend(edits);
             let decision = match (reason, previous) {
@@ -429,6 +438,11 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
                 poisoned = Some(format!("пересчитан {address}"));
             }
             steps.push(StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision });
+        }
+        // Выход работы переносится, только если перенесена вся работа.
+        if let Some(value) = output.filter(|_| steps[first..].iter().all(|plan| matches!(plan.decision, Decision::Reuse(_)))) {
+            outputs.insert(job.id.clone(), value.clone());
+            upstream.push((&job.id, value));
         }
     }
 
@@ -481,7 +495,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     ignored_edits.sort();
     let agentic = |plan: &StepPlan| pipeline.jobs.iter().filter(|job| job.id == plan.job).flat_map(|job| &job.steps).any(|step| step.common.id == plan.step && matches!(step.body, StepBody::Agent { .. }));
     let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan)).map(|plan| plan.job.clone());
-    Plan { source_run_id: source.run_id.clone(), steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
+    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
 }
 
 /// Вопрос о шаге: переносится ли его прошлый результат.
@@ -497,6 +511,9 @@ struct Question<'a> {
     produced_after: Option<&'a HashSet<String>>,
     engine_root: &'a str,
     config: &'a Config,
+    /// Выходы работ выше по графу, перенесённых целиком: часть ключа шага.
+    upstream: &'a Value,
+    output_unrecoverable: bool,
 }
 
 impl Question<'_> {
@@ -511,6 +528,9 @@ impl Question<'_> {
         if !previous["anchor_missing"].is_null() {
             return reason("нет якоря состояния дерева — переиспользовать нечего".to_string());
         }
+        if self.output_unrecoverable {
+            return reason("выход работы не восстановить: артефакт исходного прогона недоступен".to_string());
+        }
         if let Some(poisoned) = self.poisoned {
             return reason(poisoned.to_string());
         }
@@ -518,7 +538,7 @@ impl Question<'_> {
             return reason(format!("указано --from {}", from.describe()));
         }
         // Команда бэкенда входит в ключ шага агента: смена программы — другой шаг.
-        let key = burnex_document::lock::step_key_with(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), &json!([]), self.engine_root);
+        let key = burnex_document::lock::step_key_with(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), self.upstream, self.engine_root);
         let key_changed = previous["key"].as_str() != Some(&key);
         let nothing = HashSet::new();
         let touched = tree.touched(self.job, self.produced_after.unwrap_or(&nothing));

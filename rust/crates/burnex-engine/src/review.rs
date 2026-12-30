@@ -354,7 +354,7 @@ impl Dialect for Review<'_, '_, '_> {
 }
 
 /// Каталог шага: последние проход цикла, попытка работы и итерация.
-fn find_step_dir(job_dir: &Path, step: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn find_step_dir(job_dir: &Path, step: &str) -> Option<std::path::PathBuf> {
     let latest = |dir: &Path, prefix: &str| -> Option<std::path::PathBuf> {
         let numbers = fs::read_dir(dir).ok()?.flatten().filter_map(|entry| entry.file_name().to_string_lossy().strip_prefix(prefix)?.parse::<u32>().ok());
         numbers.max().map(|number| dir.join(format!("{prefix}{number}")))

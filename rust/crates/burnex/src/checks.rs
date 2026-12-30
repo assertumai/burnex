@@ -159,7 +159,8 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
     // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
-    if !strict && !dry_run && burnex_engine::unsupported(&expanded, &place.resolved.config).is_some() {
+    // Прогон Rust возобновляет только Rust: по умолчанию он берёт лишь то, что сумеет и возобновить.
+    if !strict && !dry_run && burnex_engine::resume::unsupported(&expanded, &place.resolved.config).is_some() {
         return Ok(None);
     }
     // Строгий режим отвечает за исполнителя и в пробном запуске: неумение — отказ.
@@ -171,6 +172,9 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         return Ok(Some(CONFIG_ERROR));
     }
     if dry_run {
+        if strict && let Some(what) = burnex_engine::resume::unsupported(&expanded, &place.resolved.config) {
+            println!("предупреждение: возобновить такой прогон исполнитель на Rust не сможет: {what}");
+        }
         println!("ok: {target} — проверка пройдена, прогон не запускался");
         return Ok(Some(0));
     }

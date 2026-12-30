@@ -315,7 +315,7 @@ impl Engine<'_> {
         // Возобновление: план решает о шаге в первой попытке работы и в первом проходе цикла.
         let planned = self.resume.filter(|_| run.attempt.is_none_or(|attempt| attempt <= 1) && run.pass.is_none_or(|pass| pass.iteration == 1)).and_then(|plan| plan.decision(job_id, step_id));
         match planned {
-            Some(Decision::Reuse(previous)) => return self.reuse_step(run, &step_dir, previous, steps, trail),
+            Some(Decision::Reuse(previous)) => return self.reuse_step(run, step, &step_dir, previous, steps, trail),
             Some(Decision::Skip(_)) => {
                 let reason = format!("план возобновления считал работу {job_id} пропущенной условием, как в прошлом прогоне, а условие выполнилось — возобновите без переноса пропуска: burnex resume --from {job_id}");
                 return Ok(StepDone { status: "violation", reason: Some(reason), cause: "expect_failed" });
@@ -451,7 +451,7 @@ impl Engine<'_> {
     }
 
     /// Перенести шаг прошлого прогона: его запись, выходы и состояние дерева после него.
-    fn reuse_step(&self, run: &JobRun, step_dir: &Path, previous: &Value, steps: &mut Vec<Value>, trail: &mut Trail) -> Result<StepDone> {
+    fn reuse_step(&self, run: &JobRun, step: &Step, step_dir: &Path, previous: &Value, steps: &mut Vec<Value>, trail: &mut Trail) -> Result<StepDone> {
         let job_id = &run.job.id;
         let source = self.resume.map(|plan| plan.source_run_id.as_str()).unwrap_or_default();
         let mut record = previous.clone();
@@ -469,9 +469,39 @@ impl Engine<'_> {
             let kind = Kind::parse(record["anchor_kind"].as_str());
             trail.last = Some(Anchor { kind, id: id.to_string() });
         }
+        let succeeded = record["status"] == "success";
         steps.push(record);
         self.record_steps(job_id, steps)?;
+        // Данные работы, перенесённые из исходного прогона, складываются в её запись так же, как после исполненного шага.
+        let violation = self.fold_job_data(run);
         self.refresh("running")?;
+        if let Some(violation) = violation {
+            return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
+        }
+        // Перенесённый шаг не исполнялся, структурированного выхода у него в этом прогоне нет: файл выхода
+        // переносится из исходного прогона — единственный источник `output.from`, когда работа перенесена не целиком.
+        let structural = match &step.body {
+            StepBody::Run { output_schema_path, .. } => output_schema_path.is_some(),
+            _ => true,
+        };
+        if let (true, true, Some(plan)) = (structural, succeeded, self.resume) {
+            let step_id = &step.common.id;
+            let transferred = crate::review::find_step_dir(&plan.source_dir.join("jobs").join(job_id), step_id).and_then(|dir| fs::read_to_string(dir.join("output.json")).ok()).and_then(|raw| {
+                self.write(&step_dir.join("output.json"), &raw).ok()?;
+                serde_json::from_str::<Value>(&raw).ok()
+            });
+            match (&transferred, plan.outputs.get(job_id)) {
+                (Some(value), _) => trail.structured = Some((step_id.clone(), value.clone())),
+                // Выход работы, перенесённой целиком, шагу не принадлежит: имени шага у него нет.
+                (None, Some(value)) => trail.structured = Some((String::new(), value.clone())),
+                (None, None) => {}
+            }
+            // Перенос названного шага мог не удаться: иначе работа опубликовала бы выходом результат другого шага.
+            if run.job.output.as_ref().is_some_and(|output| output.from.as_ref() == Some(step_id)) {
+                trail.output_missing = transferred.is_none();
+                trail.structured_from = transferred;
+            }
+        }
         Ok(StepDone { status: "success", reason: None, cause: "" })
     }
 

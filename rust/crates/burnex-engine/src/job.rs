@@ -47,6 +47,8 @@ pub(crate) struct Trail {
     pub structured: Option<(String, Value)>,
     /// Выход шага, названного `output.from` работы.
     pub structured_from: Option<Value>,
+    /// Шаг `output.from` перенесён из исходного прогона, а файла его выхода там нет.
+    pub output_missing: bool,
 }
 
 impl Trail {
@@ -157,6 +159,10 @@ impl Engine<'_> {
         };
         let job = &resolved;
         self.write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
+        // Данные перенесённых шагов переносятся до первого шага: работа ниже по графу читает их подстановкой.
+        if pass.is_none_or(|pass| pass.iteration == 1) {
+            self.transfer_job_data(job, &job_dir)?;
+        }
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
         let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::of(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd, self.nested()))?, ..Trail::default() };
@@ -315,7 +321,7 @@ impl Engine<'_> {
             trail.start = start;
         }
         let mut steps: Vec<Value> = Vec::new();
-        (trail.structured, trail.structured_from) = (None, None);
+        (trail.structured, trail.structured_from, trail.output_missing) = (None, None, false);
         for step in &job.steps {
             let done = self.run_step(run, step, &mut steps, trail)?;
             if let Some((from, value)) = &trail.structured
@@ -341,6 +347,9 @@ impl Engine<'_> {
         {
             return Ok(unpublished);
         }
+        if let (true, Some(output)) = (trail.output_missing, &job.output) {
+            return Ok(Outcome { status: "failed", reason: Some(format!("выход шага {} не перенесён из исходного прогона: файла нет или он не разбирается", output.from.as_deref().unwrap_or_default())), ..Outcome::default() });
+        }
         // Выход работы: результат названного шага либо последний структурированный выход.
         let published = job.output.as_ref().and_then(|_| trail.structured_from.clone().or_else(|| trail.structured.as_ref().map(|(_, value)| value.clone())));
         let Some(published) = published else { return Ok(Outcome::success()) };
@@ -356,12 +365,30 @@ impl Engine<'_> {
         Ok(Outcome { output: Some(published), ..Outcome::success() })
     }
 
+    /// Перенести данные работы из исходного прогона — только когда переносится хотя бы один её шаг:
+    /// работа, исполняемая с начала, начинает с чистого листа. Переносятся ключи, объявленные сегодня.
+    fn transfer_job_data(&self, job: &Job, job_dir: &std::path::Path) -> Result<()> {
+        let Some(plan) = self.resume else { return Ok(()) };
+        let target = job_dir.join("data.json");
+        if target.exists() || !plan.steps.iter().any(|step| step.job == job.id && matches!(step.decision, crate::resume::Decision::Reuse(_))) {
+            return Ok(());
+        }
+        let carried: serde_json::Map<String, Value> = std::fs::read_to_string(plan.source_dir.join("jobs").join(&job.id).join("data.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let allowed: serde_json::Map<String, Value> = carried.into_iter().filter(|(key, value)| value.is_string() && job.data.contains(key)).collect();
+        if allowed.is_empty() {
+            return Ok(());
+        }
+        self.bookkeep(&job.id, None, "перенос данных работы", || atomic_write(&target, &document(&Value::Object(allowed))))?;
+        Ok(())
+    }
+
     /// Отказ работы, не опубликовавшей объявленный выход.
     fn unpublished_outputs(&self, job: &Job) -> Option<Outcome> {
         let state = self.state();
         let published: HashSet<&String> = state.records.get(&job.id).and_then(|record| record["outputs"].as_object()).into_iter().flatten().map(|(key, _)| key).collect();
-        let missing = job.outputs.iter().find(|key| !published.contains(key))?;
-        Some(Outcome::failed(format!("работа {} не опубликовала объявленный выход «{missing}»", job.id), "expect_failed"))
+        let missing: Vec<&str> = job.outputs.iter().filter(|key| !published.contains(key)).map(String::as_str).collect();
+        // Причины у отказа нет: недостача — свойство скриптов работы, а не сбой, и повтор её не исправит.
+        (!missing.is_empty()).then(|| Outcome { status: "failed", reason: Some(format!("работа {} объявила выходы, но не опубликовала: {}", job.id, missing.join(", "))), ..Outcome::default() })
     }
 
     /// Записать шаги работы в её запись.

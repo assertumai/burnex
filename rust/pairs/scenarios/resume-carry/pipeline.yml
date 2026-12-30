@@ -1,0 +1,36 @@
+version: 1
+kind: pipeline
+name: resume-carry
+jobs:
+  judge:
+    session: per_step
+    output: {}
+    steps:
+      - id: decide
+        prompt: ДАЙ-JSON. Вынеси вердикт.
+        output_schema: ./schemas/verdict.json
+        expect:
+          - schema: ./schemas/verdict.json
+  publish:
+    needs: [judge]
+    session: per_step
+    data: [sha]
+    outputs: [rev]
+    steps:
+      - id: write
+        run:
+          - sh
+          - -c
+          - 'printf "{\"sha\": \"abc123\"}" > "$BURNEX_JOB_DIR/data.json"; printf "rev=r1\n" >> "$BURNEX_JOB_OUTPUTS"; mkdir -p "${run.dir}/notes"; echo заметка > "${run.dir}/notes/n.md"'
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']
+      - id: tail
+        run: [echo, 'вердикт ${jobs.judge.output.verdict}']
+  read:
+    needs: [publish]
+    steps:
+      - id: show
+        run:
+          - sh
+          - -c
+          - 'echo "sha ${jobs.publish.data.sha}, rev $NEEDS_PUBLISH_rev, вердикт ${jobs.judge.output.verdict}"; cat "${run.dir}/notes/n.md"'

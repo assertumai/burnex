@@ -761,6 +761,22 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
             engine.event(json!({ "kind": "tree.restored", "anchor": anchor.id, "path": options.cwd.to_string_lossy() }))
         })?;
     }
+    // Каталог прогона — ещё и место, куда шаги кладут своё (`${run.dir}`): всё, чего нет в раскладке журнала,
+    // переносится из исходного прогона, иначе шаг ниже перенесённого не нашёл бы файла, который тот оставил.
+    if let Some(plan) = options.resume.filter(|plan| plan.steps.iter().any(|step| matches!(step.decision, resume::Decision::Reuse(_)))) {
+        const OWN: [&str; 11] = ["run.json", "pipeline.lock.yml", "status.json", "events.ndjson", "usage.json", "artifacts", "jobs", "workspace", "anchors", "engine", "decisions"];
+        engine.bookkeep_run("перенос состояния каталога прогона", || {
+            for entry in fs::read_dir(&plan.source_dir)?.flatten() {
+                let name = entry.file_name();
+                if OWN.iter().any(|own| name == *own) {
+                    continue;
+                }
+                burnex_lanes::live::copy_tree(&entry.path(), &engine.run_dir.join(&name))?;
+                engine.event(json!({ "kind": "run_dir.carried", "path": name.to_string_lossy(), "source": plan.source_run_id }))?;
+            }
+            Ok(())
+        })?;
+    }
 
     let scheduled = scheduler::schedule(&engine);
     engine.with_trees(|trees, context| trees.dispose_unused(context))?;
