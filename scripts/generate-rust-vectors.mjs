@@ -41,6 +41,8 @@ import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, val
 
 import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
+import { buildGraph, executionOrder, loopEntryPoints, loopExit, loopMembersInOrder, loopOf } from '../dist/src/parts/pipeline/domain/graph.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -440,6 +442,52 @@ const paramCases = [
 const numberTexts = ['', ' ', '0', '-0', '+5', '12', ' 12 ', '1.5', '.5', '5.', '1e3', '1E-2', '1e', 'e3', '0x10', '0X1f', '-0x10', '0b101', '0o17', '0b', 'Infinity', '-Infinity', '+Infinity', 'infinity', 'inf', 'NaN', 'nan',
   '1_000', '1,5', '12abc', '--1', '1 2', '\n7\t', '\ufeff8', '00012', '1.2.3', '9007199254740993', '1e400', '0.1e1', '+.5e+1', '.', '+', '-', '0x', '٣'];
 
+/** Графы работ: `id: зависимости`, `all` — завершающая работа. */
+const graphCases = [
+  { jobs: { a: [], b: ['a'], c: ['a'], d: ['b', 'c'] } },
+  { jobs: { d: ['b', 'c'], c: ['a'], b: ['a'], a: [] } },
+  { jobs: { a: [], b: ['a'], c: ['b', 'a'], finish: 'all' } },
+  { jobs: { a: [], finish: 'all', b: ['a'], report: 'all' } },
+  { jobs: { a: ['b'], b: ['a'], c: ['a'], d: [] } },
+  { jobs: { a: ['a'] } },
+  { jobs: { a: ['b'], b: ['c'], c: ['a'], d: ['c'], e: ['d'], f: [] } },
+  { jobs: { a: ['missing'], b: ['a', 'ghost', 'ghost'] } },
+  { jobs: { a: [], b: ['a'], c: ['b'], d: ['c', 'a', 'b'] } },
+  { jobs: { a: [], b: ['a', 'a'] } },
+  { jobs: { a: [], finish: 'all', b: ['finish'] } },
+  { jobs: {} },
+  { jobs: { only: 'all' } },
+  { jobs: { plan: [], code: ['plan'], review: ['code'], fix: ['review'], ship: ['fix'], notify: 'all' }, loops: [['code', 'review', 'fix'], ['ship']], trees: ['code', 'fix'] },
+  { jobs: { plan: [], code: ['plan'], test: ['plan'], review: ['code', 'test'], ship: ['review'] }, loops: [['review', 'test', 'code'], ['absent', 'plan']], trees: ['test'] },
+  { jobs: { a: [], b: ['a'], c: ['a'], d: ['b'], e: ['c', 'd'] }, loops: [['b', 'c', 'd', 'e']], trees: [] },
+];
+function graphVector(entry) {
+  const jobs = Object.entries(entry.jobs).map(([id, needs]) => ({ id, needs }));
+  const loops = (entry.loops ?? []).map((members, index) => ({ name: `loop-${index}`, jobs: members }));
+  const { graph, problems } = buildGraph({ jobs });
+  const ids = (list) => list.map((job) => job.id);
+  return {
+    jobs,
+    loops: loops.map((loop) => loop.jobs),
+    trees: entry.trees ?? [],
+    expected: {
+      main: ids(graph.main),
+      terminal: ids(graph.terminal),
+      dependencies: [...graph.dependencies.entries()],
+      dependents: [...graph.dependents.entries()],
+      upstream: [...graph.upstream.entries()].map(([id, above]) => [id, [...above]]),
+      problems,
+      order: ids(executionOrder(graph)),
+      loops: loops.map((loop) => ({
+        members: ids(loopMembersInOrder(graph, loop)),
+        entry: ids(loopEntryPoints(graph, loop)),
+        exit: loopExit(graph, loop, (id) => (entry.trees ?? []).includes(id))?.id ?? null,
+      })),
+      loopOf: jobs.map((job) => loopOf(loops, job.id)?.name ?? null),
+    },
+  };
+}
+
 /** Случаи разрешения конфигурации: файлы пользователя и проекта, флаги. */
 const resolveCases = [
   { name: 'только встроенные умолчания' },
@@ -524,6 +572,7 @@ const files = {
     printed: [0, -0, 1, -1, 0.1, 1.5, 123456789, 1e21, 1e20, 123456789012345680000, 1.5e21, 1e-6, 1e-7, 1.234e-7, 0.000001234, 5e-324, 1.7976931348623157e308, -2.5e-9, 100, 0.30000000000000004, 2 ** 53, 1 / 3, NaN, Infinity, -Infinity].map((value) => ({ value: Number.isFinite(value) ? value : String(value), bits: [...new Uint8Array(new Float64Array([value]).buffer)], expected: String(value) })),
     numbers: numberTexts.map((text) => ({ text, expected: String(Number(text)) })),
   },
+  'graph.json': graphCases.map(graphVector),
   'load.json': loadCases.map(loadVector),
   'config-resolve.json': resolveCases.map(resolveVector),
   'config-merge.json': {

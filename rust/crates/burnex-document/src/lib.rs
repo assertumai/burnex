@@ -6,6 +6,7 @@ pub mod config;
 pub mod cron;
 pub mod expr;
 pub mod glob;
+pub mod graph;
 pub mod interpolate;
 pub mod load;
 pub mod outputs;

@@ -81,3 +81,33 @@ fn params_resolve_as_typescript_does() {
         assert_eq!(got.to_string(), case["expected"].to_string(), "переданы: {}", case["provided"]);
     }
 }
+
+#[test]
+fn job_graphs_are_built_as_typescript_builds_them() {
+    use burnex_document::graph::{JobNode, build_graph, execution_order, loop_entry_points, loop_exit, loop_members_in_order, loop_of};
+
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/graph.json")).unwrap();
+    assert!(cases.len() > 12);
+    for case in &cases {
+        let jobs: Vec<JobNode> = serde_json::from_value(case["jobs"].clone()).unwrap();
+        let loops: Vec<Vec<String>> = serde_json::from_value(case["loops"].clone()).unwrap();
+        let trees: Vec<String> = serde_json::from_value(case["trees"].clone()).unwrap();
+        let (graph, problems) = build_graph(&jobs);
+        let got = json!({
+            "main": graph.main,
+            "terminal": graph.terminal,
+            "dependencies": graph.dependencies.iter().collect::<Vec<_>>(),
+            "dependents": graph.dependents.iter().collect::<Vec<_>>(),
+            "upstream": graph.upstream.iter().collect::<Vec<_>>(),
+            "problems": problems,
+            "order": execution_order(&graph),
+            "loops": loops.iter().map(|members| json!({
+                "members": loop_members_in_order(&graph, members),
+                "entry": loop_entry_points(&graph, members),
+                "exit": loop_exit(&graph, members, |id| trees.iter().any(|tree| tree == id)),
+            })).collect::<Vec<_>>(),
+            "loopOf": jobs.iter().map(|job| loop_of(&loops, &job.id).and_then(|found| loops.iter().position(|members| members == found)).map(|index| format!("loop-{index}"))).collect::<Vec<_>>(),
+        });
+        assert_eq!(got, case["expected"], "работы: {}", case["jobs"]);
+    }
+}
