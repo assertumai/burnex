@@ -7,7 +7,9 @@
 
 mod agent;
 mod anchor;
+mod backend;
 mod job;
+mod prices;
 mod process;
 pub mod resume;
 mod scheduler;
@@ -49,6 +51,8 @@ pub struct RunOptions<'a> {
     pub engine_root: &'a str,
     /// План возобновления, если прогон продолжает прошлый.
     pub resume: Option<&'a resume::Plan>,
+    /// Встроенные плагины бэкендов, подключённые конфигурацией: записи манифеста прогона.
+    pub plugins: Vec<Value>,
     pub runs_root: &'a Path,
     /// Значение `BURNEX_BIN` для шагов: чем шаг зовёт движок.
     pub bin_path: &'a str,
@@ -91,6 +95,9 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     }
     // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
     let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some());
+    // Денежный потолок при бэкенде, который цену не сообщает, движок сопровождает прогнозом и предупреждениями.
+    let costly = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some());
+    let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents {
         if !pipeline.context.is_empty() {
@@ -131,11 +138,27 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
             match &step.body {
                 StepBody::Run { .. } => {}
-                StepBody::Agent { agent, output_schema_path, mcp, profile, .. } => {
-                    let backend = config.backends.get(agent);
-                    if !agent::BACKENDS.contains(&agent.as_str()) || backend.is_none() {
-                        return at(&format!("бэкенд {agent}"));
+                StepBody::Agent { agent, output_schema_path, mcp, profile, permissions, effort, .. } => {
+                    let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent.as_str())) else { return at(&format!("бэкенд {agent}")) };
+                    // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
+                    if agent != "claude" {
+                        if permissions.is_some() || backend.permissions.is_some() {
+                            return at(&format!("права (permissions) у бэкенда {agent}"));
+                        }
+                        if effort.is_some() && !backend::capabilities(agent, backend).effort {
+                            return at(&format!("effort у бэкенда {agent}"));
+                        }
+                        if !backend.user_mcp {
+                            return at(&format!("изоляция от MCP пользователя (user_mcp) у бэкенда {agent}"));
+                        }
+                        if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
+                            return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)");
+                        }
+                        if cost_declared {
+                            return at(&format!("денежный потолок при бэкенде {agent}, не сообщающем цену"));
+                        }
                     }
+                    let backend = Some(backend);
                     if backend.is_some_and(|backend| !backend.credentials.is_empty()) {
                         return at("учётные данные бэкенда (credentials)");
                     }
@@ -236,6 +259,7 @@ pub(crate) struct Engine<'a> {
     /// Каталог, из которого запущен прогон.
     pub cwd: &'a Path,
     pub engine_root: &'a str,
+    pub(crate) prices: prices::Prices,
     pub resume: Option<&'a resume::Plan>,
     pub anchor_kind: Kind,
     /// Коммит проекта на момент запуска, если проект — репозиторий git.
@@ -343,7 +367,7 @@ impl<'a> Engine<'a> {
         if let Some(cost) = pipeline.budget.as_ref().and_then(|limits| limits.cost_micro_usd) {
             budget["cost_limit_usd"] = json!(cost.0 / 1_000_000.0);
         }
-        for key in ["cost_unreported_attempts", "cost_source", "wallclock_ms"] {
+        for key in ["cost_unreported_attempts", "cost_source", "cost_catalog_as_of", "wallclock_ms"] {
             if let Some(value) = used.get(key) {
                 budget[key] = value.clone();
             }
@@ -485,7 +509,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         "project_root": options.project_root.to_string_lossy(),
         "workspace": workspace_record(pipeline),
         "anchor_kind": anchor_kind.name(),
-        "plugins": [],
+        "plugins": options.plugins,
         "inputs": pipeline.inputs,
         "git": {},
         "backends": options.config.backends.iter().map(|(name, backend)| (name.clone(), json!({ "command": backend.command }))).collect::<Map<String, Value>>(),
@@ -508,6 +532,8 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut progress = options.progress;
     progress(&format!("прогон {short}"));
     progress(&format!("журнал: {journal}"));
+    let prices = prices::Prices::load(options.engine_root)?;
+    let catalog_as_of = prices.as_of.clone();
     let engine = Engine {
         pipeline,
         config: options.config,
@@ -522,13 +548,26 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         lock_hash,
         cwd: options.cwd,
         engine_root: options.engine_root,
+        prices,
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::default(), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
+    // Бэкенд без сессий ведёт общий диалог работы как отдельные вызовы: об этом сказано один раз.
+    let mut degraded: Vec<&str> = Vec::new();
+    for job in pipeline.jobs.iter().filter(|job| job.session == "shared") {
+        for step in &job.steps {
+            let StepBody::Agent { agent, .. } = &step.body else { continue };
+            let sessions = options.config.backends.get(agent).is_some_and(|config| backend::capabilities(agent, config).sessions);
+            if !sessions && !degraded.contains(&agent.as_str()) {
+                degraded.push(agent);
+                engine.event(json!({ "kind": "backend.degraded", "backend": agent, "capability": "sessions", "detail": "session: shared исполняется как per_step" }))?;
+            }
+        }
+    }
     engine.say(&format!("прогон: начат — {}", pipeline.name));
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;

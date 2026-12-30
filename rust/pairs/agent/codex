@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Подставной агент на месте программы `codex`: поток записей `codex exec --json`.
+// Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429.
+// Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
+const args = process.argv.slice(2);
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => (prompt += chunk));
+process.stdin.on('end', () => {
+  const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
+  const resumed = args[1] === 'resume';
+  const thread = resumed ? args[2] : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
+  const out = (record) => console.log(JSON.stringify(record));
+  out({ type: 'thread.started', thread_id: thread });
+  out({ type: 'item.completed', item: { type: 'command_execution', command: 'ls', aggregated_output: 'pipeline.yml', exit_code: 0 } });
+  console.log('строка не по формату');
+  if (prompt.includes('ОКНО')) {
+    out({ type: 'error', message: JSON.stringify({ status: 429, error: { message: 'usage limit reached' } }) });
+    process.exit(1);
+  }
+  if (prompt.includes('ОТКАЗ')) {
+    out({ type: 'turn.failed', error: { message: 'модель недоступна' } });
+    process.exit(1);
+  }
+  out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}` } });
+  out({ type: 'turn.completed', usage: { input_tokens: 1500, cached_input_tokens: 300, output_tokens: 40 } });
+});

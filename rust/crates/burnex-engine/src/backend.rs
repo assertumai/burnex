@@ -1,0 +1,556 @@
+//! Бэкенды агентов: команда запуска и разбор потока вывода в общие события.
+//! Перенос адаптеров `backends/claude`, `codex`, `cursor`, `copilot`, `antigravity`.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use burnex_document::config::typed::BackendConfig;
+use burnex_document::model::Permissions;
+use burnex_journal::clock::{iso, now_ms};
+use serde_json::{Map, Value, json};
+
+/// Бэкенды, чей поток исполнитель умеет разбирать.
+pub(crate) const BACKENDS: &[&str] = &["claude", "codex", "cursor-agent", "copilot", "antigravity"];
+
+/// Разрешение, без которого агент в строгом режиме не опубликует данные работы.
+const DATA_COMMAND_PERMISSION: &str = "Bash(burnex data *)";
+/// Предел длины запроса, передаваемого аргументом запуска.
+const MAX_ARG_BYTES: usize = 128 * 1024;
+
+/// Что бэкенд умеет.
+pub(crate) struct Caps {
+    /// Продолжает диалог между вызовами.
+    pub sessions: bool,
+    /// Идентификатор диалога выдаёт бэкенд, а не движок.
+    pub backend_ids: bool,
+    pub effort: bool,
+}
+
+pub(crate) fn capabilities(name: &str, config: &BackendConfig) -> Caps {
+    Caps { sessions: name != "copilot" && config.sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity") }
+}
+
+/// Расход, пришедший записью потока: счётчики под именами журнала и, если есть, `pricing`.
+pub(crate) struct Delta {
+    pub usage: Map<String, Value>,
+    /// Сообщение, которому принадлежит расход: одно сообщение приходит несколькими записями.
+    pub message: Option<String>,
+}
+
+/// Итог вызова, как его сообщил бэкенд.
+#[derive(Default)]
+pub(crate) struct Outcome {
+    pub text: Option<String>,
+    /// Счётчики за весь вызов: заменяют накопленное по сообщениям.
+    pub usage: Option<Map<String, Value>>,
+    /// Цена диалога с его начала.
+    pub session_cost_usd: Option<f64>,
+    pub rate_limits: Option<Value>,
+    pub refusal: Option<Refusal>,
+    /// Отказы в правах: инструмент и его вход.
+    pub denials: Vec<(String, Option<Value>)>,
+}
+
+/// Запись потока бэкенда.
+pub(crate) enum Event {
+    Ignored,
+    Unparsed(String),
+    Init { data: Value, session: Option<String> },
+    Tool { name: String, input: Value, usage: Option<Delta> },
+    Usage(Delta),
+    Result(Outcome),
+    /// Строка ответа бэкенда, который пишет простым текстом.
+    Text(String),
+}
+
+/// Команда запуска.
+pub(crate) struct Launch {
+    pub command: Vec<String>,
+    /// Переменные, которые запуск добавляет окружению шага.
+    pub env: Vec<(String, String)>,
+    /// Запрос подаётся на вход процесса; иначе он уже в аргументах.
+    pub prompt_on_stdin: bool,
+}
+
+pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation) -> Result<Launch> {
+    let model = invocation.model.or(config.default_model.as_deref());
+    let session = invocation.session.filter(|_| invocation.resume && config.sessions);
+    let mut command = vec![config.command.clone()];
+    let mut push = |items: &[&str]| command.extend(items.iter().map(|item| (*item).to_string()));
+    let mut prompt_on_stdin = false;
+    match name {
+        "claude" => {
+            let (command, env) = launch_claude(config, invocation);
+            return Ok(Launch { command, env, prompt_on_stdin: true });
+        }
+        "codex" => {
+            push(&["exec"]);
+            if let Some(session) = session {
+                push(&["resume", session]);
+            }
+            push(&["--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\""]);
+            if let Some(model) = model {
+                push(&["-m", model]);
+            }
+            if let Some(effort) = invocation.effort {
+                push(&["-c", &format!("model_reasoning_effort={}", json!(effort))]);
+            }
+            push(&["-c", "approval_policy=\"never\"", "-"]);
+            prompt_on_stdin = true;
+        }
+        "cursor-agent" => {
+            push(&["-p", "--output-format", "stream-json", "--force"]);
+            if let Some(model) = model {
+                push(&["--model", model]);
+            }
+            if let Some(session) = session {
+                push(&["--resume", session]);
+            }
+            push(&["--", invocation.prompt]);
+        }
+        "copilot" | "antigravity" => {
+            if name == "copilot" {
+                push(&["--allow-all", "--no-color", "-s"]);
+            } else {
+                push(&["--output-format", "stream-json"]);
+            }
+            if let Some(model) = model {
+                push(&["--model", model]);
+            }
+            if name == "antigravity" {
+                if let Some(effort) = invocation.effort {
+                    push(&["--effort", effort]);
+                }
+                if let Some(session) = session {
+                    push(&["--conversation", session]);
+                }
+                push(&["--dangerously-skip-permissions"]);
+            }
+            let argument = format!("--prompt={}", invocation.prompt);
+            if argument.len() + 1 > MAX_ARG_BYTES {
+                bail!("Промпт шага не помещается в аргумент запуска {name}: предел {} KiB вместе с --prompt=", MAX_ARG_BYTES / 1024);
+            }
+            push(&[&argument]);
+        }
+        other => bail!("бэкенд {other} исполнитель не ведёт"),
+    }
+    Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), prompt_on_stdin })
+}
+
+/// Разобрать строку потока. `fresh` — вызов начал диалог, а не продолжил его.
+pub(crate) fn parse(name: &str, line: &str, fresh: bool) -> Event {
+    if name == "copilot" {
+        return Event::Text(line.trim_end_matches('\r').to_string());
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Event::Ignored;
+    }
+    let Ok(record) = serde_json::from_str::<Value>(trimmed) else { return Event::Unparsed(trimmed.to_string()) };
+    match name {
+        "claude" => parse_claude(record),
+        "codex" => parse_codex(record, fresh),
+        "cursor-agent" => parse_cursor(record),
+        "antigravity" => parse_antigravity(record),
+        _ => Event::Ignored,
+    }
+}
+
+fn text_of(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+fn parse_claude(record: Value) -> Event {
+    match record["type"].as_str() {
+        Some("system") if record["subtype"] == "init" => Event::Init { data: record, session: None },
+        Some("assistant") => {
+            let message = &record["message"];
+            let usage = read_usage(&message["usage"]).map(|usage| Delta { usage, message: text_of(&message["id"]) });
+            let tool = message["content"].as_array().into_iter().flatten().find(|block| block["type"] == "tool_use" && block["name"].is_string());
+            match (tool, usage) {
+                (Some(tool), usage) => Event::Tool { name: tool["name"].as_str().unwrap_or_default().to_string(), input: tool["input"].clone(), usage },
+                (None, Some(usage)) => Event::Usage(usage),
+                (None, None) => Event::Ignored,
+            }
+        }
+        Some("result") => {
+            let usage = read_usage(&record["usage"]);
+            let denials = record["permission_denials"].as_array().into_iter().flatten().filter(|denial| denial.is_object());
+            Event::Result(Outcome {
+                text: text_of(&record["result"]),
+                session_cost_usd: usage.as_ref().and_then(|_| record["total_cost_usd"].as_f64()),
+                rate_limits: usage.as_ref().and_then(|_| read_rate_limits(&record)),
+                usage,
+                refusal: read_refusal(&record),
+                denials: denials.filter_map(|denial| Some((denial.get("tool_name").or_else(|| denial.get("name")).and_then(Value::as_str)?.to_string(), denial.get("tool_input").or_else(|| denial.get("input")).cloned()))).collect(),
+            })
+        }
+        _ => Event::Ignored,
+    }
+}
+
+/// Счётчики под именами журнала: то, что есть в записи.
+fn counters(fields: [(&str, Option<f64>); 4]) -> Option<Map<String, Value>> {
+    let out: Map<String, Value> = fields.iter().filter_map(|(name, value)| value.map(|value| ((*name).to_string(), json!(value)))).collect();
+    (!out.is_empty()).then_some(out)
+}
+
+fn failure(message: String, refusal: Option<Refusal>) -> Event {
+    Event::Result(Outcome { text: Some(message), refusal, ..Outcome::default() })
+}
+
+fn parse_codex(record: Value, fresh: bool) -> Event {
+    let failed = |raw: &Value| {
+        let message = raw.as_str().map_or_else(|| raw.to_string(), str::to_string);
+        let refusal = codex_refusal(&message);
+        failure(message, refusal)
+    };
+    match record["type"].as_str() {
+        Some("thread.started") => Event::Init { session: text_of(&record["thread_id"]), data: record },
+        Some("item.completed") => {
+            let item = &record["item"];
+            match item["type"].as_str() {
+                Some("agent_message") => Event::Result(Outcome { text: text_of(&item["text"]), ..Outcome::default() }),
+                Some("mcp_tool_call") => Event::Tool { name: format!("mcp__{}__{}", item["server"].as_str().unwrap_or("?"), item["tool"].as_str().unwrap_or("?")), input: item["arguments"].clone(), usage: None },
+                Some(kind @ ("command_execution" | "file_change" | "web_search" | "collab_tool_call")) => Event::Tool { name: kind.to_string(), input: item.clone(), usage: None },
+                _ => Event::Ignored,
+            }
+        }
+        Some("turn.completed") => {
+            let raw = &record["usage"];
+            let number = |key: &str| raw.get(key).and_then(Value::as_f64);
+            let (cached, written) = (number("cached_input_tokens"), number("cache_write_input_tokens"));
+            let input = number("input_tokens").map(|input| (input - cached.unwrap_or(0.0) - written.unwrap_or(0.0)).max(0.0));
+            // Продолженный диалог сообщает вход за весь диалог либо за ход — цена по нему не считается.
+            let mut usage = Map::from_iter([("pricing".to_string(), json!({ "input_scope": if fresh { "turn" } else { "thread_or_turn" }, "requested_service_tier": "standard" }))]);
+            if raw.is_object() {
+                usage.extend(counters([("tokens_in", input), ("cache_read", cached), ("cache_write", written), ("tokens_out", number("output_tokens"))]).unwrap_or_default());
+                Event::Usage(Delta { usage, message: None })
+            } else {
+                Event::Usage(Delta { usage: Map::new(), message: None })
+            }
+        }
+        Some("turn.failed") => failed(&record["error"]["message"]),
+        Some("error") => failed(&record["message"]),
+        _ => Event::Ignored,
+    }
+}
+
+/// Отказ codex: сообщение — запись ошибки API либо свободный текст.
+fn codex_refusal(message: &str) -> Option<Refusal> {
+    let parsed = serde_json::from_str::<Value>(message).ok().filter(Value::is_object);
+    let error = parsed.as_ref().map(|record| &record["error"]);
+    let status_code = parsed.as_ref().and_then(|record| record["status"].as_i64());
+    let text = error.and_then(|error| error["message"].as_str()).unwrap_or(message).to_lowercase();
+    let class = match status_code {
+        Some(429) => "rate_limit",
+        Some(401 | 403) => "unauthenticated",
+        Some(_) => return None,
+        None if ["rate limit", "usage limit", "quota"].iter().any(|mark| text.contains(mark)) => "rate_limit",
+        None if ["unauthorized", "not logged in", "authentication"].iter().any(|mark| text.contains(mark)) => "unauthenticated",
+        None => return None,
+    };
+    let reset_at = error.filter(|_| class == "rate_limit").and_then(|error| match &error["resets_at"] {
+        Value::Number(at) => at.as_f64().map(|at| if at < 1e12 { at * 1000.0 } else { at } as i64),
+        Value::String(at) => burnex_journal::clock::parse_iso(at),
+        _ => error["resets_in_seconds"].as_f64().map(|seconds| now_ms() + (seconds * 1000.0) as i64),
+    });
+    Some(Refusal { class, message: message.to_string(), status_code, reset_at })
+}
+
+/// Отказ по тексту ошибки: окно подписки либо аутентификация.
+fn refusal_by_text(message: &str, limit: &[&str], auth: &[&str]) -> Option<Refusal> {
+    let text = message.to_lowercase();
+    let class = if limit.iter().any(|mark| text.contains(mark)) {
+        "rate_limit"
+    } else if auth.iter().any(|mark| text.contains(mark)) {
+        "unauthenticated"
+    } else {
+        return None;
+    };
+    Some(Refusal { class, message: message.to_string(), status_code: None, reset_at: None })
+}
+
+fn parse_cursor(record: Value) -> Event {
+    match record["type"].as_str() {
+        Some("system") if record["subtype"] == "init" => Event::Init { session: text_of(&record["session_id"]), data: record },
+        Some("assistant") => {
+            let parts: Vec<&str> = record["message"]["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect();
+            if parts.is_empty() { Event::Ignored } else { Event::Result(Outcome { text: Some(parts.concat()), ..Outcome::default() }) }
+        }
+        Some("tool_call") if record["subtype"] == "completed" => {
+            let Some((kind, body)) = record["tool_call"].as_object().and_then(|call| call.iter().next()) else { return Event::Ignored };
+            let name = kind.strip_suffix("ToolCall").filter(|name| !name.is_empty()).unwrap_or(kind);
+            Event::Tool { name: name.to_string(), input: body.get("args").cloned().unwrap_or(Value::Null), usage: None }
+        }
+        Some("result") => {
+            let text = text_of(&record["result"]);
+            if record["is_error"] == true {
+                let refusal = refusal_by_text(text.as_deref().unwrap_or_default(), &["rate limit", "usage limit"], &["unauthorized", "not logged in", "authentication"]);
+                return Event::Result(Outcome { text, refusal, ..Outcome::default() });
+            }
+            let raw = &record["usage"];
+            let number = |key: &str| raw.get(key).and_then(Value::as_f64);
+            let anthropic_read = number("cache_read_input_tokens");
+            // Счётчик OpenAI включает кешированный вход во вход; счётчик Anthropic — нет.
+            let openai_cached = if anthropic_read.is_none() { number("cached_input_tokens") } else { None };
+            let input = number("input_tokens").map(|input| (input - openai_cached.unwrap_or(0.0)).max(0.0));
+            let written = number("cache_creation_input_tokens").or_else(|| number("cache_write_input_tokens"));
+            let usage = counters([("tokens_in", input), ("tokens_out", number("output_tokens")), ("cache_read", anthropic_read.or(openai_cached)), ("cache_write", written)]);
+            Event::Result(Outcome { text, usage, ..Outcome::default() })
+        }
+        _ => Event::Ignored,
+    }
+}
+
+fn parse_antigravity(record: Value) -> Event {
+    match record["event"].as_str() {
+        Some("init") => Event::Init { session: text_of(&record["conversation_id"]).filter(|id| !id.is_empty()), data: record },
+        Some("step_update") => {
+            let step = &record["step_update"];
+            if step["step_type"] != "tool" || step["state"] != "DONE" {
+                return Event::Ignored;
+            }
+            let Some(name) = step["tool_info"]["name"].as_str().or_else(|| step["tool_name"].as_str()) else { return Event::Ignored };
+            Event::Tool { name: name.to_string(), input: step["tool_info"]["parameters"].clone(), usage: None }
+        }
+        Some("result") if record["result"].is_object() => {
+            let result = &record["result"];
+            let raw = &result["usage"];
+            let number = |key: &str| raw.get(key).and_then(Value::as_f64);
+            let read = number("cache_read_tokens");
+            let (output, thinking) = (number("output_tokens"), number("thinking_tokens"));
+            let spoken = (output.is_some() || thinking.is_some()).then(|| output.unwrap_or(0.0) + thinking.unwrap_or(0.0));
+            let usage = counters([("tokens_in", number("input_tokens").map(|input| (input - read.unwrap_or(0.0)).max(0.0))), ("tokens_out", spoken), ("cache_read", read), ("cache_write", None)]);
+            let text = text_of(&result["response"]);
+            if result["status"] != "SUCCESS" {
+                let message = result["error"].as_str().filter(|error| !error.is_empty()).map_or_else(|| result["status"].as_str().unwrap_or_default().to_string(), str::to_string);
+                let exhausted = message.to_lowercase().split("resource").skip(1).any(|rest| rest.starts_with("exhausted") || rest.chars().skip(1).collect::<String>().starts_with("exhausted"));
+                let refusal = if exhausted { Some(Refusal { class: "rate_limit", message: message.clone(), status_code: None, reset_at: None }) } else { refusal_by_text(&message, &["rate limit", "quota", "limit remaining"], &["authentication required", "unauthenticated", "not logged in"]) };
+                return Event::Result(Outcome { text: text.filter(|text| !text.is_empty()), usage, refusal, ..Outcome::default() });
+            }
+            Event::Result(Outcome { text, usage, ..Outcome::default() })
+        }
+        _ => Event::Ignored,
+    }
+}
+
+/// Отказ самого бэкенда: окно подписки либо аутентификация.
+pub(crate) struct Refusal {
+    pub class: &'static str,
+    pub message: String,
+    pub status_code: Option<i64>,
+    pub reset_at: Option<i64>,
+}
+
+impl Refusal {
+    pub fn document(&self) -> Value {
+        let mut refusal = json!({ "class": self.class, "message": self.message });
+        if let Some(code) = self.status_code {
+            refusal["statusCode"] = json!(code);
+        }
+        if let Some(at) = self.reset_at {
+            refusal["resetAt"] = json!(at);
+        }
+        refusal
+    }
+
+    pub fn describe(&self) -> String {
+        if self.class == "unauthenticated" {
+            return format!("отказ аутентификации бэкенда: {}. Обновите аутентификацию бэкенда и возобновите прогон командой burnex resume.", self.message);
+        }
+        let resets = self.reset_at.map_or_else(String::new, |at| format!("; окно сбросится {}", iso(at)));
+        format!("упор в окно лимита подписки бэкенда: {}{resets}", self.message)
+    }
+}
+
+/// Счётчики токенов записи бэкенда под именами журнала.
+fn read_usage(raw: &Value) -> Option<Map<String, Value>> {
+    let mapping = [("input_tokens", "tokens_in"), ("output_tokens", "tokens_out"), ("cache_read_input_tokens", "cache_read"), ("cache_creation_input_tokens", "cache_write")];
+    let out: Map<String, Value> = mapping.iter().filter_map(|(from, to)| raw.get(*from).filter(|value| value.is_number()).map(|value| ((*to).to_string(), value.clone()))).collect();
+    (!out.is_empty()).then_some(out)
+}
+
+fn read_rate_limits(record: &Value) -> Option<Value> {
+    let mut out = Map::new();
+    for (window, item) in record["rate_limits"].as_object()? {
+        let Some(used) = item.get("used_percentage").or_else(|| item.get("used_pct")).filter(|value| value.is_number()) else { continue };
+        let mut limit = json!({ "used_pct": used });
+        if let Some(resets) = item.get("resets_at").filter(|value| value.is_number()) {
+            limit["resets_at"] = resets.clone();
+        }
+        out.insert(window.clone(), limit);
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+fn read_refusal(record: &Value) -> Option<Refusal> {
+    if record["is_error"] != true {
+        return None;
+    }
+    let status_code = record["api_error_status"].as_i64();
+    if status_code.is_none() && record["terminal_reason"] != "api_error" {
+        return None;
+    }
+    let message = record["result"].as_str().unwrap_or_default().to_string();
+    let lower = message.to_lowercase();
+    let class = match status_code {
+        Some(429) => "rate_limit",
+        Some(401 | 403) => "unauthenticated",
+        Some(_) => return None,
+        None if lower.contains("session limit") || lower.contains("usage limit") => "rate_limit",
+        None if ["failed to authenticate", "authentication failed", "oauth session"].iter().any(|mark| lower.contains(mark)) => "unauthenticated",
+        None => return None,
+    };
+    // Момент сброса окна из текста отказа исполнитель не разбирает.
+    Some(Refusal { class, message, status_code, reset_at: None })
+}
+
+/// Действующие права шага: объявленные им, иначе права бэкенда; строгость наследуется.
+fn effective_permissions(declared: Option<&Permissions>, base: Option<&Value>) -> Option<Permissions> {
+    let list = |value: &Value| value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let base = base.map(|base| Permissions { mode: base["mode"].as_str().map(str::to_string), allow: list(&base["allow"]), deny: list(&base["deny"]), enforce: base["enforce"].as_str().map(str::to_string) });
+    let enforce = declared.and_then(|policy| policy.enforce.clone()).or_else(|| base.as_ref().and_then(|policy| policy.enforce.clone()));
+    let mut policy = declared.cloned().or(base)?;
+    if enforce.is_some() {
+        policy.enforce = enforce;
+    }
+    Some(policy)
+}
+
+/// Что известно о вызове к моменту запуска.
+pub(crate) struct Invocation<'i> {
+    pub prompt: &'i str,
+    pub model: Option<&'i str>,
+    pub effort: Option<&'i str>,
+    /// Диалог: его заводит движок либо сообщил бэкенд прошлым вызовом.
+    pub session: Option<&'i str>,
+    /// Продолжать диалог `session`, а не начинать новый.
+    pub resume: bool,
+    pub permissions: Option<&'i Permissions>,
+    pub scratch: &'i Path,
+}
+
+/// Команда запуска `claude` и переменные, которые она добавляет окружению.
+fn launch_claude(config: &BackendConfig, invocation: &Invocation) -> (Vec<String>, Vec<(String, String)>) {
+    let mut command: Vec<String> = [config.command.as_str(), "--print", "--output-format", "stream-json", "--verbose"].map(str::to_string).to_vec();
+    let mut push = |items: &[&str]| command.extend(items.iter().map(|item| (*item).to_string()));
+    if let Some(model) = invocation.model.or(config.default_model.as_deref()) {
+        push(&["--model", model]);
+    }
+    if let Some(effort) = invocation.effort {
+        push(&["--effort", effort]);
+    }
+    if config.sessions {
+        push(&[if invocation.resume { "--resume" } else { "--session-id" }, invocation.session.unwrap_or_default()]);
+    }
+    let permissions = effective_permissions(invocation.permissions, config.permissions.as_ref());
+    let strict = permissions.as_ref().is_some_and(|policy| policy.enforce.as_deref() == Some("strict"));
+    let mode = permissions.as_ref().and_then(|policy| policy.mode.as_deref());
+    let mut strict_mcp = false;
+    if strict {
+        push(&["--setting-sources", "project"]);
+        if mode.is_none() {
+            push(&["--permission-mode", "manual"]);
+        }
+        push(&["--add-dir", &invocation.scratch.to_string_lossy()]);
+        if config.mcp {
+            push(&["--strict-mcp-config"]);
+            strict_mcp = true;
+        }
+    }
+    if let Some(mode) = mode {
+        push(&["--permission-mode", mode]);
+    }
+    let mut allow: Vec<&str> = permissions.as_ref().and_then(|policy| policy.allow.as_ref()).into_iter().flatten().map(String::as_str).collect();
+    if strict && !allow.contains(&DATA_COMMAND_PERMISSION) {
+        allow.push(DATA_COMMAND_PERMISSION);
+    }
+    if !allow.is_empty() {
+        push(&["--allowedTools", &allow.join(" ")]);
+    }
+    if let Some(deny) = permissions.as_ref().and_then(|policy| policy.deny.as_ref()).filter(|deny| !deny.is_empty()) {
+        push(&["--disallowedTools", &deny.join(" ")]);
+    }
+    let mut env = Vec::new();
+    if !config.user_mcp {
+        if !strict_mcp {
+            push(&["--strict-mcp-config"]);
+        }
+        env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()));
+    }
+    env.extend(config.env.iter().map(|(name, value)| (name.clone(), value.clone())));
+    (command, env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burnex_base::units::Num;
+    use indexmap::IndexMap;
+
+    fn backend() -> BackendConfig {
+        BackendConfig {
+            command: "claude".into(),
+            enabled: true,
+            default_model: Some("sonnet".into()),
+            model_tiers: IndexMap::new(),
+            concurrency: Num(1.0),
+            cache_read_weight: Num(0.1),
+            sessions: true,
+            structured_output: true,
+            strict_permissions: true,
+            mcp: true,
+            user_mcp: true,
+            permissions: None,
+            env: IndexMap::new(),
+            credentials: IndexMap::new(),
+        }
+    }
+
+    #[test]
+    fn launch_starts_a_session_with_the_default_model() {
+        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch") };
+        let (command, env) = launch_claude(&backend(), &invocation);
+        assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn launch_resumes_under_strict_permissions_without_user_connectors() {
+        let config = BackendConfig { user_mcp: false, permissions: Some(json!({ "enforce": "strict" })), env: IndexMap::from([("X".to_string(), "1".to_string())]), ..backend() };
+        let declared = Permissions { mode: None, allow: Some(vec!["Read".into()]), deny: Some(vec!["WebFetch".into(), "Write".into()]), enforce: None };
+        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch") };
+        let (command, env) = launch_claude(&config, &invocation);
+        let expected = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort", "high", "--resume", "s-2", "--setting-sources", "project", "--permission-mode", "manual", "--add-dir", "/scratch", "--strict-mcp-config", "--allowedTools", "Read Bash(burnex data *)", "--disallowedTools", "WebFetch Write"];
+        assert_eq!(command, expected);
+        assert_eq!(env, [("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()), ("X".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn other_backends_launch_with_the_prompt_where_they_read_it() {
+        let config = |command: &str| BackendConfig { command: command.into(), default_model: None, ..backend() };
+        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch") };
+        let codex = launch("codex", &config("codex"), &invocation(Some("t-1"), true)).unwrap();
+        assert_eq!(codex.command, ["codex", "exec", "resume", "t-1", "--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\"", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-c", "approval_policy=\"never\"", "-"]);
+        assert!(codex.prompt_on_stdin);
+        let cursor = launch("cursor-agent", &config("cursor-agent"), &invocation(None, false)).unwrap();
+        assert_eq!(cursor.command, ["cursor-agent", "-p", "--output-format", "stream-json", "--force", "--model", "m", "--", "вопрос"]);
+        assert!(!cursor.prompt_on_stdin);
+        let copilot = launch("copilot", &config("copilot"), &invocation(Some("x"), true)).unwrap();
+        assert_eq!(copilot.command, ["copilot", "--allow-all", "--no-color", "-s", "--model", "m", "--prompt=вопрос"]);
+        let antigravity = launch("antigravity", &config("agy"), &invocation(Some("c-1"), true)).unwrap();
+        assert_eq!(antigravity.command, ["agy", "--output-format", "stream-json", "--model", "m", "--effort", "high", "--conversation", "c-1", "--dangerously-skip-permissions", "--prompt=вопрос"]);
+    }
+
+    #[test]
+    fn codex_usage_excludes_cached_input_and_marks_a_continued_thread() {
+        let line = r#"{"type":"turn.completed","usage":{"input_tokens":1500,"cached_input_tokens":300,"output_tokens":40}}"#;
+        let Event::Usage(delta) = parse("codex", line, false) else { panic!("ждали расход") };
+        assert_eq!(Value::Object(delta.usage), json!({ "pricing": { "input_scope": "thread_or_turn", "requested_service_tier": "standard" }, "tokens_in": 1200.0, "cache_read": 300.0, "tokens_out": 40.0 }));
+        let refused = r#"{"type":"error","message":"{\"status\":429,\"error\":{\"message\":\"usage limit reached\",\"resets_at\":1900000000}}"}"#;
+        let Event::Result(outcome) = parse("codex", refused, true) else { panic!("ждали итог") };
+        let refusal = outcome.refusal.expect("отказ");
+        assert_eq!((refusal.class, refusal.status_code, refusal.reset_at), ("rate_limit", Some(429), Some(1_900_000_000_000)));
+    }
+}

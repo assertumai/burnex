@@ -45,10 +45,16 @@ fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome 
     }
     copy_dir(scenario, &project);
     fs::create_dir_all(project.join(".burnex")).unwrap();
-    fs::write(project.join(".burnex/config.yml"), "version: 1\n").unwrap();
+    // Сценарий может принести конфигурацию проекта: файл `config.yml` в его каталоге.
+    match fs::rename(project.join("config.yml"), project.join(".burnex/config.yml")) {
+        Ok(()) => {}
+        Err(_) => fs::write(project.join(".burnex/config.yml"), "version: 1\n").unwrap(),
+    }
     fs::create_dir_all(home.join(".burnex")).unwrap();
-    let agent = repo().join("rust/pairs/agent/claude");
-    fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n  claude:\n    command: {}\n", agent.display())).unwrap();
+    // Каждый бэкенд подменён подставным агентом; настройка бэкенда без его плагина ничего не меняет.
+    let agents = repo().join("rust/pairs/agent");
+    let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n", agents.join(name).display())).collect();
+    fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n{backends}")).unwrap();
     // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
     if scenario.join("git").exists() {
         for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {

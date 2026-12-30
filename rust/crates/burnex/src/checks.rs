@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use burnex_document::config::merge::{Source, describe_source};
-use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_plugins, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_foreign_plugins, has_plugins, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::model::ExpandedPipeline;
 use burnex_document::lint::{Diagnostic, LintOptions, Severity, adapters, has_errors, lint_pipeline, published_schemas};
@@ -201,6 +201,9 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         signal_hook::flag::register_conditional_default(signal, Arc::clone(&cancel))?;
         signal_hook::flag::register(signal, Arc::clone(&cancel))?;
     }
+    // Запись манифеста о встроенном плагине бэкенда: имя, версия и модуль в поставке движка.
+    let modules = node_bin.canonicalize().ok().and_then(|bin| bin.parent().map(|dir| dir.join("parts/backends"))).unwrap_or_default();
+    let plugins = resolved.shipped_plugins.iter().filter_map(|module| module.rsplit('/').next()).map(|name| serde_json::json!({ "name": name, "version": "0.1.0", "source": modules.join(name).join("index.js").to_string_lossy() })).collect();
     burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded,
         resume,
@@ -208,6 +211,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         project_root: &burnex_journal::find_project_root(cwd),
         cwd,
         engine_root: &place.engine.to_string_lossy(),
+        plugins,
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
@@ -332,7 +336,9 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
     };
     let options = ResolveOptions { cwd: cwd.clone(), home: user_home.clone(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() };
     let Ok(resolved) = resolve_config(&options) else { return Ok(None) };
-    if has_plugins(&resolved, &cwd) {
+    // Встроенные бэкенды исполнитель ведёт сам; остальные команды с любыми плагинами остаются у движка.
+    let executes = matches!(call, Call::Run { .. } | Call::Resume { .. });
+    if if executes { has_foreign_plugins(&resolved, &cwd) } else { has_plugins(&resolved, &cwd) } {
         return Ok(None);
     }
     match call {

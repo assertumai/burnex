@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+// Подставной агент на месте программы `copilot`: ответ простым текстом, без записей и расхода.
+// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — код 1.
+const prompt = (process.argv.find((arg) => arg.startsWith('--prompt=')) ?? '').slice('--prompt='.length);
+const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
+console.log('');
+console.log(`копилот: ${first}`);
+console.log('');
+console.log('вторая строка ответа');
+console.log('');
+if (prompt.includes('ОТКАЗ')) {
+  console.error('copilot: нет доступа к модели');
+  process.exit(1);
+}

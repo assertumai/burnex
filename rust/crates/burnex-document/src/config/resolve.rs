@@ -211,9 +211,14 @@ fn has_subdirs(dir: &Path) -> bool {
 
 /// Участвуют ли в проекте плагины: ключ `plugins`, каталоги плагинов, патчи состава, плагины пакетов.
 pub fn has_plugins(resolved: &Resolved, cwd: &Path) -> bool {
+    !resolved.shipped_plugins.is_empty() || has_foreign_plugins(resolved, cwd)
+}
+
+/// Участвуют ли плагины помимо встроенных в поставку бэкендов.
+pub fn has_foreign_plugins(resolved: &Resolved, cwd: &Path) -> bool {
     let home = resolved.global_path.parent().unwrap_or(Path::new("")).to_path_buf();
     let cabinet = cabinet_dir(cwd);
-    if !resolved.foreign_plugins.is_empty() || !resolved.shipped_plugins.is_empty() {
+    if !resolved.foreign_plugins.is_empty() {
         return true;
     }
     if [&home, &cabinet].iter().any(|dir| has_subdirs(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {

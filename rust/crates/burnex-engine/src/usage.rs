@@ -186,9 +186,15 @@ pub(crate) struct UsageBook {
     unreported: Vec<&'static str>,
     /// Попытки, цена которых неизвестна.
     unpriced: Vec<Address>,
+    /// Дата каталога цен: называется, если по нему посчитана хоть одна цена.
+    catalog_as_of: String,
 }
 
 impl UsageBook {
+    pub fn new(catalog_as_of: String) -> Self {
+        Self { catalog_as_of, ..Self::default() }
+    }
+
     /// Записать расход попытки; повторная запись того же адреса заменяет прежнюю.
     pub fn record(&mut self, (job, step): (&str, &str), job_attempt: Option<u32>, attempt: u32, round: u32, usage: &Value, cache_read_weight: f64) {
         let number = |key: &str| usage[key].as_f64().unwrap_or(0.0);
@@ -271,6 +277,9 @@ impl UsageBook {
         if let Some(source) = total.source().filter(|_| total.priced > 0) {
             budget["cost_source"] = json!(source);
         }
+        if total.from_catalog > 0 {
+            budget["cost_catalog_as_of"] = json!(self.catalog_as_of);
+        }
         budget["wallclock_ms"] = json!(elapsed_ms);
         budget
     }
@@ -350,6 +359,12 @@ impl UsageBook {
             entry.insert("steps".into(), Value::Object(step_reports));
             job_reports.insert(job.to_string(), Value::Object(entry));
         }
-        json!({ "run_id": run_id, "total": totals, "unreported": unreported, "jobs": job_reports })
+        let mut report = json!({ "run_id": run_id, "total": totals });
+        if total.from_catalog > 0 {
+            report["cost_catalog_as_of"] = json!(self.catalog_as_of);
+        }
+        report["unreported"] = json!(unreported);
+        report["jobs"] = Value::Object(job_reports);
+        report
     }
 }

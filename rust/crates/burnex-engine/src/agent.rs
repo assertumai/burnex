@@ -1,31 +1,26 @@
-//! Шаг агента: запуск бэкенда `claude`, разбор его потока, сессии и расход попытки.
-//! Перенос `run/exec/agentStep.ts`, участка `runAgentStep` и адаптера `backends/claude`.
+//! Шаг агента: запуск бэкенда, учёт событий его потока, сессии и расход попытки.
+//! Перенос `run/exec/agentStep.ts` и участка `runAgentStep`; сами бэкенды — в `backend`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
-use burnex_document::config::typed::BackendConfig;
-use burnex_document::model::{Attempts, Permissions, StepBody};
+use burnex_document::model::{Attempts, StepBody};
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Map, Value, json};
 
+use crate::backend::{self, Delta, Event, Invocation, Refusal};
+use crate::prices::{Prices, estimate};
 use crate::process::{Ended, Spawn, watch_process};
 use crate::step::Place;
 use crate::usage::Exceeded;
 use crate::step::{Check, Performed};
 use crate::{Engine, document};
 
-/// Бэкенды, чей поток исполнитель умеет разбирать.
-pub(crate) const BACKENDS: &[&str] = &["claude"];
-
-/// Разрешение, без которого агент в строгом режиме не опубликует данные работы.
-const DATA_COMMAND_PERMISSION: &str = "Bash(burnex data *)";
 /// Инструменты, чтение которыми считается наблюдённым входом шага.
 const READING_TOOLS: &[&str] = &["Read", "Grep", "Glob", "NotebookRead"];
 
@@ -69,6 +64,8 @@ struct Usage {
     reported_cost_usd: Option<f64>,
     session_cost_usd: Option<f64>,
     peak_prefix_tokens: Option<f64>,
+    /// Как бэкенд считает вход и по какому тарифу: от этого зависит цена по каталогу.
+    pricing: Option<Value>,
 }
 
 const TOKEN_FIELDS: [&str; 4] = ["tokens_in", "tokens_out", "cache_read", "cache_write"];
@@ -76,6 +73,7 @@ const TOKEN_FIELDS: [&str; 4] = ["tokens_in", "tokens_out", "cache_read", "cache
 impl Usage {
     /// Значения, пришедшие от бэкенда, заменяют прежние.
     fn merge(&mut self, patch: &Map<String, Value>) {
+        self.pricing = patch.get("pricing").cloned().or(self.pricing.take());
         for (index, field) in TOKEN_FIELDS.iter().enumerate() {
             if let Some(value) = patch.get(*field).and_then(Value::as_f64) {
                 self.tokens[index] = Some(value);
@@ -91,15 +89,20 @@ impl Usage {
                 self.tokens[index] = Some(self.tokens[index].unwrap_or(0.0) + value);
             }
         }
-        // Префикс сообщения: всё, что модель прочла на этом ходу.
-        if read("tokens_in").is_some() || read("cache_read").is_some() || read("cache_write").is_some() {
+        self.pricing = patch.get("pricing").cloned().or(self.pricing.take());
+        // Префикс сообщения: всё, что модель прочла на этом ходу. Счёт входа за диалог префиксом не является.
+        let per_request = patch.get("pricing").and_then(|pricing| pricing["input_scope"].as_str()).is_none_or(|scope| scope == "request");
+        if per_request && (read("tokens_in").is_some() || read("cache_read").is_some() || read("cache_write").is_some()) {
             let prefix = read("tokens_in").unwrap_or(0.0) + read("cache_read").unwrap_or(0.0) + read("cache_write").unwrap_or(0.0);
             self.peak_prefix_tokens = Some(self.peak_prefix_tokens.map_or(prefix, |peak| peak.max(prefix)));
         }
     }
 
-    fn document(&self) -> Value {
+    fn document(&self, prices: &Prices) -> Value {
         let mut usage = json!({ "backend": self.backend });
+        if let Some(pricing) = &self.pricing {
+            usage["pricing"] = pricing.clone();
+        }
         if let Some(model) = &self.model {
             usage["model"] = json!(model);
         }
@@ -113,162 +116,29 @@ impl Usage {
         if let Some(total) = self.session_cost_usd {
             usage["session_cost_usd"] = json!(Num(total));
         }
-        // Цена, сообщённая бэкендом, и есть цена вызова; каталог цен исполнитель не ведёт.
+        // Цена, сообщённая бэкендом, и есть цена вызова; иначе она считается по каталогу, если по нему считается.
+        let thread_wide = self.pricing.as_ref().is_some_and(|pricing| pricing["input_scope"] == "thread_or_turn");
+        let entry = self.model.as_ref().filter(|_| self.tokens[0].is_some() && self.tokens[1].is_some()).and_then(|model| prices.find(&self.backend, model));
         if let Some(cost) = self.reported_cost_usd {
             usage["reported_cost_usd"] = json!(Num(cost));
             usage["cost_usd"] = json!(Num(cost));
             usage["cost_source"] = json!("reported");
+        } else if thread_wide {
+            usage["cost_incomplete"] = json!(true);
+        } else if let Some(entry) = entry {
+            match estimate(entry, self.tokens, self.pricing.as_ref()) {
+                Some(cost) => {
+                    usage["cost_usd"] = json!(Num(cost));
+                    usage["cost_source"] = json!("catalog");
+                }
+                None => usage["cost_incomplete"] = json!(true),
+            }
         }
         if let Some(peak) = self.peak_prefix_tokens {
             usage["peak_prefix_tokens"] = json!(Num(peak));
         }
         usage
     }
-}
-
-/// Отказ самого бэкенда: окно подписки либо аутентификация.
-struct Refusal {
-    class: &'static str,
-    message: String,
-    status_code: Option<i64>,
-    reset_at: Option<i64>,
-}
-
-impl Refusal {
-    fn document(&self) -> Value {
-        let mut refusal = json!({ "class": self.class, "message": self.message });
-        if let Some(code) = self.status_code {
-            refusal["statusCode"] = json!(code);
-        }
-        if let Some(at) = self.reset_at {
-            refusal["resetAt"] = json!(at);
-        }
-        refusal
-    }
-
-    fn describe(&self) -> String {
-        if self.class == "unauthenticated" {
-            return format!("отказ аутентификации бэкенда: {}. Обновите аутентификацию бэкенда и возобновите прогон командой burnex resume.", self.message);
-        }
-        let resets = self.reset_at.map_or_else(String::new, |at| format!("; окно сбросится {}", iso(at)));
-        format!("упор в окно лимита подписки бэкенда: {}{resets}", self.message)
-    }
-}
-
-/// Счётчики токенов записи бэкенда под именами журнала.
-fn read_usage(raw: &Value) -> Option<Map<String, Value>> {
-    let mapping = [("input_tokens", "tokens_in"), ("output_tokens", "tokens_out"), ("cache_read_input_tokens", "cache_read"), ("cache_creation_input_tokens", "cache_write")];
-    let out: Map<String, Value> = mapping.iter().filter_map(|(from, to)| raw.get(*from).filter(|value| value.is_number()).map(|value| ((*to).to_string(), value.clone()))).collect();
-    (!out.is_empty()).then_some(out)
-}
-
-fn read_rate_limits(record: &Value) -> Option<Value> {
-    let mut out = Map::new();
-    for (window, item) in record["rate_limits"].as_object()? {
-        let Some(used) = item.get("used_percentage").or_else(|| item.get("used_pct")).filter(|value| value.is_number()) else { continue };
-        let mut limit = json!({ "used_pct": used });
-        if let Some(resets) = item.get("resets_at").filter(|value| value.is_number()) {
-            limit["resets_at"] = resets.clone();
-        }
-        out.insert(window.clone(), limit);
-    }
-    (!out.is_empty()).then_some(Value::Object(out))
-}
-
-fn read_refusal(record: &Value) -> Option<Refusal> {
-    if record["is_error"] != true {
-        return None;
-    }
-    let status_code = record["api_error_status"].as_i64();
-    if status_code.is_none() && record["terminal_reason"] != "api_error" {
-        return None;
-    }
-    let message = record["result"].as_str().unwrap_or_default().to_string();
-    let lower = message.to_lowercase();
-    let class = match status_code {
-        Some(429) => "rate_limit",
-        Some(401 | 403) => "unauthenticated",
-        Some(_) => return None,
-        None if lower.contains("session limit") || lower.contains("usage limit") => "rate_limit",
-        None if ["failed to authenticate", "authentication failed", "oauth session"].iter().any(|mark| lower.contains(mark)) => "unauthenticated",
-        None => return None,
-    };
-    // Момент сброса окна из текста отказа исполнитель не разбирает.
-    Some(Refusal { class, message, status_code, reset_at: None })
-}
-
-/// Действующие права шага: объявленные им, иначе права бэкенда; строгость наследуется.
-fn effective_permissions(declared: Option<&Permissions>, base: Option<&Value>) -> Option<Permissions> {
-    let list = |value: &Value| value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
-    let base = base.map(|base| Permissions { mode: base["mode"].as_str().map(str::to_string), allow: list(&base["allow"]), deny: list(&base["deny"]), enforce: base["enforce"].as_str().map(str::to_string) });
-    let enforce = declared.and_then(|policy| policy.enforce.clone()).or_else(|| base.as_ref().and_then(|policy| policy.enforce.clone()));
-    let mut policy = declared.cloned().or(base)?;
-    if enforce.is_some() {
-        policy.enforce = enforce;
-    }
-    Some(policy)
-}
-
-/// Что известно о вызове к моменту запуска.
-struct Invocation<'i> {
-    model: Option<&'i str>,
-    effort: Option<&'i str>,
-    session: &'i str,
-    resume: bool,
-    permissions: Option<&'i Permissions>,
-    scratch: &'i Path,
-}
-
-/// Команда запуска `claude` и переменные, которые она добавляет окружению.
-fn launch(config: &BackendConfig, invocation: &Invocation) -> (Vec<String>, Vec<(String, String)>) {
-    let mut command: Vec<String> = [config.command.as_str(), "--print", "--output-format", "stream-json", "--verbose"].map(str::to_string).to_vec();
-    let mut push = |items: &[&str]| command.extend(items.iter().map(|item| (*item).to_string()));
-    if let Some(model) = invocation.model.or(config.default_model.as_deref()) {
-        push(&["--model", model]);
-    }
-    if let Some(effort) = invocation.effort {
-        push(&["--effort", effort]);
-    }
-    if config.sessions {
-        push(&[if invocation.resume { "--resume" } else { "--session-id" }, invocation.session]);
-    }
-    let permissions = effective_permissions(invocation.permissions, config.permissions.as_ref());
-    let strict = permissions.as_ref().is_some_and(|policy| policy.enforce.as_deref() == Some("strict"));
-    let mode = permissions.as_ref().and_then(|policy| policy.mode.as_deref());
-    let mut strict_mcp = false;
-    if strict {
-        push(&["--setting-sources", "project"]);
-        if mode.is_none() {
-            push(&["--permission-mode", "manual"]);
-        }
-        push(&["--add-dir", &invocation.scratch.to_string_lossy()]);
-        if config.mcp {
-            push(&["--strict-mcp-config"]);
-            strict_mcp = true;
-        }
-    }
-    if let Some(mode) = mode {
-        push(&["--permission-mode", mode]);
-    }
-    let mut allow: Vec<&str> = permissions.as_ref().and_then(|policy| policy.allow.as_ref()).into_iter().flatten().map(String::as_str).collect();
-    if strict && !allow.contains(&DATA_COMMAND_PERMISSION) {
-        allow.push(DATA_COMMAND_PERMISSION);
-    }
-    if !allow.is_empty() {
-        push(&["--allowedTools", &allow.join(" ")]);
-    }
-    if let Some(deny) = permissions.as_ref().and_then(|policy| policy.deny.as_ref()).filter(|deny| !deny.is_empty()) {
-        push(&["--disallowedTools", &deny.join(" ")]);
-    }
-    let mut env = Vec::new();
-    if !config.user_mcp {
-        if !strict_mcp {
-            push(&["--strict-mcp-config"]);
-        }
-        env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()));
-    }
-    env.extend(config.env.iter().map(|(name, value)| (name.clone(), value.clone())));
-    (command, env)
 }
 
 /// Что попытка узнала из потока бэкенда.
@@ -283,60 +153,72 @@ struct Stream {
     observed: BTreeSet<Vec<u16>>,
     unparsed: Vec<String>,
     seen_messages: BTreeSet<String>,
+    /// Диалог, который сообщил сам бэкенд.
+    session: Option<String>,
+    /// Строки ответа бэкенда, пишущего простым текстом.
+    pieces: Vec<String>,
 }
 
 impl Stream {
-    /// Разобрать строку потока; `true` — строка принесла расход.
-    fn line(&mut self, line: &str) -> bool {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            self.unparsed.push(trimmed.to_string());
-            return false;
-        };
-        match record["type"].as_str() {
-            Some("system") if record["subtype"] == "init" => {
-                self.init = Some(record);
+    /// Учесть запись потока; `true` — запись принесла расход.
+    fn apply(&mut self, event: Event) -> bool {
+        match event {
+            Event::Ignored => false,
+            Event::Unparsed(line) => {
+                self.unparsed.push(line);
                 false
             }
-            Some("assistant") => {
-                let message = &record["message"];
-                let tool = message["content"].as_array().into_iter().flatten().find(|block| block["type"] == "tool_use" && block["name"].is_string());
-                if let Some(tool) = tool.filter(|tool| READING_TOOLS.contains(&tool["name"].as_str().unwrap_or_default()))
-                    && let Some(path) = ["file_path", "path", "notebook_path", "pattern"].iter().find_map(|key| tool["input"][*key].as_str())
+            Event::Init { data, session } => {
+                self.init = Some(data);
+                self.session = session.or(self.session.take());
+                false
+            }
+            Event::Tool { name, input, usage } => {
+                if READING_TOOLS.contains(&name.as_str())
+                    && let Some(path) = ["file_path", "path", "notebook_path", "pattern"].iter().find_map(|key| input[*key].as_str())
                 {
                     self.observed.insert(path.encode_utf16().collect());
                 }
-                let Some(usage) = read_usage(&message["usage"]) else { return false };
-                // Одно сообщение приходит несколькими записями: его расход считается однажды.
-                if let Some(id) = message["id"].as_str()
-                    && !self.seen_messages.insert(id.to_string())
-                {
-                    return false;
+                usage.is_some_and(|delta| self.spend(delta))
+            }
+            Event::Usage(delta) => self.spend(delta),
+            Event::Result(outcome) => {
+                self.text = outcome.text.or(self.text.take());
+                if let Some(usage) = &outcome.usage {
+                    self.usage.merge(usage);
+                    self.usage.session_cost_usd = outcome.session_cost_usd.or(self.usage.session_cost_usd);
+                    self.usage.rate_limits = outcome.rate_limits.or(self.usage.rate_limits.take());
                 }
-                self.usage.add(&usage);
+                self.refusal = outcome.refusal.or(self.refusal.take());
+                self.denials.extend(outcome.denials);
                 true
             }
-            Some("result") => {
-                if let Some(text) = record["result"].as_str() {
-                    self.text = Some(text.to_string());
-                }
-                if let Some(usage) = read_usage(&record["usage"]) {
-                    self.usage.merge(&usage);
-                    self.usage.session_cost_usd = record["total_cost_usd"].as_f64().or(self.usage.session_cost_usd);
-                    self.usage.rate_limits = read_rate_limits(&record).or(self.usage.rate_limits.take());
-                }
-                self.refusal = read_refusal(&record).or(self.refusal.take());
-                for denial in record["permission_denials"].as_array().into_iter().flatten().filter(|denial| denial.is_object()) {
-                    let Some(tool) = denial.get("tool_name").or_else(|| denial.get("name")).and_then(Value::as_str) else { continue };
-                    self.denials.push((tool.to_string(), denial.get("tool_input").or_else(|| denial.get("input")).cloned()));
-                }
-                true
+            Event::Text(line) => {
+                self.pieces.push(line);
+                false
             }
-            _ => false,
         }
+    }
+
+    /// Расход сообщения: одно сообщение приходит несколькими записями и считается однажды.
+    fn spend(&mut self, delta: Delta) -> bool {
+        if let Some(id) = delta.message
+            && !self.seen_messages.insert(id)
+        {
+            return false;
+        }
+        self.usage.add(&delta.usage);
+        true
+    }
+
+    /// Ответ бэкенда: его итог, иначе строки простого текста без пустых краёв.
+    fn answer(&self) -> Option<String> {
+        if self.text.is_some() {
+            return self.text.clone();
+        }
+        let first = self.pieces.iter().position(|piece| !piece.trim().is_empty())?;
+        let last = self.pieces.iter().rposition(|piece| !piece.trim().is_empty())?;
+        Some(self.pieces[first..=last].join("\n"))
     }
 }
 
@@ -355,6 +237,7 @@ impl Engine<'_> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
+        let caps = backend::capabilities(agent, config);
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
         // Пространство сессий — работа, её проход, попытка и итерация: новый круг начинает диалог заново.
@@ -386,8 +269,17 @@ impl Engine<'_> {
             }
             number += 1;
             let (include_failure, plan_model) = plan_attempt(number, &common.attempts);
-            let (id, resume) = self.state().sessions.acquire(&alias);
-            session_id = Some(id.clone());
+            // Идентификатор диалога заводит движок либо сообщает бэкенд: во втором случае до первого ответа его нет.
+            let (id, resume) = if caps.backend_ids {
+                let known = self.state().sessions.started.get(&alias).cloned();
+                let resume = known.is_some();
+                (known, resume)
+            } else {
+                let (id, resume) = self.state().sessions.acquire(&alias);
+                (Some(id), resume)
+            };
+            let resume = caps.sessions && resume;
+            session_id = id.clone().or(session_id);
             let resolved_model = plan_model.or(model.as_deref());
 
             // Контекст шага исполнитель не собирает: в запрос идут сам запрос и разбор прошлого отказа.
@@ -399,10 +291,10 @@ impl Engine<'_> {
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
             std::io::Write::write_all(&mut file, text.as_bytes())?;
 
-            let invocation = Invocation { model: resolved_model, effort: effort.as_deref(), session: &id, resume: config.sessions && resume, permissions: permissions.as_deref(), scratch: &scratch };
-            let (command, launch_env) = launch(config, &invocation);
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch };
+            let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
-            env.extend(launch_env);
+            env.extend(launch.env);
 
             let stdout = step_dir.join(format!("stdout{suffix}.log"));
             let stderr = step_dir.join(format!("stderr{suffix}.log"));
@@ -410,7 +302,7 @@ impl Engine<'_> {
             let clock = Instant::now();
             let mut stream = Stream { usage: Usage { backend: agent.clone(), model: resolved_model.map(str::to_string), ..Usage::default() }, ..Stream::default() };
             // Цена вызова — прирост цены сессии: продолженная сессия сообщает сумму с начала.
-            let cost_before = if config.sessions && resume { self.state().sessions.costs.get(&id).copied() } else { Some(0.0) };
+            let cost_before = if resume { id.as_ref().and_then(|id| self.state().sessions.costs.get(id).copied()) } else { Some(0.0) };
             let weight = config.cache_read_weight.0;
             // Учесть расход попытки, как он известен на этот момент.
             let account = |stream: &mut Stream| -> Value {
@@ -418,13 +310,13 @@ impl Engine<'_> {
                     stream.usage.reported_cost_usd = Some(cost_before.map_or(total, |before| (total - before).max(0.0)));
                 }
                 stream.usage.wallclock_ms = clock.elapsed().as_millis() as f64;
-                let usage = stream.usage.document();
+                let usage = stream.usage.document(&self.prices);
                 self.state().usage.record((job_id, step_id), run.attempt, number, round, &usage, weight);
                 usage
             };
             // Поток читается по мере прихода: расход, перешедший потолок, обрывает попытку.
             let mut on_line = |line: &str| -> bool {
-                if stream.line(line) {
+                if stream.apply(backend::parse(agent, line, !resume)) {
                     account(&mut stream);
                     if exceeded.is_none() {
                         exceeded = self.exceeded(run, Some((step, started)));
@@ -432,7 +324,13 @@ impl Engine<'_> {
                 }
                 exceeded.is_some()
             };
-            let ended = watch_process(&Spawn { argv: &command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(&text) }, self.cancel_flag(), Some(&mut on_line))?;
+            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }) }, self.cancel_flag(), Some(&mut on_line))?;
+            stream.text = stream.answer();
+            // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.
+            if let Some(named) = &stream.session {
+                session_id = Some(named.clone());
+                self.state().sessions.started.insert(alias.clone(), named.clone());
+            }
             for line in &stream.unparsed {
                 self.event(json!({ "kind": "backend.unparsed", "job": job_id, "step": step_id, "line": line }))?;
             }
@@ -444,8 +342,8 @@ impl Engine<'_> {
                 self.event(event)?;
             }
             let usage = account(&mut stream);
-            if let Some(total) = stream.usage.session_cost_usd.filter(|_| config.sessions) {
-                self.state().sessions.costs.insert(id.clone(), total);
+            if let (Some(total), Some(owner)) = (stream.usage.session_cost_usd.filter(|_| caps.sessions), session_id.as_ref()) {
+                self.state().sessions.costs.insert(owner.clone(), total);
             }
 
             let exit_code = match ended {
@@ -539,6 +437,10 @@ impl Engine<'_> {
         if let Some(id) = session_id {
             extra.push(("session", json!(id)));
         }
+        // Шаг, остановленный отказом бэкенда, записывается без наблюдений вызова — как у движка.
+        if refused.is_some() {
+            return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded });
+        }
         if !last.observed.is_empty() {
             extra.push(("observed_inputs", json!(last.observed.iter().map(|path| String::from_utf16_lossy(path)).collect::<Vec<_>>())));
         }
@@ -552,45 +454,6 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indexmap::IndexMap;
-
-    fn backend() -> BackendConfig {
-        BackendConfig {
-            command: "claude".into(),
-            enabled: true,
-            default_model: Some("sonnet".into()),
-            model_tiers: IndexMap::new(),
-            concurrency: Num(1.0),
-            cache_read_weight: Num(0.1),
-            sessions: true,
-            structured_output: true,
-            strict_permissions: true,
-            mcp: true,
-            user_mcp: true,
-            permissions: None,
-            env: IndexMap::new(),
-            credentials: IndexMap::new(),
-        }
-    }
-
-    #[test]
-    fn launch_starts_a_session_with_the_default_model() {
-        let invocation = Invocation { model: None, effort: None, session: "s-1", resume: false, permissions: None, scratch: Path::new("/scratch") };
-        let (command, env) = launch(&backend(), &invocation);
-        assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
-        assert!(env.is_empty());
-    }
-
-    #[test]
-    fn launch_resumes_under_strict_permissions_without_user_connectors() {
-        let config = BackendConfig { user_mcp: false, permissions: Some(json!({ "enforce": "strict" })), env: IndexMap::from([("X".to_string(), "1".to_string())]), ..backend() };
-        let declared = Permissions { mode: None, allow: Some(vec!["Read".into()]), deny: Some(vec!["WebFetch".into(), "Write".into()]), enforce: None };
-        let invocation = Invocation { model: Some("opus"), effort: Some("high"), session: "s-2", resume: true, permissions: Some(&declared), scratch: Path::new("/scratch") };
-        let (command, env) = launch(&config, &invocation);
-        let expected = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort", "high", "--resume", "s-2", "--setting-sources", "project", "--permission-mode", "manual", "--add-dir", "/scratch", "--strict-mcp-config", "--allowedTools", "Read Bash(burnex data *)", "--disallowedTools", "WebFetch Write"];
-        assert_eq!(command, expected);
-        assert_eq!(env, [("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()), ("X".to_string(), "1".to_string())]);
-    }
 
     #[test]
     fn stream_counts_a_message_once_and_takes_totals_from_the_result() {
@@ -601,7 +464,7 @@ mod tests {
             "шум",
             r#"{"type":"result","result":"готово","total_cost_usd":0.5,"usage":{"input_tokens":900,"output_tokens":7}}"#,
         ] {
-            stream.line(line);
+            stream.apply(backend::parse("claude", line, true));
         }
         assert_eq!(stream.usage.tokens, [Some(900.0), Some(7.0), Some(100.0), None]);
         assert_eq!(stream.usage.peak_prefix_tokens, Some(500.0));

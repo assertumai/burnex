@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+// Подставной агент на месте программы `antigravity`: поток `--output-format stream-json`.
+// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — итог со статусом ошибки и код 1.
+const args = process.argv.slice(2);
+const prompt = (args.find((arg) => arg.startsWith('--prompt=')) ?? '').slice('--prompt='.length);
+const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
+const at = args.indexOf('--conversation');
+const conversation = at === -1 ? `conv-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}` : args[at + 1];
+const out = (record) => console.log(JSON.stringify(record));
+out({ event: 'init', conversation_id: conversation });
+out({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', tool_info: { name: 'Read', parameters: { path: 'pipeline.yml' } } } });
+out({ event: 'step_update', step_update: { step_type: 'tool', state: 'RUNNING', tool_name: 'Grep' } });
+const usage = { input_tokens: 900, output_tokens: 25, thinking_tokens: 15, cache_read_tokens: 100 };
+if (prompt.includes('ОТКАЗ')) {
+  out({ event: 'result', result: { status: 'ERROR', error: 'внутренняя ошибка', usage } });
+  process.exit(1);
+}
+out({ event: 'result', result: { status: 'SUCCESS', response: `антигравити: ${first}${at === -1 ? '' : ' (продолжение)'}`, usage } });
