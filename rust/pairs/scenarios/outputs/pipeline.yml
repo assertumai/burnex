@@ -1,7 +1,6 @@
 version: 1
 kind: pipeline
 name: outputs
-fail_fast: false
 jobs:
   build:
     outputs: [rev, label]
@@ -13,9 +12,3 @@ jobs:
     steps:
       - id: ship
         run: [sh, -c, 'echo "rev=$NEEDS_BUILD_rev label=$NEEDS_BUILD_label"']
-  forgot:
-    outputs: [rev, label, extra]
-    attempts: { max: 2 }
-    steps:
-      - id: partial
-        run: [sh, -c, 'printf "label=только метка\n" >> "$BURNEX_JOB_OUTPUTS"']

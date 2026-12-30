@@ -1,0 +1,17 @@
+version: 1
+kind: pipeline
+name: outputs-missing
+fail_fast: false
+jobs:
+  forgot:
+    outputs: [rev, label, extra]
+    attempts: { max: 2 }
+    steps:
+      - id: partial
+        run: [sh, -c, 'printf "label=только метка\n" >> "$BURNEX_JOB_OUTPUTS"']
+  after:
+    needs: [forgot]
+    on: failure
+    steps:
+      - id: note
+        run: [echo, замечено]
