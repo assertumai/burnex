@@ -56,6 +56,12 @@ async fn serve(kernel: Arc<Kernel>, port: u16, upstream: Option<String>) -> Resu
 
     let pipelines = kernel.snapshot()?.entries.get("pipelines").is_some_and(|entry| entry.status == Status::Active);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN");
+    // Экраны пайплайнов, которые строит Rust: нужен корень поставки движка рядом с его `bin.js`.
+    let place = node_bin.as_deref().filter(|_| pipelines).and_then(|bin| crate::checks::engine_root(Some(Path::new(bin)))).map(|engine_root| burnex_server::schedule::Place {
+        burnex_home: kernel.paths.home.clone(),
+        user_home: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default(),
+        engine_root,
+    });
     let (mut node, upstream) = match (upstream, node_bin) {
         (Some(address), _) => (None, Some(address)),
         (None, Some(bin)) if pipelines => {
@@ -69,7 +75,7 @@ async fn serve(kernel: Arc<Kernel>, port: u16, upstream: Option<String>) -> Resu
         println!("движок пайплайнов не запущен: работают только маршруты ядра и пакетов");
     }
 
-    let server = burnex_server::serve(listener, kernel, upstream);
+    let server = burnex_server::serve(listener, kernel, upstream, place);
     let node_exit = async {
         match &mut node {
             Some(child) => child.wait().await,

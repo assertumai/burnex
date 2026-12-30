@@ -2,10 +2,13 @@
 //! список, шаг). Имена месяцев и дней, макросы `@…` и расширения Quartz не
 //! поддержаны. Правила те же, что в `src/parts/pipeline/domain/trigger/cron.ts`.
 //!
-//! Поиск следующего срабатывания требует базы часовых поясов и переносится
-//! вместе с расписаниями (этап Р6).
+//! Следующее срабатывание считается по базе часовых поясов (крейт `jiff`): минута
+//! за минутой по местному времени пояса, как в движке. Минуты, которой в поясе нет
+//! (переход на летнее время), расписание не видит; минута, наставшая дважды,
+//! срабатывает в первый раз.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use burnex_base::units::js_trim;
 use serde::Serialize;
@@ -141,4 +144,137 @@ pub fn is_satisfiable(mask: &CronMask) -> bool {
         return true;
     }
     mask.month.iter().any(|month| mask.day_of_month.iter().any(|day| *day <= MAX_DAYS_IN_MONTH[*month as usize - 1]))
+}
+
+/// Известен ли часовой пояс системной базе.
+pub fn is_known_time_zone(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("utc") || name.eq_ignore_ascii_case("gmt") {
+        return true;
+    }
+    if name.is_empty() || name.starts_with('/') || name.contains("..") || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/')) {
+        return false;
+    }
+    ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/lib/zoneinfo"].iter().any(|root| {
+        let mut dir = Path::new(root).to_path_buf();
+        for segment in name.split('/') {
+            let exact = dir.join(segment);
+            if exact.exists() {
+                dir = exact;
+                continue;
+            }
+            // Имена поясов сверяются без учёта регистра.
+            let Some(found) = std::fs::read_dir(&dir).ok().and_then(|entries| entries.flatten().find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(segment))) else { return false };
+            dir = found.path();
+        }
+        dir.is_file()
+    })
+}
+
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+/// Горизонт поиска: четыре года.
+const HORIZON_MINUTES: u32 = 4 * 366 * 24 * 60;
+
+/// Минута местного времени.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LocalMinute {
+    year: i16,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    /// День недели, воскресенье — 0.
+    weekday: u32,
+}
+
+/// Минута по счёту миллисекунд, прочитанному как время UTC.
+fn minute_of(naive_ms: i64) -> Option<LocalMinute> {
+    let moment = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::from_millisecond(naive_ms).ok()?);
+    Some(LocalMinute { year: moment.year(), month: moment.month() as u32, day: moment.day() as u32, hour: moment.hour() as u32, minute: moment.minute() as u32, weekday: moment.weekday().to_sunday_zero_offset() as u32 })
+}
+
+fn offset_ms(zone: &jiff::tz::TimeZone, utc_ms: i64) -> Option<i64> {
+    Some(i64::from(zone.to_offset(jiff::Timestamp::from_millisecond(utc_ms).ok()?).seconds()) * 1000)
+}
+
+/// Минута местного времени пояса в названный момент.
+fn zoned_minute(zone: &jiff::tz::TimeZone, utc_ms: i64) -> Option<LocalMinute> {
+    minute_of((utc_ms + offset_ms(zone, utc_ms)?).div_euclid(MINUTE_MS) * MINUTE_MS)
+}
+
+fn matches_mask(mask: &CronMask, at: &LocalMinute) -> bool {
+    if !mask.minute.contains(&at.minute) || !mask.hour.contains(&at.hour) || !mask.month.contains(&at.month) {
+        return false;
+    }
+    let (day_of_month, day_of_week) = (mask.day_of_month.contains(&at.day), mask.day_of_week.contains(&at.weekday));
+    // Оба поля заданы — срабатывает любое из них, как в crontab.
+    if mask.day_of_month_restricted && mask.day_of_week_restricted { day_of_month || day_of_week } else { day_of_month && day_of_week }
+}
+
+/// Момент UTC, в который в поясе настаёт местная минута `naive_ms`, позже `after_utc_ms`.
+fn resolve_local_minute(zone: &jiff::tz::TimeZone, naive_ms: i64, after_utc_ms: i64) -> Option<i64> {
+    let wanted = minute_of(naive_ms)?;
+    let mut offsets: Vec<i64> = [naive_ms - DAY_MS, naive_ms, naive_ms + DAY_MS].iter().filter_map(|probe| offset_ms(zone, *probe)).collect();
+    let refined: Vec<i64> = offsets.iter().filter_map(|offset| offset_ms(zone, naive_ms - offset)).collect();
+    offsets.extend(refined);
+    offsets.into_iter().map(|offset| naive_ms - offset).filter(|candidate| *candidate > after_utc_ms && zoned_minute(zone, *candidate) == Some(wanted)).min()
+}
+
+/// Ближайшее срабатывание расписания позже названного момента, в миллисекундах UTC.
+pub fn next_occurrence(mask: &CronMask, timezone: &str, after_utc_ms: i64) -> Result<i64, String> {
+    let unknown = || format!("Неизвестный часовой пояс: {timezone}");
+    if !is_known_time_zone(timezone) {
+        return Err(unknown());
+    }
+    let zone = jiff::tz::TimeZone::get(timezone).map_err(|_| unknown())?;
+    let nothing = || "В горизонте поиска (4 года) нет ни одного момента срабатывания".to_string();
+    let start = after_utc_ms + offset_ms(&zone, after_utc_ms).ok_or_else(nothing)?;
+    let mut naive_ms = start.div_euclid(MINUTE_MS) * MINUTE_MS;
+    for _ in 0..HORIZON_MINUTES {
+        naive_ms += MINUTE_MS;
+        if minute_of(naive_ms).is_some_and(|at| matches_mask(mask, &at))
+            && let Some(at) = resolve_local_minute(&zone, naive_ms, after_utc_ms)
+        {
+            return Ok(at);
+        }
+    }
+    Err(nothing())
+}
+
+/// Запись `triggers.schedule`, как её объявил документ.
+pub struct ScheduleEntry<'a> {
+    pub cron: Option<&'a str>,
+    pub timezone: Option<&'a str>,
+}
+
+/// Проверенная запись расписания.
+pub struct CheckedEntry {
+    pub mask: CronMask,
+    pub timezone: String,
+    /// Пояс не объявлен: взят пояс машины.
+    pub default_timezone: bool,
+}
+
+/// Отказ записи расписания: причина и поле записи, к которому она относится.
+pub struct EntryFault {
+    pub reason: String,
+    pub at: &'static str,
+}
+
+/// Пояс машины, если запись своего не называет.
+fn system_time_zone() -> String {
+    jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").to_string()
+}
+
+/// Проверить запись расписания: её читают и lint, и экран расписаний.
+pub fn check_schedule_entry(entry: &ScheduleEntry, index: usize) -> Result<CheckedEntry, EntryFault> {
+    let Some(cron) = entry.cron.filter(|cron| !js_trim(cron).is_empty()) else { return Err(EntryFault { reason: format!("Запись расписания {index} не содержит обязательного поля cron"), at: "cron" }) };
+    let mask = parse_cron(cron).map_err(|reason| EntryFault { reason: format!("Запись расписания {index}: {reason}"), at: "cron" })?;
+    if let Some(timezone) = entry.timezone.filter(|timezone| !is_known_time_zone(timezone)) {
+        return Err(EntryFault { reason: format!("Запись расписания {index}: неизвестный часовой пояс {timezone}"), at: "timezone" });
+    }
+    if !is_satisfiable(&mask) {
+        return Err(EntryFault { reason: format!("Запись расписания {index}: расписание невыполнимо — такой день в этом месяце не наступает"), at: "" });
+    }
+    Ok(CheckedEntry { mask, timezone: entry.timezone.map_or_else(system_time_zone, str::to_string), default_timezone: entry.timezone.is_none() })
 }

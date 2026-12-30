@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock};
 
 use burnex_base::Fault;
-use burnex_base::units::{Amount, format_duration, format_money, format_tokens, js_number, js_trim, parse_duration};
+use burnex_base::units::{Amount, format_duration, format_money, format_tokens, js_number, parse_duration};
 use indexmap::{IndexMap, IndexSet};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use crate::ajv;
 use crate::config::resolve::cabinet_dir;
 use crate::config::typed::{BackendConfig, Config, describe_known_agents};
-use crate::cron::{is_satisfiable, parse_cron};
+use crate::cron::{ScheduleEntry, check_schedule_entry};
 use crate::expr::{parse_expression, references};
 use crate::graph::{AllMarker, Graph, JobNode, Needs, ProblemKind, build_graph};
 use crate::interpolate::Substitution;
@@ -221,30 +221,6 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
 
 fn is_git_worktree(dir: &str) -> bool {
     git(dir, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|text| text.trim() == "true")
-}
-
-/// Известен ли часовой пояс системной базе.
-fn is_known_time_zone(name: &str) -> bool {
-    if name.eq_ignore_ascii_case("utc") || name.eq_ignore_ascii_case("gmt") {
-        return true;
-    }
-    if name.is_empty() || name.starts_with('/') || name.contains("..") || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/')) {
-        return false;
-    }
-    ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/usr/lib/zoneinfo"].iter().any(|root| {
-        let mut dir = Path::new(root).to_path_buf();
-        for segment in name.split('/') {
-            let exact = dir.join(segment);
-            if exact.exists() {
-                dir = exact;
-                continue;
-            }
-            // Имена поясов сверяются без учёта регистра.
-            let Some(found) = std::fs::read_dir(&dir).ok().and_then(|entries| entries.flatten().find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(segment))) else { return false };
-            dir = found.path();
-        }
-        dir.is_file()
-    })
 }
 
 /// Дерево, в котором идёт работа: `cwd`, личное либо общее по имени.
@@ -1526,19 +1502,8 @@ impl<'a> Lint<'a> {
         let pipeline = self.pipeline;
         for (index, entry) in pipeline.triggers.iter().flat_map(|triggers| &triggers.schedule).enumerate() {
             let at = format!("triggers.schedule.{index}");
-            let failure = match entry.cron.as_deref().filter(|cron| !js_trim(cron).is_empty()) {
-                None => Some((format!("Запись расписания {index} не содержит обязательного поля cron"), "cron")),
-                Some(cron) => match parse_cron(cron) {
-                    Err(reason) => Some((format!("Запись расписания {index}: {reason}"), "cron")),
-                    Ok(mask) => match &entry.timezone {
-                        Some(timezone) if !is_known_time_zone(timezone) => Some((format!("Запись расписания {index}: неизвестный часовой пояс {timezone}"), "timezone")),
-                        _ if !is_satisfiable(&mask) => Some((format!("Запись расписания {index}: расписание невыполнимо — такой день в этом месяце не наступает"), "")),
-                        _ => None,
-                    },
-                },
-            };
-            if let Some((reason, field)) = failure {
-                self.push(Diagnostic::error(reason).file(&pipeline.file).at(if field.is_empty() { at } else { format!("{at}.{field}") }));
+            if let Err(fault) = check_schedule_entry(&ScheduleEntry { cron: entry.cron.as_deref(), timezone: entry.timezone.as_deref() }, index) {
+                self.push(Diagnostic::error(fault.reason).file(&pipeline.file).at(if fault.at.is_empty() { at } else { format!("{at}.{}", fault.at) }));
             }
         }
     }

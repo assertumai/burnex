@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+pub mod schedule;
+
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -40,6 +42,8 @@ struct App {
     client: reqwest::Client,
     token: String,
     port: u16,
+    /// Где лежат пайплайны; без этого их маршруты ведёт только Node.
+    pipelines: Option<schedule::Place>,
 }
 
 type Shared = State<Arc<App>>;
@@ -375,7 +379,19 @@ async fn forward_any(State(app): Shared, method: Method, uri: Uri, headers: Head
 }
 
 /// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
-pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Result<Router> {
+/// Экран расписаний: модель строит Rust; проект с плагинами или пайплайнами пакетов ведёт Node.
+async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if let Some(place) = app.pipelines.clone() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64);
+        // Модель читает файлы проектов: вне потока, который обслуживает соединения.
+        if let Ok(Some(view)) = tokio::task::spawn_blocking(move || schedule::build_schedule(&place, now)).await {
+            return axum::Json(view).into_response();
+        }
+    }
+    forward(&app, method, uri, headers, body).await
+}
+
+pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipelines: Option<schedule::Place>) -> Result<Router> {
     let app = Arc::new(App {
         sandbox: Sandbox::new(kernel.clone())?,
         kernel,
@@ -384,6 +400,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Resul
         client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().build().context("клиент пересылки")?,
         token: session_token()?,
         port,
+        pipelines,
     });
     let kernel_routes = Router::new()
         .route("/session", get(session))
@@ -398,6 +415,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Resul
     Ok(Router::new()
         .nest("/api/kernel", kernel_routes)
         .route("/api/packages/{*parts}", any(package_endpoint))
+        .route("/api/schedule", get(schedule_screen).fallback(forward_any))
         .fallback(forward_any)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))
@@ -405,7 +423,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Resul
 }
 
 /// Слушать до остановки процесса.
-pub async fn serve(listener: TcpListener, kernel: Arc<Kernel>, upstream: Option<String>) -> Result<()> {
+pub async fn serve(listener: TcpListener, kernel: Arc<Kernel>, upstream: Option<String>, pipelines: Option<schedule::Place>) -> Result<()> {
     let port = listener.local_addr()?.port();
-    axum::serve(listener, router(kernel, upstream, port)?).await.context("сервер остановился")
+    axum::serve(listener, router(kernel, upstream, port, pipelines)?).await.context("сервер остановился")
 }

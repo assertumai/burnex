@@ -16,7 +16,7 @@ import {
   placeholderNamespaces,
 } from '../dist/src/parts/pipeline/document/interpolate.js';
 
-import { isSatisfiable, parseCron } from '../dist/src/parts/pipeline/domain/trigger/cron.js';
+import { isSatisfiable, nextOccurrence, parseCron } from '../dist/src/parts/pipeline/domain/trigger/cron.js';
 import { matchesAnyGlob, matchesGlob } from '../dist/src/parts/pipeline/domain/context/glob.js';
 import { compileNameGlob } from '../dist/src/parts/pipeline/domain/lint.js';
 import { needsVarName, parseJobOutputs } from '../dist/src/parts/pipeline/run/jobOutputs.js';
@@ -164,6 +164,28 @@ const cronSources = [
   '5/2 * * * *', '1,,2 * * * *', ', * * * *', 'a * * * *', '* * * JAN *', '* * * * MON', '* * ? * *', '* * L * *', '* * * * 1#2', '1-2-3 * * * *',
   '-1 * * * *', '1.5 * * * *', '*/x * * * *', '*/2/3 * * * *', '99999999999999999999 * * * *', '0-99999999999999999999 * * * *', '٣ * * * *',
 ];
+// Следующее срабатывание: выражение, пояс, момент, после которого ищем.
+const cronNextCases = [
+  ['0 9 * * 1-5', 'Europe/Moscow', '2026-03-06T07:00:00.000Z'],
+  ['0 9 * * 1-5', 'UTC', '2026-03-06T09:00:00.000Z'],
+  ['*/15 * * * *', 'Asia/Kolkata', '2026-01-01T00:07:30.500Z'],
+  // Переход на летнее время: минуты 02:30 в этот день в поясе нет.
+  ['30 2 * * *', 'America/New_York', '2026-03-08T05:00:00.000Z'],
+  ['30 2 * * *', 'Europe/Berlin', '2026-03-28T12:00:00.000Z'],
+  // Переход на зимнее время: минута 01:30 настаёт дважды.
+  ['30 1 * * *', 'America/New_York', '2026-11-01T04:00:00.000Z'],
+  ['30 1 * * *', 'America/New_York', '2026-11-01T05:30:00.000Z'],
+  ['30 2 * * *', 'Europe/Berlin', '2026-10-25T00:00:00.000Z'],
+  ['0 0 29 2 *', 'UTC', '2026-01-01T00:00:00.000Z'],
+  ['0 0 13 * 5', 'Europe/London', '2026-02-12T23:59:59.999Z'],
+  ['59 23 31 12 *', 'Pacific/Auckland', '2026-12-31T10:58:00.000Z'],
+  ['0 12 * * 0', 'america/new_york', '2026-06-01T00:00:00.000Z'],
+  ['0 0 * * *', 'Australia/Lord_Howe', '2026-04-04T12:00:00.000Z'],
+  ['0 0 30 2 1', 'UTC', '2026-01-01T00:00:00.000Z'],
+  ['0 9 * * *', 'Mars/Olympus', '2026-01-01T00:00:00.000Z'],
+  ['0 0 31 2 *', 'UTC', '2026-01-01T00:00:00.000Z'],
+];
+
 const cronMask = (mask) => ({
   ...Object.fromEntries(['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'].map((field) => [field, [...mask[field]].sort((a, b) => a - b)])),
   dayOfMonthRestricted: mask.dayOfMonthRestricted,
@@ -1514,6 +1536,11 @@ const files = {
   'cron.json': cronSources.map((source) => {
     const parsed = parseCron(source);
     return { source, expected: parsed.ok ? { ok: { mask: cronMask(parsed.mask), satisfiable: isSatisfiable(parsed.mask) } } : { error: parsed.reason } };
+  }),
+  'cron-next.json': cronNextCases.map(([source, timezone, after]) => {
+    const parsed = parseCron(source);
+    const found = nextOccurrence(parsed.mask, timezone, Date.parse(after));
+    return { source, timezone, after, expected: found.ok ? { at: new Date(found.at).toISOString() } : { error: found.reason } };
   }),
   'glob.json': {
     paths: globCases.flatMap(([pattern, paths]) => paths.map((path) => ({ pattern, path, matches: matchesGlob(path, pattern) }))),

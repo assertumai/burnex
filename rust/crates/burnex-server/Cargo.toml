@@ -7,11 +7,15 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+burnex-base = { version = "0.1.0", path = "../burnex-base" }
+burnex-document = { version = "0.1.0", path = "../burnex-document" }
+burnex-journal = { version = "0.1.0", path = "../burnex-journal" }
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-manifest = { path = "../burnex-manifest" }
 burnex-marketplace = { path = "../burnex-marketplace" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 getrandom.workspace = true
+regress = "0.12.0"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

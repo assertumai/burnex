@@ -11,11 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use burnex_document::config::merge::{Source, describe_source};
-use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_plugins, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::model::ExpandedPipeline;
 use burnex_document::lint::{Diagnostic, LintOptions, Severity, adapters, has_errors, lint_pipeline, published_schemas};
-use burnex_document::packages::build_package_index;
 use serde_json::{Map, Value};
 
 const CONFIG_ERROR: i32 = 2;
@@ -84,24 +83,6 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     positional.next().is_none().then_some(call)
 }
 
-fn has_subdirs(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir()))
-}
-
-/// Участвуют ли в проекте плагины: ключ `plugins`, каталоги плагинов, патчи состава, плагины пакетов.
-fn has_plugins(resolved: &Resolved, cwd: &Path) -> bool {
-    let home = resolved.global_path.parent().unwrap_or(Path::new("")).to_path_buf();
-    let cabinet = cabinet_dir(cwd);
-    if !resolved.foreign_plugins.is_empty() || !resolved.shipped_plugins.is_empty() {
-        return true;
-    }
-    if [&home, &cabinet].iter().any(|dir| has_subdirs(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {
-        return true;
-    }
-    let index = build_package_index(Some(&cwd.to_string_lossy()), &resolved.global_path.to_string_lossy());
-    index.packages.iter().any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
-}
-
 fn format_diagnostic(diagnostic: &Diagnostic) -> Vec<String> {
     let label = if diagnostic.severity == Severity::Error { "ошибка" } else { "предупреждение" };
     let mut lines = vec![format!("{label}: {}", diagnostic.message)];
@@ -116,7 +97,7 @@ fn format_diagnostic(diagnostic: &Diagnostic) -> Vec<String> {
 }
 
 /// Корень поставки движка: каталог с `package.json` над его `bin.js`.
-fn engine_root(node_bin: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn engine_root(node_bin: Option<&Path>) -> Option<PathBuf> {
     node_bin?.canonicalize().ok()?.ancestors().find(|dir| dir.join("package.json").is_file()).map(Path::to_path_buf)
 }
 

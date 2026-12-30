@@ -124,7 +124,7 @@ impl Bench {
         let upstream = upstream(release.clone()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(burnex_server::serve(listener, kernel, Some(upstream)));
+        tokio::spawn(burnex_server::serve(listener, kernel, Some(upstream), None));
         Self { home, base: format!("http://127.0.0.1:{port}"), port, client: reqwest::Client::new(), store, mock, release }
     }
 

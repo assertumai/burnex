@@ -204,3 +204,21 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     let config = build_config(&merged, &options.cwd.to_string_lossy(), &options.home.to_string_lossy(), &global_path.to_string_lossy())?;
     Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, shipped_plugins, cwd: options.cwd.clone(), home: options.home.clone() })
 }
+
+fn has_subdirs(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir()))
+}
+
+/// Участвуют ли в проекте плагины: ключ `plugins`, каталоги плагинов, патчи состава, плагины пакетов.
+pub fn has_plugins(resolved: &Resolved, cwd: &Path) -> bool {
+    let home = resolved.global_path.parent().unwrap_or(Path::new("")).to_path_buf();
+    let cabinet = cabinet_dir(cwd);
+    if !resolved.foreign_plugins.is_empty() || !resolved.shipped_plugins.is_empty() {
+        return true;
+    }
+    if [&home, &cabinet].iter().any(|dir| has_subdirs(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {
+        return true;
+    }
+    let index = crate::packages::build_package_index(Some(&cwd.to_string_lossy()), &resolved.global_path.to_string_lossy());
+    index.packages.iter().any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
+}

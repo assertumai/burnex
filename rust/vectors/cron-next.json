@@ -1,0 +1,130 @@
+[
+ {
+  "source": "0 9 * * 1-5",
+  "timezone": "Europe/Moscow",
+  "after": "2026-03-06T07:00:00.000Z",
+  "expected": {
+   "at": "2026-03-09T06:00:00.000Z"
+  }
+ },
+ {
+  "source": "0 9 * * 1-5",
+  "timezone": "UTC",
+  "after": "2026-03-06T09:00:00.000Z",
+  "expected": {
+   "at": "2026-03-09T09:00:00.000Z"
+  }
+ },
+ {
+  "source": "*/15 * * * *",
+  "timezone": "Asia/Kolkata",
+  "after": "2026-01-01T00:07:30.500Z",
+  "expected": {
+   "at": "2026-01-01T00:15:00.000Z"
+  }
+ },
+ {
+  "source": "30 2 * * *",
+  "timezone": "America/New_York",
+  "after": "2026-03-08T05:00:00.000Z",
+  "expected": {
+   "at": "2026-03-09T06:30:00.000Z"
+  }
+ },
+ {
+  "source": "30 2 * * *",
+  "timezone": "Europe/Berlin",
+  "after": "2026-03-28T12:00:00.000Z",
+  "expected": {
+   "at": "2026-03-30T00:30:00.000Z"
+  }
+ },
+ {
+  "source": "30 1 * * *",
+  "timezone": "America/New_York",
+  "after": "2026-11-01T04:00:00.000Z",
+  "expected": {
+   "at": "2026-11-01T05:30:00.000Z"
+  }
+ },
+ {
+  "source": "30 1 * * *",
+  "timezone": "America/New_York",
+  "after": "2026-11-01T05:30:00.000Z",
+  "expected": {
+   "at": "2026-11-02T06:30:00.000Z"
+  }
+ },
+ {
+  "source": "30 2 * * *",
+  "timezone": "Europe/Berlin",
+  "after": "2026-10-25T00:00:00.000Z",
+  "expected": {
+   "at": "2026-10-25T00:30:00.000Z"
+  }
+ },
+ {
+  "source": "0 0 29 2 *",
+  "timezone": "UTC",
+  "after": "2026-01-01T00:00:00.000Z",
+  "expected": {
+   "at": "2028-02-29T00:00:00.000Z"
+  }
+ },
+ {
+  "source": "0 0 13 * 5",
+  "timezone": "Europe/London",
+  "after": "2026-02-12T23:59:59.999Z",
+  "expected": {
+   "at": "2026-02-13T00:00:00.000Z"
+  }
+ },
+ {
+  "source": "59 23 31 12 *",
+  "timezone": "Pacific/Auckland",
+  "after": "2026-12-31T10:58:00.000Z",
+  "expected": {
+   "at": "2026-12-31T10:59:00.000Z"
+  }
+ },
+ {
+  "source": "0 12 * * 0",
+  "timezone": "america/new_york",
+  "after": "2026-06-01T00:00:00.000Z",
+  "expected": {
+   "at": "2026-06-07T16:00:00.000Z"
+  }
+ },
+ {
+  "source": "0 0 * * *",
+  "timezone": "Australia/Lord_Howe",
+  "after": "2026-04-04T12:00:00.000Z",
+  "expected": {
+   "at": "2026-04-04T13:00:00.000Z"
+  }
+ },
+ {
+  "source": "0 0 30 2 1",
+  "timezone": "UTC",
+  "after": "2026-01-01T00:00:00.000Z",
+  "expected": {
+   "at": "2026-02-02T00:00:00.000Z"
+  }
+ },
+ {
+  "source": "0 9 * * *",
+  "timezone": "Mars/Olympus",
+  "after": "2026-01-01T00:00:00.000Z",
+  "expected": {
+   "error": "Неизвестный часовой пояс: Mars/Olympus"
+  }
+ },
+ {
+  "source": "0 0 31 2 *",
+  "timezone": "UTC",
+  "after": "2026-01-01T00:00:00.000Z",
+  "expected": {
+   "error": "В горизонте поиска (4 года) нет ни одного момента срабатывания"
+  }
+ }
+]

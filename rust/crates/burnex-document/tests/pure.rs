@@ -1,6 +1,6 @@
 //! Общие векторы расписаний, шаблонов и выходов работ.
 
-use burnex_document::cron::{is_satisfiable, parse_cron};
+use burnex_document::cron::{is_satisfiable, next_occurrence, parse_cron};
 use burnex_document::glob::{matches_any_glob, matches_glob, matches_name_glob};
 use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
 use serde_json::{Value, json};
@@ -16,6 +16,22 @@ fn cron_answers_as_typescript_does() {
             Err(reason) => json!({ "error": reason }),
         };
         assert_eq!(got, case["expected"], "расписание: {source:?}");
+    }
+}
+
+#[test]
+fn next_occurrence_answers_as_typescript_does() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/cron-next.json")).unwrap();
+    assert!(cases.len() > 10);
+    let moment = |text: &Value| text.as_str().unwrap().parse::<jiff::Timestamp>().unwrap().as_millisecond();
+    for case in &cases {
+        let (source, timezone) = (case["source"].as_str().unwrap(), case["timezone"].as_str().unwrap());
+        let found = next_occurrence(&parse_cron(source).unwrap(), timezone, moment(&case["after"]));
+        let expected = match case["expected"].get("at") {
+            Some(at) => Ok(moment(at)),
+            None => Err(case["expected"]["error"].as_str().unwrap().to_string()),
+        };
+        assert_eq!(found, expected, "расписание {source:?}, пояс {timezone}, после {}", case["after"]);
     }
 }
 
