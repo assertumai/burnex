@@ -13,7 +13,7 @@ use crate::reader::{Paths, date_ms, is_run_alive, list_projects, list_runs, plai
 use crate::store::Records;
 
 /// Размер каталога рекурсивным обходом; ссылки не считаются.
-fn dir_size(path: &Path) -> u64 {
+pub(crate) fn dir_size(path: &Path) -> u64 {
     let mut total = 0;
     for entry in fs::read_dir(path).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else { continue };

@@ -612,7 +612,7 @@ pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &
         if matches!((caps.schema, agent), (None, _) | (Some("native"), "antigravity")) {
             return at(format!("ответ по схеме у бэкенда {agent}"));
         }
-        if who.profile_context.as_deref().and_then(crate::uncollectable).is_some() {
+        if who.profile_context.as_deref().and_then(|entries| crate::uncollectable(entries, false)).is_some() {
             return at("запись знания или шаблон со скобками в контексте профиля".to_string());
         }
     }

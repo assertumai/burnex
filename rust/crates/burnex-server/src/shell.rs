@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use burnex_backlog::lock::LockWait;
+use burnex_document::strategy::StrategyKind;
 use burnex_shellviews::{NOT_PORTED, Roots};
 use serde_json::{Value, json};
 
-use crate::{Shared, fail, forward, own_origin, schedule};
+use crate::{Shared, forward, node_fail, node_json, own_origin, schedule};
 
 type Answer = Result<Value, (u16, Value)>;
 
@@ -62,6 +63,37 @@ fn view(call: &Call, reply: burnex_views::Reply) -> Answer {
     reply.map_err(|(status, message)| (status, burnex_views::error_body(&call.path, &message)))
 }
 
+/// Тело изменяющего запроса: пустое — `{}`.
+fn json_body(body: &str) -> Result<Value, (u16, Value)> {
+    if body.len() > burnex_shellviews::MAX_BODY_BYTES {
+        return Err((413, json!({ "error": "Request body is too large" })));
+    }
+    serde_json::from_str(if body.is_empty() { "{}" } else { body }).map_err(|_| (400, json!({ "error": "Request body is not valid JSON" })))
+}
+
+/// Экран стратегий: файлы обоих слоёв и шаги пайплайнов проекта демона, которые их используют.
+fn strategies_get(call: &Call, kind: StrategyKind) -> Answer {
+    let project = call.roots.project_root.as_deref();
+    let mut views = Vec::new();
+    if let Some(root) = project.map(|root| root.to_string_lossy().into_owned()) {
+        let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
+        let key = burnex_project::projects::shown_projects(&call.runs_root).into_iter().find(|(_, path)| path.as_deref() == Some(root.as_str())).map(|(key, _)| key).unwrap_or_default();
+        let (pipelines, _) = burnex_project::pipelines::project_pipelines(&call.project(), &key, &root, &daemon.config).ok_or(NODE)?;
+        views = pipelines.into_iter().map(|pipeline| pipeline.view).collect();
+    }
+    burnex_project::strategies::read_strategies(kind, &call.project(), project, &views, &call.now()).ok_or(NODE)
+}
+
+fn strategies_put(call: &Call, kind: StrategyKind) -> Answer {
+    let body = json_body(&call.body)?;
+    burnex_project::strategies::save_strategy(kind, &call.project(), call.roots.project_root.as_deref(), &body).ok_or(NODE)?
+}
+
+fn strategies_delete(call: &Call, kind: StrategyKind) -> Answer {
+    let param = |name: &str| call.query.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+    burnex_project::strategies::delete_strategy(kind, &call.project(), call.roots.project_root.as_deref(), param("layer"), param("name"))
+}
+
 fn model_of(method: &Method, path: &str) -> Option<Model> {
     Some(match (method.as_str(), path) {
         ("GET", "/api/routes") => |call| worded(burnex_shellviews::routes::routes_get(&call.roots)),
@@ -104,6 +136,23 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
             let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
             burnex_project::pipelines::build_pipelines(&call.project(), &call.runs_root, Some(&daemon.config), &call.now()).ok_or(NODE)
         },
+        ("PUT", "/api/pipelines/agents") => |call| {
+            let input: Value = json_body(&call.body)?;
+            let pipelines = |call: &Call| {
+                let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
+                burnex_project::pipelines::build_pipelines(&call.project(), &call.runs_root, Some(&daemon.config), &call.now()).ok_or(NODE)
+            };
+            // Ответ — экран пайплайнов: если его строит только Node, он же ведёт и запись.
+            pipelines(call)?;
+            burnex_project::pipeline_agents::write_pipeline_agent(&call.project(), &input).ok_or(NODE)?.map_err(refused)?;
+            pipelines(call)
+        },
+        ("GET", "/api/review-strategies") => |call| strategies_get(call, StrategyKind::Review),
+        ("GET", "/api/discussion-strategies") => |call| strategies_get(call, StrategyKind::Discussion),
+        ("PUT", "/api/review-strategies") => |call| strategies_put(call, StrategyKind::Review),
+        ("PUT", "/api/discussion-strategies") => |call| strategies_put(call, StrategyKind::Discussion),
+        ("DELETE", "/api/review-strategies") => |call| strategies_delete(call, StrategyKind::Review),
+        ("DELETE", "/api/discussion-strategies") => |call| strategies_delete(call, StrategyKind::Discussion),
         ("GET", "/api/overview") => |call| view(call, burnex_views::overview(&call.runs_root, call.now_ms)),
         ("GET", "/api/run") => |call| view(call, burnex_views::run(&call.runs_root, &call.query)),
         ("GET", "/api/file") => |call| view(call, burnex_views::file(&call.runs_root, &call.query)),
@@ -112,6 +161,9 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
         ("GET", "/api/discuss-feed") => |call| view(call, burnex_views::discuss_feed(&call.runs_root, &call.query)),
         ("GET", "/api/runs") => |call| view(call, burnex_views::runs(&call.runs_root, &call.query, call.now_ms)),
         ("GET", "/api/usage") => |call| view(call, burnex_views::usage(&call.runs_root, &call.query, call.now_ms)),
+        ("DELETE", "/api/run") => |call| view(call, burnex_views::delete_run(&call.runs_root, &call.query)),
+        ("DELETE", "/api/runs") => |call| view(call, burnex_views::delete_runs(&call.runs_root, &call.body)),
+        ("DELETE", "/api/usage-records") => |call| view(call, burnex_views::delete_usage_records(&call.runs_root, &call.body)),
         ("GET", "/api/usage-records") => |call| view(call, burnex_views::usage_records(&call.runs_root, &call.query, call.now_ms)),
         _ => return None,
     })
@@ -122,12 +174,16 @@ pub(crate) const PATHS: &[&str] = &[
     "/api/routes", "/api/nav", "/api/nav/reset", "/api/dashboards", "/api/screens", "/api/packages", "/api/widgets/catalog", "/api/widgets/install",
     "/api/backlog", "/api/backlog/move", "/api/backlog/item", "/api/board/columns", "/api/proposals", "/api/projects", "/api/settings", "/api/pipelines",
     "/api/overview", "/api/run", "/api/file", "/api/step-output", "/api/review-feed", "/api/discuss-feed", "/api/runs", "/api/usage", "/api/usage-records",
+    "/api/pipelines/agents", "/api/review-strategies", "/api/discussion-strategies",
 ];
 
 pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if let (Some(place), true) = (app.pipelines.clone(), method == Method::POST && uri.path() == "/api/run") {
+        return crate::run_launch(app, place, headers, body).await;
+    }
     let (Some(place), Some(model)) = (app.pipelines.clone(), model_of(&method, uri.path())) else { return forward(&app, method, uri, headers, body).await };
     if method != Method::GET && !own_origin(&headers, app.port) {
-        return fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
     let (Some(runs_root), Ok(cwd), Ok(Query(query))) = (schedule::runs_root(&place), std::env::current_dir(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
         return forward(&app, method, uri, headers, body).await;
@@ -144,8 +200,8 @@ pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers
     };
     // Модели читают и пишут файлы: вне потока, который обслуживает соединения.
     match tokio::task::spawn_blocking(move || model(&call)).await {
-        Ok(Ok(view)) => axum::Json(view).into_response(),
-        Ok(Err((status, refusal))) if status != NOT_PORTED => (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), axum::Json(refusal)).into_response(),
+        Ok(Ok(view)) => node_json(StatusCode::OK, &view),
+        Ok(Err((status, refusal))) if status != NOT_PORTED => node_json(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), &refusal),
         _ => forward(&app, method, uri, headers, body).await,
     }
 }

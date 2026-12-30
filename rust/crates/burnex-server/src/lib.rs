@@ -11,6 +11,10 @@ use std::sync::Arc;
 
 pub mod decide;
 pub mod events;
+mod files;
+pub mod launch;
+pub mod recover;
+pub mod resume;
 pub mod schedule;
 mod shell;
 
@@ -55,6 +59,16 @@ type Shared = State<Arc<App>>;
 
 fn fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
     (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+/// Ответ экрана теми же заголовками, что `sendJson` сервера Node.
+pub(crate) fn node_json(status: StatusCode, body: &Value) -> Response {
+    (status, [("content-type", "application/json; charset=utf-8"), ("cache-control", "no-store")], body.to_string()).into_response()
+}
+
+/// Отказ экрана: `{ "error": <текст> }` заголовками сервера Node.
+pub(crate) fn node_fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
+    node_json(status, &json!({ "error": message.to_string() }))
 }
 
 fn session_token() -> Result<String> {
@@ -400,25 +414,54 @@ async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: 
 async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let Some(place) = app.pipelines.clone() else { return forward(&app, method, uri, headers, body).await };
     if !own_origin(&headers, app.port) {
-        return fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
     // Проверка читает файлы прогона: вне потока, который обслуживает соединения.
     let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| decide::accept(&runs_root, &body))).await;
     let launch = match accepted {
         Ok(Some(Ok(launch))) => launch,
-        Ok(Some(Err((status, message)))) => return fail(status, message),
-        _ => return fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Some(Err((status, message)))) => return node_fail(status, message),
+        _ => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
     };
-    let spawned = std::env::current_exe().and_then(|burnex| {
-        use std::os::unix::process::CommandExt;
-        std::process::Command::new(burnex).args(&launch.args).current_dir(&launch.cwd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0).spawn()
-    });
-    match spawned {
-        // Команда отсоединена; её завершение забирает отдельный поток.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(error) => eprintln!("burnex decide не запустился: {error}"),
+    launch::launch_detached(&launch);
+    node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
+}
+
+/// Возобновление с экрана: проверку ведёт Rust, новый прогон создаёт отсоединённая команда `burnex resume`.
+/// Запрос о прогоне, который вёл Node, уходит Node.
+async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(place) = app.pipelines.clone() else { return forward(&app, method, uri, headers, body).await };
+    if !own_origin(&headers, app.port) {
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
-    (StatusCode::ACCEPTED, axum::Json(json!({ "ok": true }))).into_response()
+    let asked = body.clone();
+    // Проверка читает журнал и дерево проекта: вне потока, который обслуживает соединения.
+    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| resume::accept(&place, &runs_root, &asked))).await;
+    match accepted {
+        Ok(Some(Ok(resume::Accepted::Launch(launch)))) => {
+            launch::launch_detached(&launch);
+            node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
+        }
+        Ok(Some(Ok(resume::Accepted::Node))) => forward(&app, method, uri, headers, body).await,
+        Ok(Some(Err((status, message)))) => node_fail(status, message),
+        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+    }
+}
+
+/// Запуск прогона с экрана (`POST /api/run`): проверку ведёт Rust, прогон — отсоединённая команда `burnex run`.
+pub(crate) async fn run_launch(app: Arc<App>, place: schedule::Place, headers: HeaderMap, body: Bytes) -> Response {
+    if !own_origin(&headers, app.port) {
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+    }
+    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| launch::accept(&place, &runs_root, &body).map(|accepted| (accepted, runs_root)))).await;
+    match accepted {
+        Ok(Some(Ok((accepted, runs_root)))) => {
+            launch::launch_run(&accepted.launch, runs_root, accepted.project_key);
+            node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
+        }
+        Ok(Some(Err((status, message)))) => node_fail(status, message),
+        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+    }
 }
 
 pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipelines: Option<schedule::Place>) -> Result<Router> {
@@ -450,6 +493,9 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
         .route("/api/events", any(events::stream))
         .route("/api/schedule", get(schedule_screen).fallback(forward_any))
         .route("/api/run/decision", post(run_decision).fallback(forward_any))
+        .route("/api/design-render", get(files::design_render).fallback(forward_any))
+        .route("/api/vendor/mermaid.js", get(files::mermaid_bundle).fallback(forward_any))
+        .route("/api/run/resume", post(run_resume).fallback(forward_any))
         .fallback(forward_any)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))

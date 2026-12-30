@@ -8,9 +8,11 @@
 //! накладывается в памяти.
 
 pub mod feeds;
+pub mod ledger;
 pub mod output;
 pub mod overview;
 pub mod reader;
+pub mod removal;
 pub mod select;
 pub mod snapshot;
 pub mod store;
@@ -37,6 +39,9 @@ pub type Query = [(String, String)];
 
 /// Потолок числа адресов в одном отборе.
 const MAX_RUN_ADDRESSES: usize = 500;
+
+/// Потолок тела запроса у сервера Node.
+const MAX_BODY_BYTES: usize = 64 * 1024;
 
 fn get<'a>(query: &'a Query, name: &str) -> Option<&'a str> {
     query.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
@@ -249,4 +254,98 @@ pub fn usage_records(runs_root: &Path, query: &Query, now_ms: i64) -> Reply {
     let project = project_of(query)?;
     let records = store_of(runs_root, "/api/usage-records")?;
     Ok(select::select_usage_records(&records, failed, older_than_ms, project, now_ms))
+}
+
+/// Тело изменяющего запроса: пустое — `{}`.
+fn body_json(body: &str) -> Result<Value, (u16, String)> {
+    if body.len() > MAX_BODY_BYTES {
+        return refuse(413, "Request body is too large");
+    }
+    serde_json::from_str(if body.is_empty() { "{}" } else { body }).or_else(|_| refuse(400, "Request body is not valid JSON"))
+}
+
+/// Отказ обработчика, который у Node уходит ответом 500.
+fn handler_failed(route: &str, message: String) -> (u16, String) {
+    (500, format!("Handler failed for DELETE {route}: {message}"))
+}
+
+/// Список адресов поля `name` тела запроса.
+fn address_list(parsed: &Value, name: &str, what: &str) -> Result<Vec<(String, String)>, (u16, String)> {
+    let list: Option<Vec<&str>> = parsed.get(name).and_then(Value::as_array).and_then(|list| list.iter().map(Value::as_str).collect());
+    let Some(list) = list else { return refuse(400, format!("Request body must carry an address list: {{ \"{name}\": string[] }}")) };
+    if name == "runs" {
+        stats_field(parsed)?;
+    }
+    if list.len() > MAX_RUN_ADDRESSES {
+        return refuse(413, format!("The address list exceeds the limit of {MAX_RUN_ADDRESSES}"));
+    }
+    list.into_iter().map(|value| parse_run_address(Some(value)).ok_or_else(|| (400, format!("{what} address must look like <project>/<run>: {value}")))).collect()
+}
+
+/// Поле `stats` тела группового удаления.
+fn stats_field(parsed: &Value) -> Result<removal::Stats, (u16, String)> {
+    match parsed.get("stats") {
+        None => Ok(removal::Stats::Keep),
+        Some(Value::String(stats)) if stats == "keep" => Ok(removal::Stats::Keep),
+        Some(Value::String(stats)) if stats == "drop" => Ok(removal::Stats::Drop),
+        Some(_) => refuse(400, "The stats field must be keep or drop"),
+    }
+}
+
+/// `DELETE /api/run?run=<проект>/<прогон>[&stats=keep|drop]`: снять прогон из истории. Идущий прогон не удаляется.
+pub fn delete_run(runs_root: &Path, query: &Query) -> Reply {
+    let Some((key, run_id)) = parse_run_address(get(query, "run")) else { return refuse(400, "Run address must look like <project>/<run>") };
+    let stats = match get(query, "stats") {
+        None | Some("keep") => removal::Stats::Keep,
+        Some("drop") => removal::Stats::Drop,
+        Some(_) => return refuse(400, "stats must be keep or drop"),
+    };
+    if !Paths::new(runs_root, &key, &run_id).dir.exists() {
+        return refuse(404, format!("Run {run_id} not found"));
+    }
+    match removal::remove_run_with_stats(runs_root, &key, &run_id, stats).map_err(|message| handler_failed("/api/run", message))? {
+        Some(body) => Ok(body),
+        None => refuse(409, "The run is in progress: stop it before deleting"),
+    }
+}
+
+/// `DELETE /api/runs`: групповое удаление по явному списку адресов `{ "runs": [...], "stats"? }`.
+pub fn delete_runs(runs_root: &Path, body: &str) -> Reply {
+    let parsed = body_json(body)?;
+    let addresses = address_list(&parsed, "runs", "Run")?;
+    removal::remove_runs(runs_root, &addresses, stats_field(&parsed)?).map_err(|message| handler_failed("/api/runs", message))
+}
+
+/// `DELETE /api/usage-records`: снять записи хранилища расхода по списку `{ "records": [...] }`; файлов прогонов не трогает.
+pub fn delete_usage_records(runs_root: &Path, body: &str) -> Reply {
+    let parsed = body_json(body)?;
+    let addresses: Vec<String> = address_list(&parsed, "records", "Record")?.into_iter().map(|(key, run_id)| format!("{key}/{run_id}")).collect();
+    let failed = |message| handler_failed("/api/usage-records", message);
+    let before = store::read_usage_store(runs_root).map_err(failed)?;
+    let removed = ledger::remove_usage_records(runs_root, &addresses).map_err(failed)?;
+    let outcomes: Vec<Value> = addresses.iter().map(|address| json!({ "address": address, "outcome": if before.contains_key(address) { "removed" } else { "skipped_missing" } })).collect();
+    Ok(json!({ "outcomes": outcomes, "removed": removed }))
+}
+
+/// Итог шага для `GET /api/design-render`: работа, шаг, формат и разобранный `output.json`.
+pub struct DesignOutput {
+    pub job: String,
+    pub step: String,
+    pub format: String,
+    pub output: Value,
+}
+
+/// Адрес и итог шага, который просят отрендерить. Формат — `html` либо `openspec`.
+pub fn design_output(runs_root: &Path, query: &Query) -> Result<DesignOutput, (u16, String)> {
+    let (paths, job, step) = step_address(runs_root, query)?;
+    let pass = positive_int(query, "pass", "pass must be a positive integer")?;
+    let format = get(query, "format").unwrap_or_default();
+    if !matches!(format, "html" | "openspec") {
+        return refuse(400, "format must be one of: html, openspec");
+    }
+    let output = reader::find_step_dir(&paths, job, step, pass).and_then(|dir| reader::read_json(&dir.join("output.json")));
+    match output {
+        Some(output) => Ok(DesignOutput { job: job.to_string(), step: step.to_string(), format: format.to_string(), output }),
+        None => refuse(404, format!("Step {job}/{step} has no output")),
+    }
 }

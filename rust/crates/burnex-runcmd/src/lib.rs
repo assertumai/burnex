@@ -17,6 +17,7 @@ mod gc;
 mod git;
 pub mod progress;
 mod render;
+pub use render::render_design;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

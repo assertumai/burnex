@@ -225,6 +225,31 @@ fn read_document(path: &str, call: &Call) -> Outcome<Value> {
     Ok(document)
 }
 
+/// Рендер итога шага для экрана (`GET /api/design-render`): документ уже разобран, `format` — `html` либо
+/// `openspec`. `None` — документ ведёт движок: не объект, не прошёл схему, HTML с диаграммами.
+/// Отказ — текст и место в документе.
+pub fn render_design(document: &Value, format: &str, engine_root: &Path) -> Option<Result<String, (String, String)>> {
+    let record = document.as_object()?;
+    let body: Value = record.iter().filter(|(key, _)| !ENGINE_FIELDS.contains(&key.as_str())).map(|(key, field)| (key.clone(), field.clone())).collect::<serde_json::Map<String, Value>>().into();
+    let schema: Value = serde_json::from_str(&fs::read_to_string(engine_root.join("schema/design-doc.schema.json")).ok()?).ok()?;
+    if !ajv::validate(&schema, &body).is_empty() {
+        return None;
+    }
+    if record.get("agreed").is_some_and(|agreed| !agreed.is_boolean()) {
+        return Some(Err(("Поле agreed — не boolean".to_string(), "agreed".to_string())));
+    }
+    for key in ["unresolved", "changed_by_aggregator"] {
+        if record.get(key).is_some_and(|list| !list.as_array().is_some_and(|list| list.iter().all(Value::is_string))) {
+            return Some(Err((format!("Поле {key} — не массив строк"), key.to_string())));
+        }
+    }
+    match format {
+        "openspec" => Some(Ok(render_openspec(document))),
+        "html" if items(document, "diagrams").is_empty() => Some(Ok(render_html(document))),
+        _ => None,
+    }
+}
+
 pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
     let kind = args.positional(0);
     if kind != Some("design") {

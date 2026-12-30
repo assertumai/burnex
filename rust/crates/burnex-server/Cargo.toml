@@ -10,12 +10,14 @@ axum.workspace = true
 burnex-backlog = { path = "../burnex-backlog" }
 burnex-base = { version = "0.1.0", path = "../burnex-base" }
 burnex-document = { version = "0.1.0", path = "../burnex-document" }
+burnex-engine = { path = "../burnex-engine" }
 burnex-journal = { version = "0.1.0", path = "../burnex-journal" }
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-knowledge = { path = "../burnex-knowledge" }
 burnex-manifest = { path = "../burnex-manifest" }
 burnex-marketplace = { path = "../burnex-marketplace" }
 burnex-project = { path = "../burnex-project" }
+burnex-runcmd = { path = "../burnex-runcmd" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 burnex-shellviews = { path = "../burnex-shellviews" }
 burnex-views = { path = "../burnex-views" }

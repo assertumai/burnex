@@ -184,7 +184,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     if let Some(what) = panel::unsupported(pipeline, job, step, config, cost_declared) {
                         return at(&what);
                     }
-                    if let Some(what) = [&pipeline.context, &job.context, &step.common.context].into_iter().find_map(|entries| uncollectable(entries)) {
+                    if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
                         return at(what);
                     }
                     if limited(&pipeline.budget) || limited(&job.budget) || limited(&step.common.budget) {
