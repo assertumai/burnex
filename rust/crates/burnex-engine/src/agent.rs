@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
 use burnex_document::model::{Attempts, ContextEntry, StepBody};
-use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use serde_json::{Map, Value, json};
 
@@ -471,7 +470,7 @@ impl Engine<'_> {
                     return Err(error);
                 }
             };
-            atomic_write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": assembled.entries, "total_tokens": Num(assembled.total_tokens) })))?;
+            self.write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": assembled.entries, "total_tokens": Num(assembled.total_tokens) })))?;
             let failure = previous_failure.as_ref().filter(|_| include_failure).map(|failure| format!("## Прошлая попытка не прошла проверку\n\n{failure}\n\nПочини причину, а не симптом."));
             let text = [Some(assembled.text), Some(prompt.clone()), failure].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
             let text = match text_schema {
@@ -481,12 +480,15 @@ impl Engine<'_> {
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let prompt_file = step_dir.join(format!("prompt{suffix}.txt"));
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
-            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            // Агенту запрос уходит как есть, на диск — без значений секретов: их мог нести вставленный выход прошлой работы.
+            std::io::Write::write_all(&mut file, self.vault.masker.mask(&text).as_bytes())?;
 
             let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref() };
             let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
             env.extend(launch.env);
+            // Учётные данные бэкенда накладываются последними.
+            env.extend(self.vault.credentials.get(agent).into_iter().flatten().cloned());
 
             let stdout = step_dir.join(format!("stdout{suffix}.log"));
             let stderr = step_dir.join(format!("stderr{suffix}.log"));
@@ -516,7 +518,7 @@ impl Engine<'_> {
                 }
                 exceeded.is_some()
             };
-            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }) }, self.cancel_flag(), Some(&mut on_line))?;
+            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }), mask: self.masker() }, self.cancel_flag(), Some(&mut on_line))?;
             stream.text = stream.answer();
             // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.
             if let Some(named) = &stream.session {
@@ -623,7 +625,7 @@ impl Engine<'_> {
                 self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": number, "predicate": result["predicate"], "detail": detail }))?;
                 self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
             }
-            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
+            self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
             previous_failure.clone_from(&reason);
 
             let mut attempt = json!({ "attempt": number, "status": status });

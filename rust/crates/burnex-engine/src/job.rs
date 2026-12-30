@@ -139,12 +139,24 @@ impl Engine<'_> {
         // Отложенные подстановки раскрываются после подготовки дерева: его путь входит в область как `run.workspace`.
         let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         let scope = json!({ "id": self.run_id, "dir": text(&self.run_dir), "workspace": text(&cwd), "scratch": text(&job_dir.join("scratch")) });
-        let resolved = match crate::late::resolve_late(declared, jobs, scope, &json!(declared.env)) {
+        // Подстановка `${env.*}` видит объявленное окружение без переменных секретов и без переменных, чьё значение несёт секрет.
+        let mut withheld: crate::late::Withheld = self.pipeline.secrets.iter().map(|secret| (secret.env.clone(), (secret.name.clone(), true))).collect();
+        let mut late_env = serde_json::Map::new();
+        for (name, value) in &declared.env {
+            if withheld.contains_key(name) {
+                continue;
+            }
+            match self.vault.holders().find(|(_, secret)| value.contains(secret)) {
+                Some((holder, _)) => drop(withheld.insert(name.clone(), (holder, false))),
+                None => drop(late_env.insert(name.clone(), json!(value))),
+            }
+        }
+        let resolved = match crate::late::resolve_late(declared, jobs, scope, &Value::Object(late_env), &withheld) {
             Ok(resolved) => resolved,
             Err(detail) => return Ok(Outcome::failed(format!("подстановку раскрыть не удалось: {detail}"), "spawn_failed")),
         };
         let job = &resolved;
-        atomic_write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
+        self.write(&job_dir.join("resolved.json"), &document(&serde_json::to_value(job)?))?;
         atomic_write(&job_dir.join("outputs.env"), "")?;
 
         let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::of(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd, self.nested()))?, ..Trail::default() };

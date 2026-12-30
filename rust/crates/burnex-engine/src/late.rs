@@ -7,8 +7,15 @@ use serde_json::{Map, Value, json};
 
 const RUN_NAMES: [&str; 4] = ["id", "dir", "workspace", "scratch"];
 
+/// Переменные, вычеркнутые из подстановки: секрет и признак «вычеркнута по имени», иначе — по значению.
+pub(crate) type Withheld = indexmap::IndexMap<String, (String, bool)>;
+
 /// Почему значения нет: три случая выглядят одинаково, а означают разное.
-fn explain(jobs: &Value, namespace: &str, path: &str) -> Option<String> {
+fn explain(jobs: &Value, withheld: &Withheld, namespace: &str, path: &str) -> Option<String> {
+    if namespace == "env" {
+        let (secret, by_name) = withheld.get(path)?;
+        return Some(if *by_name { format!("переменная {path} — секрет {secret}; подстановкой он не раскрывается, назовите его в secrets: командного шага") } else { format!("значение переменной {path} содержит секрет {secret}; подстановкой оно не раскрывается") });
+    }
     if namespace == "run" {
         return Some(format!("Пространство run содержит только {}; величины уровня шага приходят переменными BURNEX_JOB_DIR и BURNEX_STEP_DIR", RUN_NAMES.join(", ")));
     }
@@ -31,8 +38,8 @@ fn explain(jobs: &Value, namespace: &str, path: &str) -> Option<String> {
 }
 
 /// Раскрыть отложенные подстановки в определении работы. Отказ — текст причины с подсказкой.
-pub(crate) fn resolve_late(job: &Job, jobs: &Value, run: Value, env: &Value) -> Result<Job, String> {
-    let explainer = |_: &str, namespace: &str, path: &str| explain(jobs, namespace, path);
+pub(crate) fn resolve_late(job: &Job, jobs: &Value, run: Value, env: &Value, withheld: &Withheld) -> Result<Job, String> {
+    let explainer = |_: &str, namespace: &str, path: &str| explain(jobs, withheld, namespace, path);
     let scope = Scope { values: json!({ "jobs": jobs, "run": run, "env": env }), mode: Mode::Late, explain: Some(&explainer), ..Scope::default() };
     let told = |fault: burnex_base::Fault| match fault.hint {
         Some(hint) => format!("{} ({hint})", fault.message),

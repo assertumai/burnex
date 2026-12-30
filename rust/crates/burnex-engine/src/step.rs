@@ -184,24 +184,10 @@ fn is_engine_variable(name: &str) -> bool {
     name.starts_with("BURNEX_") || name.starts_with("STEPCAST_")
 }
 
-/// Строки файла окружения: `ИМЯ=значение`, кавычки вокруг значения снимаются.
-fn parse_env_file(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
-    text.split('\n')
-        .filter_map(|raw| {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (name, value) = line.split_once('=')?;
-            let name = name.trim();
-            let name = name.strip_prefix("export").filter(|rest| rest.starts_with(char::is_whitespace)).map_or(name, str::trim_start);
-            let value = value.trim();
-            let quoted = value.len() >= 2 && ((value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\'')));
-            Some((name.to_string(), if quoted { value[1..value.len() - 1].to_string() } else { value.to_string() }))
-        })
-        .collect()
-}
+use crate::secrets::parse_env_file;
+
+/// Пары имён: вычеркнутая переменная и шаблон запрета либо секрет.
+type Pairs = Vec<(String, String)>;
 
 impl Engine<'_> {
     /// Каталог шага: проход цикла, итерация `until`, затем сам шаг.
@@ -219,8 +205,16 @@ impl Engine<'_> {
         dir.join(format!("{:02}-{}", step.common.index, step.common.id))
     }
 
-    /// Окружение шага (либо работы, когда шага нет) и переменные, вычеркнутые запретами `env_deny`.
+    /// Окружение проверок шага (либо работы, когда шага нет) и переменные, вычеркнутые запретами `env_deny`.
+    /// Значений секретов в нём нет: проверки и судья процессом шага не являются.
     pub(crate) fn step_env(&self, run: &JobRun, step: Option<&Step>, step_dir: Option<&Path>, attempt: u32) -> (IndexMap<String, String>, Vec<(String, String)>) {
+        let (env, denied, _) = self.build_env(run, step, step_dir, attempt, false);
+        (env, denied)
+    }
+
+    /// Окружение шага, вычеркнутое запретами `env_deny` и вычеркнутые переменные секретов (переменная и секрет).
+    /// `grant` — окружение самого процесса шага: названные им секреты приходят значениями.
+    fn build_env(&self, run: &JobRun, step: Option<&Step>, step_dir: Option<&Path>, attempt: u32, grant: bool) -> (IndexMap<String, String>, Pairs, Pairs) {
         let pipeline = self.pipeline;
         let job = run.job;
         let mut env: IndexMap<String, String> = self.base_env.iter().cloned().collect();
@@ -292,7 +286,24 @@ impl Engine<'_> {
                 None => true,
             }
         });
-        (env, denied)
+        // Переменные объявленных секретов вычёркиваются; секреты, названные шагом, накладываются последними.
+        let named: &[String] = step.filter(|_| grant).and_then(|step| step.common.secrets.as_deref()).unwrap_or_default();
+        let mut withheld = Vec::new();
+        let mut granted = Vec::new();
+        for secret in &pipeline.secrets {
+            match self.vault.secrets.get(&secret.name).filter(|_| named.contains(&secret.name)) {
+                Some(value) => granted.push((secret.env.clone(), value.clone())),
+                None => env.retain(|name, _| {
+                    let hit = name_glob_matches(&secret.env, name);
+                    if hit {
+                        withheld.push((name.clone(), secret.name.clone()));
+                    }
+                    !hit
+                }),
+            }
+        }
+        env.extend(granted);
+        (env, denied, withheld)
     }
 
     /// Исполнить шаг со всеми его попытками и дописать его запись к `steps`.
@@ -381,7 +392,7 @@ impl Engine<'_> {
             record[*key] = value.clone();
         }
         // Выходы, которые шаг добавил или сменил, записываются и в его запись.
-        let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: Vec::new() };
+        let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: self.pipeline.secrets.iter().map(|secret| secret.env.clone()).collect() };
         let violation = match parse_job_outputs(job_id, &fs::read_to_string(run.job_dir.join("outputs.env")).unwrap_or_default(), &policy) {
             Ok(incoming) => {
                 let mut state = self.state();
@@ -401,7 +412,7 @@ impl Engine<'_> {
         };
         // Данные работы пишет её шаг (`burnex data`), в запись работы их складывает исполнитель — только объявленные ключи.
         let violation = [self.fold_job_data(run), violation].into_iter().flatten().reduce(|left, right| format!("{left}; {right}"));
-        atomic_write(&step_dir.join("step.json"), &document(&record))?;
+        self.write(&step_dir.join("step.json"), &document(&record))?;
         steps.push(record);
         // Файл выхода скрипт пишет сам; остальным видам его пишет исполнитель.
         if let Some(value) = structured {
@@ -445,7 +456,7 @@ impl Engine<'_> {
         let source = self.resume.map(|plan| plan.source_run_id.as_str()).unwrap_or_default();
         let mut record = previous.clone();
         record["reused_from"] = json!(source);
-        atomic_write(&step_dir.join("step.json"), &document(&record))?;
+        self.write(&step_dir.join("step.json"), &document(&record))?;
         self.event(json!({ "kind": "step.reused", "job": job_id, "step": record["id"], "source": source }))?;
         if let Some(outputs) = record["outputs"].as_object() {
             self.update_record(job_id, |job| {
@@ -466,10 +477,17 @@ impl Engine<'_> {
 
     /// Окружение попытки шага; о вычеркнутой переменной прогон сообщает однажды.
     pub(crate) fn attempt_env(&self, run: &JobRun, step: &Step, step_dir: &Path, number: u32) -> Result<IndexMap<String, String>> {
-        let (env, denied) = self.step_env(run, Some(step), Some(step_dir), number);
+        let (env, denied, withheld) = self.build_env(run, Some(step), Some(step_dir), number, true);
+        let scope = format!("jobs.{}.steps.{}", run.job.id, step.common.id);
         for (name, pattern) in denied {
             if self.state().reported_denials.insert(format!("{name}|{pattern}")) {
-                self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{}.steps.{}", run.job.id, step.common.id) }))?;
+                self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": scope }))?;
+            }
+        }
+        // О вычеркнутой переменной секрета, которого шаг не называл, сказано однажды на шаг.
+        for (name, secret) in withheld {
+            if self.state().reported_withheld.insert(format!("{name}|{scope}")) {
+                self.event(json!({ "kind": "env.withheld", "name": name, "secret": secret, "scope": scope }))?;
             }
         }
         Ok(env)
@@ -503,7 +521,7 @@ impl Engine<'_> {
         let refused = |predicate: &str, reason: String| -> Result<Performed> {
             let now = iso(now_ms());
             let results = json!([{ "predicate": predicate, "passed": false, "hard": true, "detail": reason }]);
-            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
+            self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
             let attempt = json!({ "attempt": 1, "status": "failed", "reason": reason, "started_at": now, "finished_at": iso(now_ms()), "exit_code": null });
             Ok(Performed { status: "failed", reason: Some(reason), cause: "spawn_failed", attempts: vec![attempt], number: 1, extra: Vec::new(), exceeded: None, structured: None })
         };
@@ -590,6 +608,7 @@ impl Engine<'_> {
                     stdout: &step_dir.join(format!("stdout{suffix}.log")),
                     stderr: &step_dir.join(format!("stderr{suffix}.log")),
                     stdin: None,
+                    mask: self.masker(),
                 },
                 self.cancel_flag(),
             )?;
@@ -613,7 +632,8 @@ impl Engine<'_> {
                 ),
                 Ended::Exited(_) => {
                     // Проверки видят окружение первой попытки, как у движка.
-                    let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(step_dir), 1).0 };
+                    // Проверки идут с окружением первой попытки и без значений секретов, названных шагом.
+                    let check_env = if number == 1 && step.common.secrets.as_ref().is_none_or(Vec::is_empty) { env } else { self.step_env(run, Some(step), Some(step_dir), 1).0 };
                     let text = fs::read(step_dir.join(format!("stdout{suffix}.log"))).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
                     // Изменённые пути нужны только проверке границ.
                     let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
@@ -685,7 +705,7 @@ impl Engine<'_> {
                     self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
                 }
             }
-            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
+            self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
 
             let mut attempt = json!({ "attempt": number, "status": status });
             if let Some(reason) = &reason {
@@ -789,7 +809,7 @@ impl Engine<'_> {
                                 script_env.insert(format!("{prefix}{name}"), value.to_string_lossy().into_owned());
                             }
                         }
-                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None }, self.cancel_flag())?;
+                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None, mask: self.masker() }, self.cancel_flag())?;
                         let code = match ended {
                             Ended::Exited(code) => code,
                             _ => None,

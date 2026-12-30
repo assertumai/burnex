@@ -50,6 +50,8 @@ pub(crate) struct Spawn<'a> {
     pub stderr: &'a Path,
     /// Что подать процессу на вход; `None` — вход закрыт.
     pub stdin: Option<&'a str>,
+    /// Маскировщик значений секретов: строки вывода доходят до файлов и слушателя уже без них.
+    pub mask: Option<&'a crate::secrets::Masker>,
 }
 
 /// Исполнить команду и дождаться конца. Вывод пишется в файлы.
@@ -69,31 +71,51 @@ pub(crate) fn watch_process(spawn: &Spawn, cancel: &AtomicBool, mut on_line: Opt
         process.args(&spawn.argv[1..]);
         process
     };
-    process.current_dir(spawn.cwd).env_clear().envs(spawn.env).stdin(if spawn.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stderr(log_file(spawn.stderr)?).process_group(0);
+    // С маскировщиком оба потока идут через движок: значение секрета не должно дойти до файла.
+    let mask = spawn.mask.filter(|mask| mask.active()).cloned();
+    let errors = log_file(spawn.stderr)?;
+    process.current_dir(spawn.cwd).env_clear().envs(spawn.env).stdin(if spawn.stdin.is_some() { Stdio::piped() } else { Stdio::null() }).process_group(0);
+    if mask.is_some() {
+        process.stderr(Stdio::piped());
+    } else {
+        process.stderr(errors.try_clone()?);
+    }
     let log = log_file(spawn.stdout)?;
-    if on_line.is_some() {
+    let listened = on_line.is_some();
+    if listened || mask.is_some() {
         process.stdout(Stdio::piped());
     } else {
         process.stdout(log.try_clone()?);
     }
     let Ok(mut child) = process.spawn() else { return Ok(Ended::SpawnFailed) };
-    // Вывод читает отдельный поток: пишет его в файл как есть и отдаёт строками.
-    let lines = child.stdout.take().map(|pipe| {
-        let (sender, receiver) = std::sync::mpsc::channel::<String>();
-        let mut log = log;
+    // Поток читает отдельная нить: пишет его в файл (с маскировщиком — построчно без значений секретов) и отдаёт строками.
+    fn pump(pipe: impl std::io::Read + Send + 'static, mut log: File, mask: Option<crate::secrets::Masker>, sender: Option<std::sync::mpsc::Sender<String>>) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let mut reader = std::io::BufReader::new(pipe);
             let mut line = Vec::new();
             while std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok_and(|read| read > 0) {
+                if let Some(mask) = &mask {
+                    line = mask.mask(&String::from_utf8_lossy(&line)).into_bytes();
+                }
                 let _ = std::io::Write::write_all(&mut log, &line);
-                if sender.send(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_string()).is_err() {
+                if let Some(sender) = &sender
+                    && sender.send(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_string()).is_err()
+                {
                     break;
                 }
                 line.clear();
             }
-        });
-        receiver
+        })
+    }
+    let mut pumps = Vec::new();
+    let lines = child.stdout.take().and_then(|pipe| {
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        pumps.push(pump(pipe, log, mask.clone(), listened.then_some(sender)));
+        listened.then_some(receiver)
     });
+    if let Some(pipe) = child.stderr.take() {
+        pumps.push(pump(pipe, errors, mask, None));
+    }
     // Вход пишется отдельным потоком: процесс может не читать его, пока не заполнит свой вывод.
     if let (Some(text), Some(mut pipe)) = (spawn.stdin, child.stdin.take()) {
         let text = text.to_string();
@@ -124,6 +146,8 @@ pub(crate) fn watch_process(spawn: &Spawn, cancel: &AtomicBool, mut on_line: Opt
             }
         }
         if let Some(status) = exited {
+            // Файлы вывода дописаны до того, как их прочтут проверки.
+            pumps.drain(..).for_each(|pump| drop(pump.join()));
             return Ok(match stopped {
                 Some((Stop::Canceled, _)) => Ended::Canceled,
                 Some((Stop::Aborted, _)) => Ended::Aborted(status.code()),

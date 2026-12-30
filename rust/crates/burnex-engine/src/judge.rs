@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use burnex_base::units::{Num, js_number};
 use burnex_document::model::{Predicate, Step};
-use burnex_journal::atomic_write;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
@@ -207,18 +206,20 @@ impl Engine<'_> {
         let launch = backend::launch(name, config, &invocation)?;
         let dir = trial.dir.join(format!("judge-{call}"));
         make_dir(&dir)?;
-        atomic_write(&dir.join("prompt.txt"), &prompt)?;
+        self.write(&dir.join("prompt.txt"), &prompt)?;
 
         // Окружение шага, поверх — бэкенда.
         let mut env = trial.env.clone();
         env.extend(launch.env);
+        // Учётные данные бэкенда судья получает так же, как шаг агента.
+        env.extend(self.vault.credentials.get(name).into_iter().flatten().cloned());
         let mut stream = Stream::judging(name, model);
         let clock = Instant::now();
         let mut on_line = |line: &str| -> bool {
             stream.apply(backend::parse(name, line, true));
             false
         };
-        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }) }, self.cancel_flag(), Some(&mut on_line))?;
+        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }), mask: self.masker() }, self.cancel_flag(), Some(&mut on_line))?;
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());
         let structured = if text_mode { structured_from_text(&schema, text.as_deref()).0 } else { stream.structured.take() };
@@ -245,8 +246,8 @@ impl Engine<'_> {
                 json!({ "predicate": "judge", "passed": false, "hard": hard, "expected": claim, "detail": detail })
             }
         };
-        atomic_write(&dir.join("verdict.json"), &document(&json!({ "attempt": trial.attempt, "claim": claim, "pass": verdict.map(|(pass, _)| pass), "reason": verdict.map(|(_, reason)| reason) })))?;
-        atomic_write(&dir.join("usage.json"), &document(&usage))?;
+        self.write(&dir.join("verdict.json"), &document(&json!({ "attempt": trial.attempt, "claim": claim, "pass": verdict.map(|(pass, _)| pass), "reason": verdict.map(|(_, reason)| reason) })))?;
+        self.write(&dir.join("usage.json"), &document(&usage))?;
         Ok((result, usage, refusal))
     }
 }

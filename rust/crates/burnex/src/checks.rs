@@ -237,7 +237,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
     let modules = node_bin.canonicalize().ok().and_then(|bin| bin.parent().map(|dir| dir.join("parts/backends"))).unwrap_or_default();
     let plugins = resolved.shipped_plugins.iter().filter_map(|module| module.rsplit('/').next()).map(|name| serde_json::json!({ "name": name, "version": "0.1.0", "source": modules.join(name).join("index.js").to_string_lossy() })).collect();
     let mut intro = 0;
-    burnex_engine::run_pipeline(burnex_engine::RunOptions {
+    let outcome = burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded,
         resume,
         config: &resolved.config,
@@ -256,9 +256,17 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
             }
         }),
         cancel: &cancel,
-    })
-    // Предстартовый отказ — диагностика с местом и кодом ошибки конфигурации, как у проверки пайплайна.
-    .or_else(|error| error.downcast::<burnex_base::Fault>().map(refuse_at))
+    });
+    // Секрет или учётные данные не разрешены: прогон не начался, отказ — диагностика конфигурации.
+    match outcome {
+        Err(error) if error.is::<burnex_engine::SecretRefusal>() => {
+            let refusal = error.downcast::<burnex_engine::SecretRefusal>()?;
+            print(&Diagnostic { severity: Severity::Error, message: refusal.message, file: None, at: Some(refusal.at), hint: refusal.hint });
+            Ok(CONFIG_ERROR)
+        }
+        // Предстартовый отказ — диагностика с местом и кодом ошибки конфигурации, как у проверки пайплайна.
+        outcome => outcome.or_else(|error| error.downcast::<burnex_base::Fault>().map(refuse_at)),
+    }
 }
 
 fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> i32 {

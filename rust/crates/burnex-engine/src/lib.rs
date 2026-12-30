@@ -21,6 +21,8 @@ mod process;
 pub mod resume;
 mod review;
 mod scheduler;
+mod secrets;
+pub use secrets::Refusal as SecretRefusal;
 mod step;
 mod trees;
 mod usage;
@@ -89,8 +91,9 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
 pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
-    if !pipeline.secrets.is_empty() {
-        return Some("секреты".to_string());
+    // Секреты и учётные данные ведёт провайдер `env-file`; прочих провайдеров (связку ключей, плагины) — движок.
+    if let Some(what) = secrets::unsupported(pipeline, config) {
+        return Some(what);
     }
     // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
     // Доля окна лимитов сверяется; ожидание его сброса (`on_exceed: wait`) исполнитель не ведёт.
@@ -134,9 +137,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                 if backend.permissions.as_ref().is_some_and(|permissions| permissions["enforce"] == "strict") {
                     return at(&format!("судья при строгих правах (enforce: strict) у бэкенда {name}"));
                 }
-                if !backend.credentials.is_empty() {
-                    return at("учётные данные бэкенда (credentials)");
-                }
             }
             match &step.body {
                 StepBody::Run { .. } => {}
@@ -159,9 +159,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         if cost_declared {
                             return at(&format!("денежный потолок при бэкенде {agent}, не сообщающем цену"));
                         }
-                    }
-                    if !backend.credentials.is_empty() {
-                        return at("учётные данные бэкенда (credentials)");
                     }
                     if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
                         return at(&format!("output_schema у бэкенда {agent}"));
@@ -316,6 +313,10 @@ pub(crate) struct State<'a> {
     pub waits: Vec<(Instant, Instant)>,
     /// Заметка о провале прошлого прогона, ещё не отданная шагу агента.
     pub failure_note: Option<String>,
+    /// Маскировщик значений секретов: событие уходит в журнал без них.
+    masker: secrets::Masker,
+    /// Переменные секретов, о вычёркивании которых уже сказано: переменная и адрес шага.
+    pub reported_withheld: HashSet<String>,
     /// Сессии агентов прогона.
     pub(crate) sessions: agent::Sessions,
     /// Расход попыток шагов.
@@ -343,6 +344,8 @@ pub(crate) struct Engine<'a> {
     pub cwd: &'a Path,
     pub engine_root: &'a str,
     pub(crate) prices: prices::Prices,
+    /// Разрешённые секреты и учётные данные бэкендов.
+    pub(crate) vault: secrets::Vault,
     pub resume: Option<&'a resume::Plan>,
     pub anchor_kind: Kind,
     /// Коммиты на момент запуска: `.` у проекта и относительный путь у каждого вложенного репозитория.
@@ -404,6 +407,18 @@ impl<'a> Engine<'a> {
     /// Источник знания по дереву работы, если практика памяти объявлена.
     pub(crate) fn knowledge_source(&self, root: &Path) -> Result<Option<Box<dyn burnex_knowledge::KnowledgeSource>>> {
         burnex_knowledge::create_knowledge_source(&self.pipeline.knowledge, &root.to_string_lossy(), self.config.project.spec.dir.as_deref(), None).map_err(|fault| anyhow::anyhow!("{}", fault.message))
+    }
+
+    /// Записать файл каталога работы или шага: значения секретов маскируются.
+    /// Данные (`input.json`, `output.json`) и патч пишутся как есть: правка исказила бы то, что читают скрипты и дерево.
+    pub(crate) fn write(&self, path: &Path, content: &str) -> Result<()> {
+        let plain = !self.vault.masker.active() || path.file_name().is_some_and(|name| ["input.json", "output.json", "diff.patch"].iter().any(|kept| name == *kept));
+        if plain { atomic_write(path, content) } else { atomic_write(path, &self.vault.masker.mask(content)) }
+    }
+
+    /// Маскировщик для вывода процессов.
+    pub(crate) fn masker(&self) -> Option<&secrets::Masker> {
+        Some(&self.vault.masker).filter(|masker| masker.active())
     }
 
     /// Изменить запись работы.
@@ -578,7 +593,7 @@ impl State<'_> {
         let (ts, seq) = self.writer.stamp();
         let mut stamped = Map::from_iter([("ts".to_string(), json!(ts)), ("seq".to_string(), json!(seq))]);
         stamped.append(fields.as_object_mut().context("событие — объект")?);
-        let event: Event = serde_json::from_value(Value::Object(stamped)).context("событие не подходит под схему журнала")?;
+        let event: Event = serde_json::from_value(self.masker.mask_value(Value::Object(stamped))).context("событие не подходит под схему журнала")?;
         self.writer.event(&event)
     }
 }
@@ -602,6 +617,8 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         Kind::Manifest => IndexMap::new(),
         Kind::Git | Kind::Composite => std::iter::once(".").chain(nested.iter().map(String::as_str)).filter_map(|relative| Some((relative.to_string(), anchor::git_in(&options.cwd.join(relative), &["rev-parse", "--verify", "HEAD"], &[]).ok()?.trim().to_string()))).collect(),
     };
+    // Секреты разрешаются до каталога прогона: прогон без секрета не начинается и следа не оставляет.
+    let vault = secrets::resolve(pipeline, options.config, options.project_root)?;
     let writer = RunWriter::create(options.runs_root, options.project_root)?;
     let run_dir = writer.paths.dir.clone();
     let run_id = run_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -643,6 +660,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     progress(&format!("журнал: {journal}"));
     let prices = prices::Prices::load(options.engine_root)?;
     let catalog_as_of = prices.as_of.clone();
+    let masker = vault.masker.clone();
     let engine = Engine {
         pipeline,
         expanded,
@@ -659,10 +677,11 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         cwd: options.cwd,
         engine_root: options.engine_root,
         prices,
+        vault,
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;

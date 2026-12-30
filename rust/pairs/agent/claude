@@ -23,6 +23,7 @@
 //                    в защите — ПРИМИ, ПОТОМ-ПРИМИ как у защитника;
 //   агрегатор обсуждения — документ с полями движка.
 //   ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ — ответ судьи: блок json с вердиктом { pass, reason }; ВЕРДИКТ-КРИВОЙ — вердикт не по схеме.
+//   КЛЮЧ   — агент называет переменную STUB_API_KEY своего окружения: в ответе (кроме вердикта судьи) и в stderr.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -54,6 +55,10 @@ process.stdin.on('end', () => {
   // Роль участника review и discuss: ответ её формы.
   const role = panelAnswer(prompt);
   if (role !== undefined) text = role.fail ? text : `Ответ участника.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
+  if (prompt.includes('КЛЮЧ')) {
+    text += ` | ключ ${process.env.STUB_API_KEY ?? 'нет'}`;
+    process.stderr.write(`ключ ${process.env.STUB_API_KEY ?? 'нет'}\n`);
+  }
   if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
   if (prompt.includes('ДАЙ-JSON')) text = 'Рассуждение {не json}.\n```json\n{"verdict": "ok", "score": 3}\n```';
   if (prompt.includes('КРИВОЙ-JSON')) text = 'Итог: {"verdict": 5, "inner": {"a": [1, 2]}}';

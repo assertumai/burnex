@@ -65,7 +65,18 @@ fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome 
     fs::create_dir_all(home.join(".burnex")).unwrap();
     // Каждый бэкенд подменён подставным агентом; настройка бэкенда без его плагина ничего не меняет.
     let agents = repo().join("rust/pairs/agent");
-    let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n", agents.join(name).display())).collect();
+    // Сценарий может принести файлы каталога пользователя (`home/` → `~/.burnex`) и продолжение записи
+    // бэкенда claude в его конфигурации (`home/claude.yml`): учётные данные бэкенда объявляет только она.
+    let mut claude = String::new();
+    if project.join("home").is_dir() {
+        copy_dir(&project.join("home"), &home.join(".burnex"));
+        fs::remove_dir_all(project.join("home")).unwrap();
+        if let Ok(text) = fs::read_to_string(home.join(".burnex/claude.yml")) {
+            claude = text;
+            fs::remove_file(home.join(".burnex/claude.yml")).unwrap();
+        }
+    }
+    let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n{}", agents.join(name).display(), if *name == "claude" { &claude } else { "" })).collect();
     fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n{backends}")).unwrap();
     // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
     // Подкаталог с таким же файлом — вложенный репозиторий: он фиксируется раньше объемлющего. Время коммитов
