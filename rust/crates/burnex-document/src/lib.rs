@@ -1,9 +1,12 @@
-//! Документ пайплайна: выражения условий и подстановки. Правила те же, что в
-//! `src/parts/pipeline/domain/expr/parse.ts` и `…/document/interpolate.ts`;
-//! общие векторы — `rust/vectors/expr.json` и `interpolate.json`.
+//! Документ пайплайна: чистые функции — выражения условий, подстановки,
+//! расписания, шаблоны, выходы работ. Каждая сверяется с реализацией TypeScript
+//! общими векторами из `rust/vectors`.
 
+pub mod cron;
 pub mod expr;
+pub mod glob;
 pub mod interpolate;
+pub mod outputs;
 
 use serde_json::Value;
 

@@ -16,6 +16,11 @@ import {
   placeholderNamespaces,
 } from '../dist/src/parts/pipeline/document/interpolate.js';
 
+import { isSatisfiable, parseCron } from '../dist/src/parts/pipeline/domain/trigger/cron.js';
+import { matchesAnyGlob, matchesGlob } from '../dist/src/parts/pipeline/domain/context/glob.js';
+import { compileNameGlob } from '../dist/src/parts/pipeline/domain/lint.js';
+import { needsVarName, parseJobOutputs } from '../dist/src/parts/pipeline/run/jobOutputs.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -105,6 +110,50 @@ const trees = [
   42,
 ];
 
+const cronSources = [
+  '* * * * *', '0 0 * * *', '*/15 * * * *', '0 9-17 * * 1-5', '5,35 0 1,15 * *', '0 0 30 2 *', '0 0 31 4,6 *', '0 0 31 4,5 *', '0 0 30 2 1',
+  '  0   12  *  *  0  ', '0 0 1-31/10 * *', '10-50/20 * * * *', '0 0 * * 6', '59 23 31 12 6', '0 0 29 2 *',
+  '@daily', '* * * *', '* * * * * *', '', '60 * * * *', '* 24 * * *', '* * 0 * *', '* * * 13 *', '* * * * 7', '5-1 * * * *', '*/0 * * * *',
+  '5/2 * * * *', '1,,2 * * * *', ', * * * *', 'a * * * *', '* * * JAN *', '* * * * MON', '* * ? * *', '* * L * *', '* * * * 1#2', '1-2-3 * * * *',
+  '-1 * * * *', '1.5 * * * *', '*/x * * * *', '*/2/3 * * * *', '99999999999999999999 * * * *', '0-99999999999999999999 * * * *', '٣ * * * *',
+];
+const cronMask = (mask) => ({
+  ...Object.fromEntries(['minute', 'hour', 'dayOfMonth', 'month', 'dayOfWeek'].map((field) => [field, [...mask[field]].sort((a, b) => a - b)])),
+  dayOfMonthRestricted: mask.dayOfMonthRestricted,
+  dayOfWeekRestricted: mask.dayOfWeekRestricted,
+});
+
+const globCases = [
+  ['src/**', ['src/a.ts', 'src/a/b/c.ts', 'src', 'src/', 'xsrc/a', 'test/a.ts', './src/a.ts', 'src\\a.ts']],
+  ['**/*.ts', ['a.ts', 'src/a.ts', 'src/a/b.ts', 'a.tsx', '.ts', 'src/.ts']],
+  ['src/**/test/*.md', ['src/test/a.md', 'src/a/test/a.md', 'src/a/b/test/a.md', 'src/test/a/b.md', 'src/xtest/a.md']],
+  ['*.md', ['a.md', 'dir/a.md', '.md', 'a.md.bak']],
+  ['docs/?.md', ['docs/a.md', 'docs/ab.md', 'docs/.md', 'docs//.md', 'docs/😀.md']],
+  ['a**b', ['ab', 'a/x/b', 'axb', 'a\nb']],
+  ['file.(1)+[x]{y}^$|', ['file.(1)+[x]{y}^$|', 'fileX(1)+[x]{y}^$|']],
+  ['**', ['', 'a', 'a/b', 'a\nb']],
+  ['a/*/c', ['a/b/c', 'a//c', 'a/b/d/c', 'a/b\nx/c']],
+  ['', ['', 'a']],
+];
+const nameGlobCases = [
+  ['*_TOKEN', ['GITHUB_TOKEN', '_TOKEN', 'TOKEN', 'GITHUB_TOKEN_2', 'github_token']],
+  ['AWS_*', ['AWS_', 'AWS_SECRET', 'XAWS_SECRET', 'AWS']],
+  ['*', ['', 'ANY', 'A\nB']],
+  ['A.B', ['A.B', 'AxB']],
+  ['A?B+C', ['A?B+C', 'AB+C', 'AxB+C']],
+  ['NEEDS_*_key', ['NEEDS_BUILD_key', 'NEEDS__key', 'NEEDS_key']],
+  ['EXACT', ['EXACT', 'EXACTLY', 'exact']],
+];
+const outputPolicy = { envDeny: ['*_TOKEN', '*SECRET*'], secretEnvs: ['NEEDS_BUILD_declared', 'DEPLOY_*'] };
+const outputTexts = [
+  '', 'sha=abc', 'sha=abc\n', 'sha=abc\nbranch=main\n', 'sha=abc\r\nbranch=main\r\n', 'a=1\n\n\nb=2', 'a=first\na=second\nb=x', 'a=', 'a==b=c', 'a= пробелы и "кавычки" ',
+  '=value', 'no separator', 'a=1\nbroken\nb=2', '1a=x', 'a-b=x', 'a b=x', `${'k'.repeat(64)}=x`, `${'k'.repeat(65)}=x`, 'api_TOKEN=x', 'MY_SECRET_1=x', 'declared=x',
+  `big=${'я'.repeat(2048)}`, `big=${'я'.repeat(2049)}`, `big=${'x'.repeat(4096)}`, `big=${'x'.repeat(4097)}`,
+  Array.from({ length: 32 }, (_, index) => `k${index}=v`).join('\n'), Array.from({ length: 33 }, (_, index) => `k${index}=v`).join('\n'),
+  `${Array.from({ length: 32 }, (_, index) => `k${index}=v`).join('\n')}\nk0=again`, '__proto__=x\na=1', 'constructor=x', 'a=1\r', 'a=1\r\r', '\r',
+];
+const jobIds = ['build', 'deploy-prod', 'сборка.x', 'A_b9'];
+
 const toScope = (scope) => ({ ...scope, deferred: new Set(scope.deferred) });
 const mapEntries = (result) => ({ value: result.value, substitutions: [...result.substitutions.entries()] });
 
@@ -118,6 +167,27 @@ const files = {
     }),
   })),
   'expr-scope.json': exprScope,
+  'cron.json': cronSources.map((source) => {
+    const parsed = parseCron(source);
+    return { source, expected: parsed.ok ? { ok: { mask: cronMask(parsed.mask), satisfiable: isSatisfiable(parsed.mask) } } : { error: parsed.reason } };
+  }),
+  'glob.json': {
+    paths: globCases.flatMap(([pattern, paths]) => paths.map((path) => ({ pattern, path, matches: matchesGlob(path, pattern) }))),
+    any: [
+      { path: 'src/a.ts', patterns: ['docs/**', 'src/*.ts', 'src/**'] },
+      { path: './test/x.md', patterns: ['src/**', '*.md'] },
+      { path: 'a', patterns: [] },
+    ].map((entry) => ({ ...entry, expected: matchesAnyGlob(entry.path, entry.patterns) ?? null })),
+    names: nameGlobCases.flatMap(([pattern, names]) => names.map((name) => ({ pattern, name, matches: compileNameGlob(pattern).test(name) }))),
+  },
+  'outputs.json': {
+    policy: outputPolicy,
+    names: jobIds.map((job) => ({ job, key: 'sha', variable: needsVarName(job, 'sha') })),
+    cases: outputTexts.map((text) => {
+      const parsed = parseJobOutputs('build', text, outputPolicy);
+      return { text, expected: parsed.ok ? { ok: Object.entries(parsed.outputs) } : { error: parsed.reason } };
+    }),
+  },
   'interpolate.json': {
     scopes,
     strings: Object.keys(scopes).flatMap((scope) =>
