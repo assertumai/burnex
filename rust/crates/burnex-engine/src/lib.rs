@@ -108,9 +108,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         if let Some(what) = uncollectable(&job.context, true).filter(|_| agentic) {
             return at(what);
         }
-        if job.session_group.is_some() || job.lane.is_some() {
-            return at("группы сессий и дорожки");
-        }
         let checks = job.until.iter().flat_map(|until| &until.check).map(|predicate| (predicate, format!("работа {}", job.id)));
         let expects = job.steps.iter().flat_map(|step| step.common.expect.iter().map(move |predicate| (predicate, format!("шаг {}/{}", job.id, step.common.id))));
         if let Some((predicate, place)) = checks.chain(expects).find(|(predicate, _)| !step::supported_predicate(predicate)) {
@@ -658,7 +655,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let typed: RunManifest = serde_json::from_value(manifest.clone()).context("run.json не подходит под схему журнала")?;
     writer.write_manifest(&typed)?;
 
-    let records = pipeline.jobs.iter().map(|job| (job.id.clone(), json!({ "id": job.id, "status": "pending", "steps": [] }))).collect();
+    let records = pipeline.jobs.iter().map(|job| (job.id.clone(), if let Some(lane) = &job.lane { json!({ "id": job.id, "status": "pending", "lane": lane, "steps": [] }) } else { json!({ "id": job.id, "status": "pending", "steps": [] }) })).collect();
     let loops = pipeline.loops.iter().map(|def| (def.id.clone(), LoopRuntime::default())).collect();
     let short = short_run_id(&run_id).to_string();
     let journal = run_dir.to_string_lossy().into_owned();

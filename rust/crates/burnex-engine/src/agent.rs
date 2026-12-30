@@ -331,7 +331,11 @@ pub(crate) fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&
 pub(crate) fn session_alias(run: &crate::job::JobRun, agent: &str, session: &str) -> String {
     let pass = run.pass.map_or_else(String::new, |pass| format!("p{}.", pass.iteration));
     let job_attempt = run.attempt.map_or_else(String::new, |attempt| format!("{attempt}."));
-    format!("{}#{pass}{job_attempt}{}/{agent}/{session}", run.job.id, run.iteration.unwrap_or(1))
+    // Работы одной группы сессий продолжают общий диалог: пространство имён — сама группа.
+    match &run.job.session_group {
+        Some(group) => format!("{group}/{agent}/{session}"),
+        None => format!("{}#{pass}{job_attempt}{}/{agent}/{session}", run.job.id, run.iteration.unwrap_or(1)),
+    }
 }
 
 impl Engine<'_> {
@@ -428,6 +432,9 @@ impl Engine<'_> {
 
             // Контекст пайплайна и работы диалог получает однажды; бэкенд без сессий — каждым вызовом.
             let first = self.state().context_sent.insert(alias.clone()) || !caps.sessions;
+            // Контекст работы и выходы предшественников — один раз на работу внутри диалога:
+            // вторая работа группы сессий приносит своё знание в уже начатый разговор.
+            let first_in_job = self.state().context_sent.insert(format!("{alias}\0job:{job_id}#{}", run.attempt.unwrap_or(0))) || !caps.sessions;
             let limits = &self.config.context;
             // Заметку о провале прошлого прогона получает первый вызов агента в работе, названной планом.
             let noted = if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
@@ -437,11 +444,11 @@ impl Engine<'_> {
             let mut levels: Vec<(String, &[ContextEntry])> = profile_level.into_iter().map(|(name, entries)| (format!("profile:{name}"), &entries[..])).collect();
             if common.context_inherit {
                 levels.push(("pipeline".to_string(), if first { &self.pipeline.context[..] } else { &[] }));
-                levels.push(("job".to_string(), if first { &run.job.context[..] } else { &[] }));
+                levels.push(("job".to_string(), if first_in_job { &run.job.context[..] } else { &[] }));
             }
             levels.push(("step".to_string(), &own[..]));
             // Выходы работ выше по графу диалог получает вместе с контекстом работы.
-            let upstream: Vec<(String, String)> = if first {
+            let upstream: Vec<(String, String)> = if first_in_job {
                 let selected = &run.job.context_upstream;
                 self.upstream_outputs(job_id).into_iter().filter(|(owner, ..)| match selected.as_ref() {
                     Value::String(mode) => mode == "all",
