@@ -20,8 +20,16 @@ pub enum Kind {
     Pipeline,
     Job,
     Config,
+    StepManifest,
+    PackageManifest,
+    ReviewStrategy,
+    DiscussionStrategy,
 }
 
+static STEP_MANIFEST: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/step-manifest.schema.json")));
+static PACKAGE_MANIFEST: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/package-manifest.schema.json")));
+static REVIEW_STRATEGY: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/review-strategy.schema.json")));
+static DISCUSSION_STRATEGY: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/discussion-strategy.schema.json")));
 static PIPELINE: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/pipeline.schema.json")));
 static JOB: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/job.schema.json")));
 static CONFIG: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/config.schema.json")));
@@ -36,6 +44,10 @@ pub fn schema_of(kind: Kind) -> &'static Value {
         Kind::Pipeline => &PIPELINE,
         Kind::Job => &JOB,
         Kind::Config => &CONFIG,
+        Kind::StepManifest => &STEP_MANIFEST,
+        Kind::PackageManifest => &PACKAGE_MANIFEST,
+        Kind::ReviewStrategy => &REVIEW_STRATEGY,
+        Kind::DiscussionStrategy => &DISCUSSION_STRATEGY,
     }
 }
 
@@ -53,6 +65,15 @@ fn word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// Версия в виде MAJOR.MINOR.PATCH с необязательными меткой и сборкой.
+fn is_semver(text: &str) -> bool {
+    let tags = |list: &str| list.split('.').all(|tag| !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'));
+    let (rest, build) = text.split_once('+').map_or((text, None), |(rest, build)| (rest, Some(build)));
+    let (core, label) = rest.split_once('-').map_or((rest, None), |(core, label)| (core, Some(label)));
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) && (part == "0" || !part.starts_with('0'));
+    core.split('.').count() == 3 && core.split('.').all(number) && label.is_none_or(tags) && build.is_none_or(tags)
+}
+
 /// Ответ шаблона схемы. Шаблонов немного, и каждый разобран вручную: так
 /// программе не нужна библиотека регулярных выражений. `None` — шаблон незнаком.
 pub fn pattern_matches(pattern: &str, text: &str) -> Option<bool> {
@@ -60,6 +81,8 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Option<bool> {
     let lower = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     let slug = |byte: &u8| lower(byte) || *byte == b'_' || *byte == b'-';
     Some(match pattern {
+        "^[a-z0-9]+(-[a-z0-9]+)*$" => !text.is_empty() && text.split('-').all(|part| !part.is_empty() && part.bytes().all(|byte| lower(&byte))),
+        _ if pattern.starts_with(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-") => is_semver(text),
         r"\S" => text.chars().any(|symbol| !js_space(symbol)),
         "^[a-z][a-z0-9_-]*$" => bytes.first().is_some_and(u8::is_ascii_lowercase) && bytes.iter().all(slug),
         "^[a-z][a-z0-9_-]{0,63}$" => bytes.first().is_some_and(u8::is_ascii_lowercase) && bytes.iter().all(slug) && bytes.len() <= 64,
@@ -73,7 +96,6 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Option<bool> {
         r"^\.\S+$" => text.strip_prefix('.').is_some_and(|rest| !rest.is_empty() && !rest.chars().any(js_space)),
         "^[^.]+$" => !text.is_empty() && !text.contains('.'),
         r"^\$\{[^}]+\}$" => text.strip_prefix("${").and_then(|rest| rest.strip_suffix('}')).is_some_and(|inner| !inner.is_empty() && !inner.contains('}')),
-        "^[a-z0-9]+(-[a-z0-9]+)*$" => text.split('-').all(|part| !part.is_empty() && part.bytes().all(|byte| lower(&byte))),
         _ => return None,
     })
 }
@@ -146,7 +168,7 @@ fn holds(keyword: &str, rule: &Value, rules: &serde_json::Map<String, Value>, va
         "type" => rule.as_str().is_some_and(|name| has_type(name, value)),
         "const" => same(rule, value),
         "enum" => rule.as_array().is_some_and(|options| options.iter().any(|option| same(option, value))),
-        "anyOf" => rule.as_array().is_some_and(|options| options.iter().any(|option| is_valid(option, value))),
+        "anyOf" | "oneOf" => rule.as_array().is_some_and(|options| options.iter().any(|option| is_valid(option, value))),
         "allOf" => every(rule, &|option| is_valid(option, value)),
         "not" => !is_valid(rule, value),
         "minLength" => size(units(), |length, limit| length >= limit),
@@ -341,7 +363,7 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
                 }
             }
             ("allOf", _) => rule.as_array().into_iter().flatten().for_each(|option| collect(option, value, path, issues)),
-            ("anyOf", _) if !holds(keyword, rule, rules, value) => {
+            ("anyOf" | "oneOf", _) if !holds(keyword, rule, rules, value) => {
                 // Как нынешний движок: из ветвей объединения берётся та, где замечаний меньше, при равенстве — где они глубже.
                 let mut best: Option<Vec<Issue>> = None;
                 for option in rule.as_array().into_iter().flatten() {

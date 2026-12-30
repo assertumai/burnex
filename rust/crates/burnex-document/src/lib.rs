@@ -2,17 +2,24 @@
 //! расписания, шаблоны, выходы работ. Каждая сверяется с реализацией TypeScript
 //! общими векторами из `rust/vectors`.
 
+pub mod agent_choice;
+pub mod ajv;
 pub mod config;
 pub mod cron;
+pub mod expand;
 pub mod expr;
 pub mod glob;
 pub mod graph;
 pub mod interpolate;
 pub mod load;
+pub mod model;
 pub mod outputs;
+pub mod packages;
 pub mod params;
 pub mod paths;
 pub mod schema;
+pub mod strategy;
+pub mod uses;
 
 use serde_json::Value;
 

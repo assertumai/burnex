@@ -28,11 +28,19 @@ import { parse as parseYaml } from 'yaml';
 import { readdirSync } from 'node:fs';
 import { RawConfigSchema } from '../dist/src/parts/pipeline/config/schema.js';
 import { BUILTIN_CONFIG } from '../dist/src/parts/pipeline/config/defaults.js';
-import { JobDocumentSchema, PipelineDocumentSchema } from '../dist/src/parts/pipeline/document/schema.js';
+import { buildDocumentSchemas, StepManifestSchema } from '../dist/src/parts/pipeline/document/schema.js';
+import { PackageManifestSchema } from '../dist/src/parts/packages/manifest.js';
+import { ReviewStrategySchema } from '../dist/src/parts/pipeline/document/reviewStrategy.js';
+import { DiscussionStrategySchema } from '../dist/src/parts/pipeline/document/discussionStrategy.js';
+import { builtinRegistry } from '../dist/src/parts/builtin.js';
+import { contributionOwner, nativePredicateNames, nativeStepKindNames, pluginPredicateNames, pluginStepKindDescriptors } from '../dist/src/kernel/registry.js';
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { expandPipeline } from '../dist/src/parts/pipeline/document/expand.js';
+import { displayInputs } from '../dist/src/parts/pipeline/document/displayInputs.js';
+import { findProjectRoot } from '../dist/src/parts/pipeline/run/journal/paths.js';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
 import { resolveWithPlugins } from '../dist/src/parts/resolve.js';
 import { BUNDLED_BACKENDS } from '../dist/src/parts/backends/bundled.js';
@@ -232,7 +240,11 @@ const keyPatterns = [
 ];
 
 const REPO = new URL('../', import.meta.url);
-const documentSchemas = { config: RawConfigSchema, pipeline: PipelineDocumentSchema, job: JobDocumentSchema };
+// Схемы документа — под встроенный состав: в него входит вид шага decision,
+// которого в готовых константах модуля нет.
+const registry = builtinRegistry();
+const composed = buildDocumentSchemas(pluginPredicateNames(registry), pluginStepKindDescriptors(registry), nativeStepKindNames(registry), nativePredicateNames(registry));
+const documentSchemas = { config: RawConfigSchema, pipeline: composed.PipelineDocumentSchema, job: composed.JobDocumentSchema };
 
 /**
  * Схема документа для Rust: JSON Schema плюс то, что zod делает кодом.
@@ -241,7 +253,7 @@ const documentSchemas = { config: RawConfigSchema, pipeline: PipelineDocumentSch
  * Rust под тем же именем. Проверку, которую здесь не удалось опознать,
  * генератор не пропускает: новый `refine` обязан получить имя и перенос.
  */
-function rustSchema(schema) {
+function rustSchema(schema, handPorted = false) {
   const fails = (zodSchema, value) => !zodSchema.safeParse(value).success;
   const weight = { 'relative-path': 2, 'no-glob': 1, 'not-engine-variable': 1, 'step-name': 1 };
   const json = z.toJSONSchema(schema, {
@@ -287,7 +299,12 @@ function rustSchema(schema) {
     }
     const custom = node['x-custom'];
     delete node['x-custom'];
-    if (custom !== undefined && node.type === 'object') {
+    if (handPorted) {
+      // Проверки кодом у этих схем перенесены в Rust руками, по имени документа;
+      // условные ветви и запрет повторов их дублируют, а проверяющий Rust их не знает.
+      for (const key of ['if', 'then', 'else', 'uniqueItems']) delete node[key];
+      if (node.not?.required !== undefined || node.not?.anyOf !== undefined) delete node.not;
+    } else if (custom !== undefined && node.type === 'object') {
       // Проверка объекта кодом перенесена, когда автор схемы продублировал её в `.meta`.
       if (node.not === undefined && node.minProperties === undefined) {
         throw new Error(`Проверка объекта кодом без записи в .meta: ${JSON.stringify(node).slice(0, 300)}`);
@@ -579,10 +596,670 @@ async function resolveVector(entry) {
   }
 }
 
+
+// Раскрытие пайплайна: каждый случай — маленький проект из файлов. `work/` —
+// каталог проекта, `home/` — дом пользователя. Пути в ответе обезличены.
+const P = (body) => `version: 1\nkind: pipeline\n${body}`;
+const RUN = `jobs:\n  build:\n    steps:\n      - id: go\n        run: make\n`;
+const STEP_MANIFEST = (name, extra = '') => `version: 1\nkind: step\nname: ${name}\ndescription: Шаг ${name}\nfile: main.sh\n${extra}`;
+const REVIEW_STRATEGY = (name, extra = '') => `version: 1\nkind: review-strategy\nname: ${name}\nreviewers:\n  - id: logic\n    focus: Логика\n  - id: style\n    agent: codex\n${extra}`;
+const SCHEMA = JSON.stringify({ type: 'object', properties: { verdict: { type: 'string' } } });
+const REVIEW_JOB = (ref, extra = '') => P(`name: rv\njobs:\n  work:\n    steps:\n      - id: impl\n        prompt: Сделай\n      - id: rv\n        review: ${ref}\n        prompt: Проверь\n        output_schema: ./out.schema.json\n${extra}`);
+const CODEX = `plugins:\n  - burnex/backends/codex\n`;
+const expandCases = [
+  { name: 'простой run', files: { 'work/pipeline.yml': P(RUN) } },
+  { name: 'без имени и с командой списком', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        run: [echo, hi]\n        shell: [bash, -c]\n`) } },
+  {
+    name: 'входы, подстановки, окружение, бюджеты',
+    inputs: { target: 'web', tries: 3 },
+    files: {
+      'work/pipeline.yml': P(`name: full
+inputs:
+  target: { type: string, required: true }
+  tries: { type: int, default: 2 }
+  flag: { type: bool, default: true }
+env:
+  TARGET: \${inputs.target}
+  LATER: \${env.HOME}
+env_files: [.env]
+env_deny: [SECRET_*]
+budget: { tokens: 2M, cost: 5, wallclock: 2h, rate_limit_pct: 80, on_exceed: wait }
+concurrency: \${inputs.tries}
+fail_fast: true
+skip_exit_code: 78
+shell: [bash, -lc]
+context:
+  - README.md
+  - { path: docs/a.md, mode: inline, required: false }
+  - { text: "Цель \${inputs.target}" }
+  - { item_refs: backlog.md, mode: reference }
+  - { knowledge: index }
+  - { knowledge: { scope: [api, ui], budget: 4k } }
+  - { knowledge: { id: one } }
+context_upstream: none
+triggers:
+  schedule:
+    - { cron: "0 9 * * 1-5", timezone: Europe/Moscow }
+secrets:
+  api-token: { provider: env, name: API }
+  db: { provider: env, env: DATABASE_URL, name: DB }
+mcp:
+  docs: { command: [npx, docs-mcp], env: { A: b } }
+  web: { url: https://example.com/mcp, headers: { X: y } }
+loops:
+  fix: { jobs: [build, check], while: jobs.check.status == 'failed', max_iterations: 3, cost: 2, wallclock: 30m }
+jobs:
+  build:
+    description: Сборка \${inputs.target}
+    env: { MODE: fast }
+    data: [report]
+    outputs: [version]
+    inputs: [x]
+    attempts: { max: "\${inputs.tries}" }
+    budget: { tokens: 500k }
+    context: [src/**]
+    context_upstream: [check]
+    permissions: { mode: default, allow: [Read], deny: [Bash], enforce: strict }
+    mcp:
+      own: { command: [srv] }
+    output: { from: go, schema: burnex:review-findings }
+    until:
+      max_iterations: 2
+      check:
+        - cmd: test -f ok
+    steps:
+      - id: go
+        run: make \${inputs.target}
+        env: { STEP: "1" }
+        timeout: 5m
+        context_max_tokens: 10k
+        context_inherit: false
+        context_exclude: [secret/**]
+        context: [a.md]
+        budget: { cost: 0.5 }
+        secrets: [db, api-token, db]
+        skip_exit_code: 3
+        on_fail: { analyze: agent, prompt: "Разберись с \${inputs.target}" }
+        output_schema: ./out.schema.json
+        attempts:
+          max: 2
+          escalation:
+            - { include_failure: true }
+            - { model: opus }
+        expect:
+          - exit_code: 0
+          - file_exists: dist/app
+          - schema: burnex:review-findings
+          - schema: ./out.schema.json
+          - matches: ok
+          - not_matches: error
+          - changed_only: [src/**, docs/**]
+          - knowledge_valid: true
+          - cmd: test -d dist
+          - judge: Сборка завершена
+            hard: true
+            agent: claude
+            model: haiku
+          - judge: Мягкая проверка
+      - id: say
+        prompt: Опиши \${inputs.target} и \${jobs.build.outputs.version}
+  check:
+    needs: [build]
+    on: always
+    if: jobs.build.status == 'success'
+    session_group: g
+    budget_exempt: true
+    display: { title: "Проверка \${inputs.target}" }
+    session: per_step
+    steps:
+      - id: verify
+        prompt: Проверь
+        session: named
+      - id: tail
+        prompt: Итог
+  wrap:
+    needs: all
+    steps:
+      - id: done
+        run: echo done
+`),
+    },
+  },
+  {
+    name: 'промпт из файла и агент по слоям документа',
+    inputs: { who: 'мир' },
+    files: {
+      'work/pipeline.yml': P(`name: agents
+inputs:
+  who: { type: string }
+agent: claude
+model: opus
+effort: high
+defaults: { session: per_step }
+jobs:
+  a:
+    model_tier: fast
+    steps:
+      - id: one
+        prompt: file:prompts/one.md
+      - id: two
+        prompt: Привет
+        model: haiku
+        effort: low
+        permissions: { mode: plan }
+        mcp:
+          m: { url: http://x }
+      - id: three
+        prompt: Уровень
+        model_tier: deep
+  b:
+    agent: claude
+    effort: low
+    steps:
+      - id: one
+        prompt: Раз
+        output_schema: burnex:judge-verdict
+`),
+      'work/prompts/one.md': 'Привет, ${inputs.who}!\nПозже: ${jobs.a.status}\n',
+    },
+  },
+  {
+    name: 'умолчания в блоке defaults',
+    files: { 'work/pipeline.yml': P(`name: d\ndefaults: { agent: claude, model: sonnet, model_tier: fast, effort: medium, session: shared }\njobs:\n  a:\n    steps:\n      - id: s\n        prompt: Раз\n`) },
+  },
+  {
+    name: 'уровни моделей бэкенда и уровень шага',
+    files: {
+      'work/.burnex/config.yml': `backends:\n  claude:\n    model_tiers:\n      fast: haiku\n      deep: { model: opus, effort: high }\n`,
+      'work/pipeline.yml': P(`name: tiers\njobs:\n  a:\n    steps:\n      - id: fast\n        prompt: Раз\n        model_tier: fast\n      - id: deep\n        prompt: Два\n        model_tier: deep\n      - id: deep-own\n        prompt: Три\n        model_tier: deep\n        effort: low\n      - id: missing\n        prompt: Четыре\n        model_tier: mini\n      - id: plain\n        prompt: Пять\n`),
+    },
+  },
+  ...['force', 'fallback'].map((policy) => ({
+    name: `записи выбора пользователя, политика ${policy}`,
+    files: {
+      'home/.burnex/config.yml': `${CODEX}agent_policy: ${policy}\nagents:\n  smart: { backend: claude, model: opus, effort: high }\n  cheap: { backend: codex, model_tier: fast }\npipeline_agents:\n  sel: { agent: smart }\nstep_agents:\n  sel:\n    a:\n      one: { model: haiku }\n      two: { agent: cheap, effort: low }\n      ghost: { model: x }\n    nojob:\n      s: { agent: claude }\n    b:\n      run: { model: y }\n`,
+      'work/pipeline.yml': P(`name: sel\njobs:\n  a:\n    steps:\n      - id: one\n        prompt: Раз\n      - id: two\n        prompt: Два\n        model: sonnet\n      - id: three\n        prompt: Три\n        agent: claude\n        effort: medium\n  b:\n    agent: claude\n    steps:\n      - id: run\n        run: make\n      - id: ask\n        prompt: Спроси\n`),
+    },
+  })),
+  ...['force', 'fallback'].map((policy) => ({
+    name: `агент пользователя отбрасывает чужую модель, политика ${policy}`,
+    files: {
+      'home/.burnex/config.yml': `${CODEX}agent_policy: ${policy}\ndefaults: { agent: codex }\nbackends:\n  codex:\n    model_tiers:\n      fast: gpt-mini\n`,
+      'work/pipeline.yml': P(`name: drop\nmodel: claude-opus-4-8\njobs:\n  a:\n    steps:\n      - id: one\n        prompt: Раз\n      - id: two\n        prompt: Два\n        model_tier: fast\n      - id: three\n        prompt: Три\n        model: неизвестная\n      - id: four\n        prompt: Четыре\n        agent: claude\n`),
+    },
+  })),
+  {
+    name: 'профиль по умолчанию и effort из настроек',
+    files: {
+      'home/.burnex/config.yml': `defaults: { agent: claude, model: opus, effort: high }\npipeline_agents:\n  p: { model_tier: fast, effort: low }\n`,
+      'work/pipeline.yml': P(`name: p\njobs:\n  a:\n    steps:\n      - id: one\n        prompt: Раз\n      - id: two\n        prompt: Два\n        agent: default\n`),
+    },
+  },
+  {
+    name: 'профиль с контекстом на шаге',
+    files: {
+      'work/.burnex/config.yml': `agents:\n  doc: { backend: claude, model: opus, context: [notes.md, { text: Памятка }, { path: more/*.md, mode: inline }] }\n`,
+      'work/.burnex/notes.md': 'заметки\n',
+      'work/.burnex/more/a.md': 'a\n',
+      'work/.burnex/more/b.md': 'b\n',
+      'work/pipeline.yml': P(`name: ctx\njobs:\n  a:\n    steps:\n      - id: one\n        prompt: Раз\n        agent: doc\n`),
+    },
+  },
+  {
+    name: 'запись выбора называет неизвестного агента',
+    files: { 'work/.burnex/config.yml': `step_agents:\n  bad:\n    a:\n      one: { agent: nobody }\n`, 'work/pipeline.yml': P(`name: bad\n${RUN}`) },
+  },
+  {
+    name: 'профиль называет неизвестный бэкенд',
+    files: { 'work/.burnex/config.yml': `agents:\n  odd: { backend: nowhere }\n`, 'work/pipeline.yml': P(`name: odd\njobs:\n  a:\n    steps:\n      - id: s\n        prompt: Раз\n        agent: odd\n`) },
+  },
+  {
+    name: 'работа из файла с параметрами и переопределениями',
+    inputs: { area: 'ui' },
+    files: {
+      'work/pipeline.yml': P(`name: uses
+inputs:
+  area: { type: string }
+jobs:
+  impl-ui:
+    uses: ./jobs/impl.yml
+    lane: ui
+    with: { area: "\${inputs.area}", count: 2 }
+    agent: claude
+    model: opus
+    effort: low
+    description: Реализация \${job.lane}
+    session: per_step
+    env: { EXTRA: "\${inputs.area}" }
+    context: [extra.md]
+    context_upstream: none
+    budget: { tokens: 1M }
+    skip_exit_code: 9
+    shell: [zsh, -c]
+    workspace: { mode: copy }
+  plain:
+    uses: jobs/impl.yml
+    needs: [impl-ui]
+    with: { area: api }
+`),
+      'work/jobs/impl.yml': `version: 1
+kind: job
+params:
+  area: { type: string, required: true }
+  count: { type: int, default: 1 }
+description: Работа над \${params.area}
+env: { AREA: "\${params.area}", N: "\${params.count}" }
+steps:
+  - id: do
+    prompt: file:../prompts/do.md
+  - id: run
+    run: make \${params.area} \${job.lane}
+  - id: sc
+    script: ./tool.sh
+    args: ["\${params.area}"]
+    input: { n: "\${params.count}", later: "\${jobs.x.outputs.v}", list: ["\${params.area}"] }
+`,
+      'work/jobs/tool.sh': '#!/bin/sh\necho ok\n',
+      'work/prompts/do.md': 'Сделай ${params.area} в ${project.check}\n',
+      'work/.burnex/config.yml': `project:\n  check: npm test\n`,
+    },
+  },
+  { name: 'работа без lane ссылается на job.lane', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        run: echo \${job.lane}\n`) } },
+  { name: 'файл работы просит inputs', files: { 'work/pipeline.yml': P(`inputs:\n  a: { type: string, default: x }\njobs:\n  a:\n    uses: ./j.yml\n`), 'work/j.yml': `version: 1\nkind: job\nsteps:\n  - id: s\n    run: echo \${inputs.a}\n` } },
+  { name: 'файл работы с ключом связывания', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    uses: ./j.yml\n`), 'work/j.yml': `version: 1\nkind: job\nneeds: [b]\nsteps:\n  - id: s\n    run: x\n` } },
+  { name: 'файл работы с неизвестным видом шага', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    uses: ./j.yml\n`), 'work/j.yml': `version: 1\nkind: job\nsteps:\n  - id: s\n    teleport: x\n` } },
+  { name: 'неизвестный project в подстановке', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        run: \${project.check}\n`) } },
+  { name: 'незнакомое имя project', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        run: \${project.nope}\n`) } },
+  {
+    name: 'значения project из пайплайна и настроек',
+    files: {
+      'work/.burnex/config.yml': `project:\n  check: npm test\n  tools: [node, git]\n  spec: { dir: openspec }\n`,
+      'work/pipeline.yml': P(`project:\n  spec: { tool: openspec }\n  knowledge: { dir: kb, index_max_tokens: 3k, stale_after: 2d }\njobs:\n  a:\n    steps:\n      - id: s\n        run: \${project.check} && \${project.spec.tool} \${project.spec.dir} \${project.knowledge.dir}\n        context: ["\${project.tools}"]\n`),
+    },
+  },
+  { name: 'источник знания cmd без команды', files: { 'work/pipeline.yml': P(`project:\n  knowledge: { provider: cmd }\n${RUN}`) } },
+  {
+    name: 'скрипты: слои, раннеры, отказы поиска',
+    files: {
+      'work/.burnex/scripts/proj.sh': 'echo proj\n',
+      'work/.burnex/scripts/tool.py': 'print(1)\n',
+      'work/.burnex/scripts/noext': '#!/usr/bin/env -S python3 -u\nprint(1)\n',
+      'work/.burnex/scripts/bash-only': '#!/bin/bash\necho\n',
+      'work/.burnex/scripts/plain': 'echo\n',
+      'work/.burnex/scripts/wrapped.mjs': 'export default 1\n',
+      'home/.burnex/scripts/homey.sh': 'echo home\n',
+      'work/local/run.sh': 'echo local\n',
+      'work/pipeline.yml': P(`jobs:
+  a:
+    output: {}
+    steps:
+      - id: proj
+        script: proj.sh
+        args: [a, b]
+      - id: py
+        script: tool.py
+        output_schema: ./o.json
+        expect:
+          - script: proj.sh
+          - script: missing.sh
+      - id: shebang
+        script: noext
+      - id: undetermined
+        script: bash-only
+      - id: declared
+        script: plain
+        runner: sh
+      - id: unknown-runner
+        script: plain
+        runner: ruby
+      - id: wrapped
+        script: wrapped.mjs
+      - id: home
+        script: homey.sh
+      - id: explicit
+        script: ./local/run.sh
+      - id: explicit-missing
+        script: ./local/none.sh
+      - id: missing
+        script: nowhere.sh
+`),
+    },
+  },
+  { name: 'путь скрипта с отложенной ссылкой', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: s\n        script: \${env.TOOL}\n`) } },
+  {
+    name: 'пакеты: скрипт из пакета, спор, сломанный пакет',
+    files: {
+      'work/.burnex/packages/alpha/package.yml': `version: 1\nkind: package\nname: alpha\ndescription: Альфа\npackage_version: 1.0.0\nneeds: { backends: [claude] }\n`,
+      'work/.burnex/packages/alpha/scripts/shared.sh': 'echo a\n',
+      'work/.burnex/packages/alpha/scripts/only-a.sh': 'echo a\n',
+      'work/.burnex/packages/alpha/steps/pk/step.yml': STEP_MANIFEST('pk'),
+      'work/.burnex/packages/alpha/steps/pk/main.sh': 'echo pk\n',
+      'work/.burnex/packages/beta/package.yml': `version: 2\nkind: package\nname: beta\ndescription: Бета\npackage_version: 0.2.0-rc.1+b5\nrequires: { packages: { alpha: "^1" } }\n`,
+      'work/.burnex/packages/beta/scripts/shared.sh': 'echo b\n',
+      'work/.burnex/packages/broken/package.yml': `version: 1\nkind: package\nname: other\ndescription: Чужое имя\npackage_version: 1.0.0\n`,
+      'work/.burnex/packages/badver/package.yml': `version: 1\nkind: package\nname: badver\ndescription: Версия\npackage_version: one\n`,
+      'work/.burnex/packages/nomanifest/readme.md': 'пусто\n',
+      'home/.burnex/packages/alpha/package.yml': `version: 1\nkind: package\nname: alpha\ndescription: Перекрыт\npackage_version: 1.0.0\n`,
+      'home/.burnex/packages/gamma/package.yml': `version: 1\nkind: package\nname: gamma\ndescription: Гамма\npackage_version: 1.0.0\n`,
+      'home/.burnex/packages/gamma/scripts/from-home.sh': 'echo g\n',
+      'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: only\n        script: only-a.sh\n      - id: conflict\n        script: shared.sh\n      - id: home\n        script: from-home.sh\n      - id: miss\n        script: nope.sh\n      - id: step\n        uses: pk\n      - id: nostep\n        uses: absent\n`),
+    },
+  },
+  {
+    name: 'шаги uses: манифест, параметры, отказы',
+    inputs: { n: 5 },
+    files: {
+      'work/.burnex/steps/ok/step.yml': STEP_MANIFEST('ok', `output_schema: out.json\nrunner: sh\nparams:\n  type: object\n  properties:\n    path: { type: string }\n    depth: { type: integer, default: 2, minimum: 1 }\n    mode: { type: string, enum: [fast, slow], default: fast }\n    tags: { type: array, items: { type: string }, minItems: 1 }\n  required: [path]\n  additionalProperties: false\n`),
+      'work/.burnex/steps/ok/main.sh': 'echo ok\n',
+      'work/.burnex/steps/noparams/step.yml': STEP_MANIFEST('noparams', `output_schema: burnex:judge-verdict\n`),
+      'work/.burnex/steps/noparams/main.sh': 'echo\n',
+      'work/.burnex/steps/renamed/step.yml': STEP_MANIFEST('other'),
+      'work/.burnex/steps/nofile/step.yml': STEP_MANIFEST('nofile'),
+      'work/.burnex/steps/escape/step.yml': `version: 1\nkind: step\nname: escape\ndescription: Наружу\nfile: ../ok/main.sh\n`,
+      'work/.burnex/steps/badschema/step.yml': STEP_MANIFEST('badschema', `output_schema: ../x.json\n`),
+      'work/.burnex/steps/badschema/main.sh': 'echo\n',
+      'work/.burnex/steps/secret/step.yml': STEP_MANIFEST('secret', `secrets: [a]\n`),
+      'work/.burnex/steps/extra/step.yml': STEP_MANIFEST('extra', `surprise: 1\n`),
+      'work/.burnex/steps/flat/step.yml': STEP_MANIFEST('flat', `params: { type: string }\n`),
+      'work/.burnex/steps/norunner/step.yml': `version: 1\nkind: step\nname: norunner\ndescription: Без раннера\nfile: main\n`,
+      'work/.burnex/steps/norunner/main': 'echo\n',
+      'work/.burnex/steps/badrunner/step.yml': STEP_MANIFEST('badrunner', `runner: ruby\n`),
+      'work/.burnex/steps/badrunner/main.sh': 'echo\n',
+      'work/pipeline.yml': P(`inputs:
+  n: { type: int }
+jobs:
+  a:
+    steps:
+      - id: ok
+        uses: ok
+        with: { path: src, depth: "\${inputs.n}", tags: [a] }
+        on_fail: { analyze: agent, prompt: Почини }
+        skip_exit_code: 4
+      - id: defaults
+        uses: ok
+        with: { path: src }
+      - id: deferred
+        uses: ok
+        with: { path: "\${jobs.b.outputs.dir}", depth: "\${env.DEPTH}" }
+      - id: missing-required
+        uses: ok
+        with: { depth: 3 }
+      - id: undeclared
+        uses: ok
+        with: { path: a, colour: red }
+      - id: wrong-type
+        uses: ok
+        with: { path: 5, depth: 0, mode: turbo, tags: [] }
+      - id: noparams
+        uses: noparams
+      - id: noparams-given
+        uses: noparams
+        with: { a: 1 }
+      - id: builtin
+        uses: changed-files
+      - id: renamed
+        uses: renamed
+      - id: nofile
+        uses: nofile
+      - id: escape
+        uses: escape
+      - id: badschema
+        uses: badschema
+      - id: secret
+        uses: secret
+      - id: extra
+        uses: extra
+      - id: flat
+        uses: flat
+      - id: norunner
+        uses: norunner
+      - id: badrunner
+        uses: badrunner
+      - id: absent
+        uses: absent
+`),
+    },
+  },
+  {
+    name: 'ревью: стратегия проекта, профили, файл фокуса, имплементатор',
+    files: {
+      'home/.burnex/config.yml': `${CODEX}step_agents:\n  rv:\n    work:\n      rv: { model: opus }\n      rv/logic: { effort: high }\n      rv/defender: { model: haiku }\n      rv/ghost: { model: x }\n      impl/x: { model: y }\n`,
+      'work/.burnex/review-strategies/team.yml': `version: 1\nkind: review-strategy\nname: team\ndescription: Команда\nmode: defend\ndefend: { rounds: 3 }\nprofiles:\n  deep: { backend: claude, model: opus, effort: high, context: [guide.md] }\nreviewers:\n  - id: logic\n    agent: deep\n    focus: file:focus/logic.md\n  - id: style\n    agent: codex\n    model_tier: fast\n    focus: Стиль\naggregator: { agent: claude, prompt: Сведи }\ndefender: { prompt: file:focus/defend.md }\n`,
+      'work/.burnex/review-strategies/guide.md': 'гайд\n',
+      'work/.burnex/review-strategies/focus/logic.md': 'логика\n',
+      'work/.burnex/review-strategies/focus/defend.md': 'защита\n',
+      'work/out.schema.json': SCHEMA,
+      'work/pipeline.yml': REVIEW_JOB('team', `        implementer: impl\n        permissions: { mode: plan }\n`),
+    },
+  },
+  { name: 'ревью: стратегия по пути, режим independent', files: { 'work/strategies/solo.yml': REVIEW_STRATEGY('другое-имя'.replace(/[^a-z]/g, '') || 'solo'), 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('./strategies/solo.yml') } },
+  { name: 'ревью: стратегия из домашнего слоя', files: { 'home/.burnex/review-strategies/homey.yml': REVIEW_STRATEGY('homey'), 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('homey') } },
+  { name: 'ревью: стратегия не найдена', files: { 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('nowhere') } },
+  { name: 'ревью: стратегия по пути не найдена', files: { 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('./none.yml') } },
+  { name: 'ревью: имя стратегии расходится с файлом', files: { 'work/.burnex/review-strategies/team.yml': REVIEW_STRATEGY('other'), 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('team') } },
+  ...Object.entries({
+    'режим discussion': REVIEW_STRATEGY('team', 'mode: discussion\n'),
+    'блок defend без режима': REVIEW_STRATEGY('team', 'defend: { rounds: 2 }\n'),
+    'защитник без режима': REVIEW_STRATEGY('team', 'defender: { agent: claude }\n'),
+    'rounds вне диапазона': REVIEW_STRATEGY('team', 'mode: defend\ndefend: { rounds: 9 }\n'),
+    'rounds дробное': REVIEW_STRATEGY('team', 'mode: defend\ndefend: { rounds: 1.5 }\n'),
+    'rounds строкой': REVIEW_STRATEGY('team', 'mode: defend\ndefend: { rounds: много }\n'),
+    'лишний ключ': REVIEW_STRATEGY('team', 'surprise: 1\n'),
+    'нет ревьюеров': `version: 1\nkind: review-strategy\nname: team\nreviewers: []\n`,
+    'повтор id': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: a\n  - id: a\n`,
+    'id агрегатора': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: aggregator\n`,
+    'id защитника': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: defender\n  - id: defender\n`,
+    'плохой id': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: Bad\n`,
+    'model и model_tier': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: a\n    model: x\n    model_tier: fast\n`,
+    'model и model_tier у агрегатора': REVIEW_STRATEGY('team', 'aggregator: { model: x, model_tier: fast }\n'),
+    'имя профиля — имя бэкенда': REVIEW_STRATEGY('team', 'profiles:\n  claude: { backend: claude }\n'),
+    'имя профиля default': REVIEW_STRATEGY('team', 'profiles:\n  default: { backend: claude }\n'),
+    'нет файла фокуса': `version: 1\nkind: review-strategy\nname: team\nreviewers:\n  - id: a\n    focus: file:none.md\n`,
+    'не YAML-объект': `- a\n- b\n`,
+    'не тот kind': `version: 1\nkind: discussion-strategy\nname: team\nreviewers:\n  - id: a\n`,
+  }).map(([what, text]) => ({ name: `ревью: негодная стратегия — ${what}`, files: { 'work/.burnex/review-strategies/team.yml': text, 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': REVIEW_JOB('team') } })),
+  ...Object.entries({
+    'такого шага нет': 'ghost',
+    'шаг другой работы без зависимости': 'other.do',
+    'не агентский шаг': 'other.cmd',
+    'объявлен позже': 'late',
+  }).map(([what, ref]) => ({
+    name: `ревью: имплементатор — ${what}`,
+    files: {
+      'work/.burnex/review-strategies/team.yml': REVIEW_STRATEGY('team'),
+      'work/out.schema.json': SCHEMA,
+      'work/pipeline.yml': REVIEW_JOB('team', `        implementer: ${ref}\n      - id: late\n        prompt: Позже\n  other:\n    steps:\n      - id: do\n        prompt: Делай\n      - id: cmd\n        run: make\n`),
+    },
+  })),
+  {
+    name: 'ревью: имплементатор в работе выше по графу',
+    files: {
+      'work/.burnex/review-strategies/team.yml': REVIEW_STRATEGY('team'),
+      'work/out.schema.json': SCHEMA,
+      'work/pipeline.yml': P(`name: rv\njobs:\n  build:\n    steps:\n      - id: do\n        prompt: Делай\n  mid:\n    needs: [build]\n    steps:\n      - id: x\n        run: make\n  work:\n    needs: [mid]\n    steps:\n      - id: rv\n        review: team\n        prompt: Проверь\n        output_schema: ./out.schema.json\n        implementer: build.do\n`),
+    },
+  },
+  {
+    name: 'обсуждение: стратегия и участники',
+    files: {
+      'home/.burnex/config.yml': `${CODEX}step_agents:\n  ds:\n    talk:\n      d: { effort: high }\n      d/author: { model: opus }\n      d/a: { agent: codex }\n      d/nobody: { model: z }\n`,
+      'work/.burnex/discussion-strategies/panel.yml': `version: 1\nkind: discussion-strategy\nname: panel\nrounds: 2\nprofiles:\n  wise: { backend: claude, model: opus }\nparticipants:\n  - id: a\n    agent: wise\n    focus: Риски\n  - id: b\n    model: haiku\nauthor: { agent: claude, prompt: Автор }\naggregator: { prompt: file:agg.md }\n`,
+      'work/.burnex/discussion-strategies/agg.md': 'сведи\n',
+      'work/out.schema.json': SCHEMA,
+      'work/pipeline.yml': P(`name: ds\njobs:\n  talk:\n    steps:\n      - id: d\n        discuss: panel\n        prompt: Обсудите\n        output_schema: ./out.schema.json\n`),
+    },
+  },
+  { name: 'обсуждение: стратегия не найдена', files: { 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': P(`jobs:\n  talk:\n    steps:\n      - id: d\n        discuss: panel\n        prompt: Обсудите\n        output_schema: ./out.schema.json\n`) } },
+  ...Object.entries({
+    'нет участников': `version: 1\nkind: discussion-strategy\nname: panel\nparticipants: []\n`,
+    'id автора': `version: 1\nkind: discussion-strategy\nname: panel\nparticipants:\n  - id: author\n`,
+    'повтор id': `version: 1\nkind: discussion-strategy\nname: panel\nparticipants:\n  - id: a\n  - id: a\n`,
+    'rounds вне диапазона': `version: 1\nkind: discussion-strategy\nname: panel\nrounds: 0\nparticipants:\n  - id: a\n`,
+  }).map(([what, text]) => ({
+    name: `обсуждение: негодная стратегия — ${what}`,
+    files: { 'work/.burnex/discussion-strategies/panel.yml': text, 'work/out.schema.json': SCHEMA, 'work/pipeline.yml': P(`jobs:\n  talk:\n    steps:\n      - id: d\n        discuss: panel\n        prompt: Обсудите\n        output_schema: ./out.schema.json\n`) },
+  })),
+  ...Object.entries({
+    'схема объявляет поле движка': JSON.stringify({ type: 'object', properties: { agreed: { type: 'boolean' } } }),
+    'корень схемы не объект': JSON.stringify({ type: 'array' }),
+    'схема не JSON-объект': '[1]',
+  }).map(([what, schema]) => ({
+    name: `обсуждение: ${what}`,
+    files: { 'work/out.schema.json': schema, 'work/pipeline.yml': P(`jobs:\n  talk:\n    steps:\n      - id: d\n        discuss: panel\n        prompt: Обсудите\n        output_schema: ./out.schema.json\n`) },
+  })),
+  {
+    name: 'шаг decision',
+    inputs: { q: 'Выпускать?' },
+    files: { 'work/pipeline.yml': P(`inputs:\n  q: { type: string }\njobs:\n  a:\n    steps:\n      - id: ask\n        decision:\n          prompt: \${inputs.q}\n          outcomes: { yes: continue, no: { effect: reject, label: Нет }, again: restart }\n          deadline: 4h\n          on_expire: no\n      - id: later\n        decision:\n          prompt: \${jobs.a.outputs.q}\n          outcomes: { ok: continue }\n`) },
+  },
+  ...Object.entries({
+    'нет outcomes': `prompt: Вопрос\n`,
+    'негодный эффект': `prompt: Вопрос\n          outcomes: { yes: maybe }\n`,
+    'лишнее поле': `prompt: Вопрос\n          outcomes: { yes: continue }\n          colour: red\n`,
+    'prompt числом': `prompt: 5\n          outcomes: { yes: { effect: continue, extra: 1 } }\n`,
+  }).map(([what, body]) => ({ name: `шаг decision: ${what}`, files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    steps:\n      - id: ask\n        decision:\n          ${body}`) } })),
+  {
+    name: 'деревья рабочего каталога',
+    files: { 'work/pipeline.yml': P(`workspace: { mode: worktree, scope: run, trees: [main, docs], path: wt }\njobs:\n  a:\n    steps: [{ id: s, run: x }]\n  b:\n    workspace: { tree: docs }\n    steps: [{ id: s, run: x }]\n  c:\n    workspace: { tree: own, inherit: a }\n    steps: [{ id: s, run: x }]\n  d:\n    workspace: { mode: copy, path: elsewhere }\n    steps: [{ id: s, run: x }]\n  e:\n    workspace: { mode: cwd }\n    steps: [{ id: s, run: x }]\n`) },
+  },
+  { name: 'деревья: scope job', files: { 'work/pipeline.yml': P(`workspace: { mode: copy, scope: job }\njobs:\n  a:\n    steps: [{ id: s, run: x }]\n`) } },
+  { name: 'режим cwd по умолчанию', files: { 'work/.burnex/config.yml': `defaults:\n  workspace: { mode: cwd }\n`, 'work/pipeline.yml': P(`jobs:\n  a:\n    steps: [{ id: s, run: x }]\n  b:\n    workspace: { mode: worktree }\n    steps: [{ id: s, run: x }]\n`) } },
+  {
+    name: 'публикация и живые файлы',
+    files: { 'work/pipeline.yml': P(`workspace:\n  mode: worktree\n  source: commit\n  preserve_local_changes: true\n  live_files:\n    - { path: ./backlog.md, writeback: always, commit_on_success: true }\n    - { path: docs//notes.md, writeback: always, commit_on_success: false }\n${RUN}`) },
+  },
+  ...Object.entries({
+    'trees при cwd': `workspace: { mode: cwd, trees: [a] }\n${RUN}`,
+    'scope при cwd': `workspace: { mode: cwd, scope: run }\n${RUN}`,
+    'trees при scope job': `workspace: { mode: worktree, scope: job, trees: [a] }\n${RUN}`,
+    'дерево own в списке': `workspace: { mode: worktree, trees: [main, own] }\n${RUN}`,
+    'дерево дважды': `workspace: { mode: worktree, trees: [a, a] }\n${RUN}`,
+    'tree при cwd': `workspace: { mode: cwd }\njobs:\n  a:\n    workspace: { tree: main }\n    steps: [{ id: s, run: x }]\n`,
+    'tree при смене режима': `workspace: { mode: worktree }\njobs:\n  a:\n    workspace: { mode: copy, tree: main }\n    steps: [{ id: s, run: x }]\n`,
+    'tree при scope job': `workspace: { mode: worktree, scope: job }\njobs:\n  a:\n    workspace: { tree: main }\n    steps: [{ id: s, run: x }]\n`,
+    'необъявленное дерево': `workspace: { mode: worktree, trees: [main] }\njobs:\n  a:\n    workspace: { tree: docs }\n    steps: [{ id: s, run: x }]\n`,
+    'живой файл вне проекта': `workspace: { mode: worktree, live_files: [{ path: ../x, writeback: always, commit_on_success: true }] }\n${RUN}`,
+    'живой файл дважды': `workspace: { mode: worktree, preserve_local_changes: true, live_files: [{ path: a.md, writeback: always, commit_on_success: true }, { path: ./a.md, writeback: always, commit_on_success: true }] }\n${RUN}`,
+    'живые файлы без сохранения правок': `workspace: { mode: worktree, live_files: [{ path: a.md, writeback: always, commit_on_success: true }] }\n${RUN}`,
+    'source commit без worktree': `workspace: { mode: copy, source: commit }\n${RUN}`,
+    'работа меняет режим при source commit': `workspace: { mode: worktree, source: commit }\njobs:\n  a:\n    workspace: { mode: copy }\n    steps: [{ id: s, run: x }]\n`,
+    'until без max_iterations': `jobs:\n  a:\n    until: { check: [{ cmd: x }] }\n    steps: [{ id: s, run: x }]\n`,
+    'until с пустым check': `jobs:\n  a:\n    until: { max_iterations: 2, check: [] }\n    steps: [{ id: s, run: x }]\n`,
+    'attempts шага выше потолка': `jobs:\n  a:\n    steps: [{ id: s, run: x, attempts: { max: 99 } }]\n`,
+    'attempts работы выше потолка': `jobs:\n  a:\n    attempts: { max: 99 }\n    steps: [{ id: s, run: x }]\n`,
+    'числовое поле с отложенной ссылкой': `jobs:\n  a:\n    steps: [{ id: s, run: x, attempts: { max: "\${run.id}" } }]\n`,
+    'число из входа не годится': `inputs:\n  n: { type: string, default: много }\nconcurrency: \${inputs.n}\n${RUN}`,
+    'skip_exit_code вне диапазона': `jobs:\n  a:\n    steps: [{ id: s, run: x, skip_exit_code: 0 }]\n`,
+    'skip_exit_code пайплайна вне диапазона': `skip_exit_code: 300\n${RUN}`,
+    'knowledge_valid false': `jobs:\n  a:\n    steps: [{ id: s, run: x, expect: [{ knowledge_valid: false }] }]\n`,
+    'knowledge со scope и id': `jobs:\n  a:\n    steps: [{ id: s, run: x, context: [{ knowledge: { scope: a, id: b } }] }]\n`,
+    'knowledge без scope и id': `context: [{ knowledge: { budget: 1k } }]\n${RUN}`,
+    'output без способных шагов': `jobs:\n  a:\n    output: {}\n    steps: [{ id: s, run: x }]\n`,
+    'негодное имя данных': `jobs:\n  a:\n    data: [a.b]\n    steps: [{ id: s, run: x }]\n`,
+    'негодное имя выхода': `jobs:\n  a:\n    outputs: [1x]\n    steps: [{ id: s, run: x }]\n`,
+    'необъявленный секрет': `secrets:\n  a: { provider: env, name: A }\njobs:\n  a:\n    steps: [{ id: s, run: x, secrets: [b] }]\n`,
+    'секрет без объявлений': `jobs:\n  a:\n    steps: [{ id: s, run: x, secrets: [b] }]\n`,
+    'цикл без max_iterations': `loops:\n  l: { jobs: [build] }\n${RUN}`,
+    'цикл выше потолка': `loops:\n  l: { jobs: [build], max_iterations: 999 }\n${RUN}`,
+    'неизвестный вид шага': `jobs:\n  a:\n    steps: [{ id: s, teleport: now, warp: 1 }]\n`,
+    'шаг без вида': `jobs:\n  a:\n    steps: [{ id: s, env: { A: b } }]\n`,
+    'схема поставки не существует': `jobs:\n  a:\n    steps: [{ id: s, run: x, output_schema: burnex:no-such }]\n`,
+    'имя схемы поставки не слаг': `jobs:\n  a:\n    steps: [{ id: s, run: x, expect: [{ schema: "burnex:../x" }] }]\n`,
+    'нет файла промпта': `jobs:\n  a:\n    steps: [{ id: s, prompt: "file:none.md" }]\n`,
+    'негодный уровень после подстановки': `inputs:\n  t: { type: string, default: "Не Уровень" }\njobs:\n  a:\n    steps: [{ id: s, prompt: x, model_tier: "\${inputs.t}" }]\n`,
+    'необъявленный вход': `jobs:\n  a:\n    steps: [{ id: s, run: "\${inputs.x}" }]\n`,
+  }).map(([what, body]) => ({ name: `отказ: ${what}`, files: { 'work/pipeline.yml': P(body) } })),
+  { name: 'отказ: нет файла пайплайна', files: {} },
+  { name: 'отказ: нет файла работы', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    uses: ./none.yml\n`) } },
+  { name: 'отказ: лишний параметр with', files: { 'work/pipeline.yml': P(`jobs:\n  a:\n    uses: ./j.yml\n    with: { x: 1 }\n`), 'work/j.yml': `version: 1\nkind: job\nsteps:\n  - id: s\n    run: x\n` } },
+];
+
+/** Раскрыть проект случая настоящим движком; пути в ответе обезличены. */
+async function expandVector(entry) {
+  const root = mkdtempSync(join(tmpdir(), 'burnex-expand-'));
+  const home = join(root, 'home');
+  const work = join(root, 'work');
+  const engine = fileURLToPath(REPO).replace(/\/$/, '');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  for (const [path, text] of Object.entries(entry.files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const mask = (value) =>
+    JSON.parse(
+      JSON.stringify(value ?? null, (key, inner) => (key === 'profileContextFingerprint' ? '<отпечаток>' : inner))
+        .replaceAll(root, '<root>')
+        .replaceAll(engine, '<engine>'),
+    );
+  try {
+    const expected = await outcomeAsync(async () => {
+      const { resolved, registry } = await resolveWithPlugins({ cwd: work, home }, {});
+      const expanded = expandPipeline({
+        pipelinePath: join(work, 'pipeline.yml'),
+        config: resolved.config,
+        registry,
+        inputs: entry.inputs ?? {},
+        scriptRoots: { project: work, home, builtin: join(engine, 'src', 'builtin', 'scripts') },
+      });
+      return plain(expanded);
+    });
+    return { ...entry, expected: mask(expected) };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+
+// Настоящие пайплайны репозитория: поставляемый, свои и примеры. Каждый
+// раскрывается из своего места с входами для показа; дом пользователя пуст.
+const repoPipelines = [
+  '.burnex/pipelines/self-improve-memory.yml',
+  '.burnex/pipelines/self-improve.yml',
+  'examples/acceptance/burnex.yml',
+  'examples/codex/burnex.yml',
+  'examples/copilot/burnex.yml',
+  'examples/decision/burnex.yml',
+  'examples/discuss/burnex.yml',
+  'examples/home/burnex.en.yml',
+  'examples/home/burnex.yml',
+  'examples/minimal/burnex.yml',
+  'examples/packages/hello/pipelines/greet.yml',
+  'examples/review/burnex-defend.yml',
+  'examples/review/burnex.yml',
+  'examples/target-state/openspec-change.yml',
+  'src/builtin/pipelines/migrate-widgets.yml',
+];
+
+async function repoVector(path) {
+  const engine = fileURLToPath(REPO).replace(/\/$/, '');
+  const home = mkdtempSync(join(tmpdir(), 'burnex-home-'));
+  const pipelinePath = join(engine, path);
+  const cwd = findProjectRoot(dirname(pipelinePath));
+  const inputs = displayInputs(pipelinePath);
+  const mask = (value) =>
+    JSON.parse(
+      JSON.stringify(value ?? null, (key, inner) => (key === 'profileContextFingerprint' ? '<отпечаток>' : inner))
+        .replaceAll(home, '<home>')
+        .replaceAll(engine, '<engine>'),
+    );
+  try {
+    const expected = await outcomeAsync(async () => {
+      const { resolved, registry } = await resolveWithPlugins({ cwd, home }, {});
+      return plain(expandPipeline({ pipelinePath, config: resolved.config, registry, inputs, scriptRoots: { project: cwd, home, builtin: join(engine, 'src', 'builtin', 'scripts') } }));
+    });
+    return { path, cwd: mask(cwd), inputs, expected: mask(expected) };
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 const toScope = (scope) => ({ ...scope, deferred: new Set(scope.deferred) });
 const mapEntries = (result) => ({ value: result.value, substitutions: [...result.substitutions.entries()] });
 
 const files = {
+  'expand.json': await Promise.all(expandCases.map(expandVector)),
+  'expand-repo.json': await Promise.all(repoPipelines.map(repoVector)),
   'units.json': unitCases.map(([fn, args]) => ({ fn, args, expected: outcome(() => units[fn](...args)) })),
   'expr.json': exprSources.map((source) => ({
     source,
@@ -680,7 +1357,22 @@ const files = {
 for (const [name, schema] of Object.entries(documentSchemas)) {
   files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema);
 }
+// Документы рядом с пайплайном: манифесты шага и пакета, стратегии. Их проверки кодом
+// (повторы, занятые имена, блоки режима) Rust несёт сам.
+for (const [name, schema] of Object.entries({
+  'step-manifest': StepManifestSchema,
+  'package-manifest': PackageManifestSchema,
+  'review-strategy': ReviewStrategySchema,
+  'discussion-strategy': DiscussionStrategySchema,
+})) {
+  files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema, true);
+}
 files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
+// Виды шага, которые встроенный состав вносит вкладом, а не внутренней формой.
+files['../crates/burnex-document/schemas/step-kinds.json'] = pluginStepKindDescriptors(registry).map((descriptor) => {
+  const kind = registry.steps.get(descriptor.name);
+  return { name: descriptor.name, title: kind.title, keys: descriptor.keys, fields: kind.fields, external: kind.external ?? null, owner: contributionOwner(registry, 'steps', descriptor.name) ?? 'неизвестный' };
+});
 files['../crates/burnex-document/schemas/config.shipped.json'] = {
   wrappers: Object.fromEntries(packagedWrapperNames().map((name) => [name, { step: 'dist/src/parts/pipeline/step/wrapper.js' }[name]])),
   backends: BUNDLED_BACKENDS.map((entry) => ({

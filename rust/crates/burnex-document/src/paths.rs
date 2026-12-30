@@ -91,3 +91,57 @@ pub fn expand_home(input: &str, home: &str) -> String {
         _ => input.to_string(),
     }
 }
+
+/// `path.relative` для двух абсолютных путей.
+pub fn relative(from: &str, to: &str) -> String {
+    let (from, to) = (resolve("/", from), resolve("/", to));
+    let left: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
+    let right: Vec<&str> = to.split('/').filter(|part| !part.is_empty()).collect();
+    let shared = left.iter().zip(&right).take_while(|(one, other)| one == other).count();
+    let mut parts: Vec<&str> = vec![".."; left.len() - shared];
+    parts.extend(&right[shared..]);
+    parts.join("/")
+}
+
+/// Есть ли в пути знаки шаблона.
+pub fn has_wildcard(path: &str) -> bool {
+    path.contains(['*', '?', '['])
+}
+
+/// Пути файловой системы, подходящие под шаблон, по возрастанию.
+pub fn glob_files(pattern: &str) -> Vec<String> {
+    fn walk(dir: &str, pattern: &str, depth: Option<usize>, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let path = join(&[dir, &name]);
+            if crate::glob::matches_glob(&path, pattern) {
+                found.push(path.clone());
+            }
+            if depth != Some(0) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                walk(&path, pattern, depth.map(|left| left - 1), found);
+            }
+        }
+    }
+    let segments: Vec<&str> = pattern.split('/').collect();
+    let fixed = segments.iter().take_while(|segment| !has_wildcard(segment)).count();
+    let root = match segments[..fixed].join("/") {
+        root if root.is_empty() && pattern.starts_with('/') => "/".to_string(),
+        root if root.is_empty() => ".".to_string(),
+        root => root,
+    };
+    let depth = (!pattern.contains("**")).then(|| segments.len().saturating_sub(fixed + 1));
+    let mut found = Vec::new();
+    walk(&root, pattern, depth, &mut found);
+    found.sort();
+    found
+}
+
+/// Прочитать файл текстом; отказ — словами Node, чтобы сообщения совпадали с прежним движком.
+pub fn read_text(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("ENOENT: no such file or directory, open '{path}'"),
+        std::io::ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_string(),
+        std::io::ErrorKind::PermissionDenied => format!("EACCES: permission denied, open '{path}'"),
+        _ => error.to_string(),
+    })
+}

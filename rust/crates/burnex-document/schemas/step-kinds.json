@@ -1,0 +1,69 @@
+[
+ {
+  "name": "decision",
+  "title": "Решение",
+  "keys": [
+   "decision"
+  ],
+  "fields": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "description": "Вопрос, показываемый человеку"
+    },
+    "outcomes": {
+     "type": "object",
+     "description": "Допустимые исходы: имя → эффект (continue|reject|restart) либо { effect, label }",
+     "additionalProperties": {
+      "oneOf": [
+       {
+        "type": "string",
+        "enum": [
+         "continue",
+         "reject",
+         "restart"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "effect": {
+          "type": "string",
+          "enum": [
+           "continue",
+           "reject",
+           "restart"
+          ]
+         },
+         "label": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "effect"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     }
+    },
+    "deadline": {
+     "type": "string",
+     "description": "Срок ожидания длительностью, например 4h — считается от начала ожидания"
+    },
+    "on_expire": {
+     "type": "string",
+     "description": "Исход по истечении срока — имя из outcomes, не restart"
+    }
+   },
+   "required": [
+    "prompt",
+    "outcomes"
+   ],
+   "additionalProperties": false
+  },
+  "external": null,
+  "owner": "встроенный"
+ }
+]

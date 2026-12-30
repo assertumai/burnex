@@ -178,6 +178,7 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "yaml_serde",
 ]

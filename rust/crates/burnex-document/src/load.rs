@@ -138,14 +138,33 @@ pub fn check_document(kind: Kind, document: &Value, file: &str) -> Result<Value,
     match kind {
         Kind::Pipeline => reject_proposals_key(document, file)?,
         Kind::Job => reject_wiring_keys(document, file)?,
-        Kind::Config => {}
+        _ => {}
     }
     reject_secret_misuse(document, file, kind)?;
+    conform(kind, document, file)
+}
+
+/// Проверка схемой и вид, в котором документ идёт дальше.
+fn conform(kind: Kind, document: &Value, file: &str) -> Result<Value, Fault> {
     let schema = schema_of(kind);
     if let Some(failure) = explain(schema, document) {
         return Err(Fault::new(format!("Документ не соответствует схеме: {}", failure.message)).file(Some(file)).at(failure.at.as_deref()).hint("Сверьтесь с docs/pipeline-format.md"));
     }
     Ok(normalized(schema, document))
+}
+
+/// Проверить документ пайплайна при раскрытии.
+pub fn check_pipeline_document(document: &Value, file: &str) -> Result<Value, Fault> {
+    check_document(Kind::Pipeline, document, file)
+}
+
+/// Проверить файл работы при раскрытии: `extra` — проверка состава шагов,
+/// она идёт после ранних отказов и до схемы.
+pub fn check_job_document(document: &Value, file: &str, extra: &dyn Fn(&Value) -> Result<(), Fault>) -> Result<Value, Fault> {
+    reject_wiring_keys(document, file)?;
+    reject_secret_misuse(document, file, Kind::Job)?;
+    extra(document)?;
+    conform(Kind::Job, document, file)
 }
 
 /// Прочитать и проверить документ пайплайна или файл работы.
