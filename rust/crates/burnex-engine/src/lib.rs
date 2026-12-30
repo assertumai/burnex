@@ -8,6 +8,7 @@
 mod agent;
 mod anchor;
 mod backend;
+mod context;
 mod job;
 mod prices;
 mod process;
@@ -100,8 +101,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents {
-        if !pipeline.context.is_empty() {
-            return Some("контекст пайплайна (context) у шагов агентов".to_string());
+        if let Some(what) = uncollectable(&pipeline.context) {
+            return Some(format!("{what} (контекст пайплайна)"));
         }
         if limited(&pipeline.budget) {
             return Some("потолок окна лимитов (budget.rate_limit)".to_string());
@@ -110,8 +111,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     for job in &pipeline.jobs {
         let at = |what: &str| Some(format!("{what} (работа {})", job.id));
         let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
-        if agentic && !job.context.is_empty() {
-            return at("контекст работы (context) у шагов агентов");
+        if let Some(what) = uncollectable(&job.context).filter(|_| agentic) {
+            return at(what);
         }
         if agentic && limited(&job.budget) {
             return at("потолок окна лимитов (budget.rate_limit)");
@@ -168,8 +169,11 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     if mcp.is_some() {
                         return at("серверы MCP шага агента");
                     }
-                    if profile.is_some() || !step.common.context.is_empty() {
-                        return at("контекст и профиль шага агента");
+                    if profile.is_some() {
+                        return at("профиль шага агента");
+                    }
+                    if let Some(what) = uncollectable(&step.common.context) {
+                        return at(what);
                     }
                     if limited(&step.common.budget) {
                         return at("потолок окна лимитов (budget.rate_limit)");
@@ -186,6 +190,18 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
     }
     None
+}
+
+/// Запись контекста, которую исполнитель не собирает: знание, `item_refs`, шаблон со скобками.
+fn uncollectable(entries: &[burnex_document::model::ContextEntry]) -> Option<&'static str> {
+    use burnex_document::model::ContextEntry;
+    entries.iter().find_map(|entry| match entry {
+        ContextEntry::Text { .. } => None,
+        ContextEntry::Path { path, .. } if path.contains(['[', '{']) => Some("шаблон контекста со скобками"),
+        ContextEntry::Path { .. } => None,
+        ContextEntry::Knowledge { .. } => Some("запись знания в контексте"),
+        ContextEntry::ItemRefs { .. } => Some("запись item_refs в контексте"),
+    })
 }
 
 fn predicate_name(predicate: &Predicate) -> String {
@@ -235,6 +251,8 @@ pub(crate) struct State<'a> {
     pub records: IndexMap<String, Value>,
     loops: IndexMap<String, LoopRuntime>,
     pub reported_denials: HashSet<String>,
+    /// Диалоги, уже получившие контекст пайплайна и работы.
+    pub context_sent: HashSet<String>,
     /// Сессии агентов прогона.
     pub(crate) sessions: agent::Sessions,
     /// Расход попыток шагов.
@@ -552,7 +570,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;

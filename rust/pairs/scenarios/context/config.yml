@@ -1,0 +1,6 @@
+version: 1
+context:
+  inline_threshold: 2k
+  max_tokens: 6k
+  deny:
+    - "secret/**"

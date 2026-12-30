@@ -19,7 +19,7 @@ use crate::process::{Ended, Spawn, watch_process};
 use crate::step::Place;
 use crate::usage::Exceeded;
 use crate::step::{Check, Performed};
-use crate::{Engine, document};
+use crate::{Engine, context, document};
 
 /// Инструменты, чтение которыми считается наблюдённым входом шага.
 const READING_TOOLS: &[&str] = &["Read", "Grep", "Glob", "NotebookRead"];
@@ -282,10 +282,26 @@ impl Engine<'_> {
             session_id = id.clone().or(session_id);
             let resolved_model = plan_model.or(model.as_deref());
 
-            // Контекст шага исполнитель не собирает: в запрос идут сам запрос и разбор прошлого отказа.
-            atomic_write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": [], "total_tokens": 0 })))?;
+            // Контекст пайплайна и работы диалог получает однажды; бэкенд без сессий — каждым вызовом.
+            let first = self.state().context_sent.insert(alias.clone()) || !caps.sessions;
+            let limits = &self.config.context;
+            let levels = if common.context_inherit { vec![("pipeline", if first { &self.pipeline.context[..] } else { &[] }), ("job", if first { &run.job.context[..] } else { &[] }), ("step", &common.context[..])] } else { vec![("step", &common.context[..])] };
+            let sources = context::Sources { workspace: &run.cwd, levels, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0 };
+            let mut note = |note: context::Note| match note {
+                context::Note::Denied(path, pattern) => self.event(json!({ "kind": "context.denied", "job": job_id, "step": step_id, "path": path, "pattern": pattern })),
+                context::Note::Downgraded(path, tokens) => self.event(json!({ "kind": "context.downgraded", "job": job_id, "step": step_id, "path": path, "tokens": Num(tokens) })),
+            };
+            let assembled = match context::assemble(&sources, &mut note) {
+                Ok(assembled) => assembled,
+                Err(error) => {
+                    // Шаг, до запуска которого дело не дошло, каталога в журнале не оставляет.
+                    let _ = fs::remove_dir(step_dir);
+                    return Err(error);
+                }
+            };
+            atomic_write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": assembled.entries, "total_tokens": Num(assembled.total_tokens) })))?;
             let failure = previous_failure.as_ref().filter(|_| include_failure).map(|failure| format!("## Прошлая попытка не прошла проверку\n\n{failure}\n\nПочини причину, а не симптом."));
-            let text = [Some(prompt.clone()), failure].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let text = [Some(assembled.text), Some(prompt.clone()), failure].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let prompt_file = step_dir.join(format!("prompt{suffix}.txt"));
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
