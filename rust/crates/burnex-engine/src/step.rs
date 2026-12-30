@@ -330,7 +330,7 @@ impl Engine<'_> {
 
         let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started };
         // Шаг, перед которым потолок уже перейдён, не запускается.
-        let Performed { status, reason, cause, attempts, number, extra, exceeded, structured } = match (self.exceeded(run, Some((step, started))), &step.body) {
+        let Performed { status, reason, cause, attempts, number, extra, exceeded, structured } = match (self.exceeded(run, Some((step, started)), None), &step.body) {
             (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found), structured: None },
             (None, StepBody::Run { .. } | StepBody::Script { .. }) => self.perform_run(&place)?,
             (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
@@ -669,7 +669,7 @@ impl Engine<'_> {
             attempts.push(attempt);
         }
         // Командный шаг сам расхода не несёт: потолок мог перейти его проверяющий либо время.
-        let exceeded = self.exceeded(run, Some((step, started)));
+        let exceeded = self.exceeded(run, Some((step, started)), None);
         Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") })
     }
 

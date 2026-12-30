@@ -349,7 +349,7 @@ impl Engine<'_> {
         let mut exceeded: Option<Exceeded> = None;
         while number < max && status == "failed" && refused.is_none() && (number == 0 || !self.canceled()) {
             if number > 0 && exceeded.is_none() {
-                exceeded = self.exceeded(run, Some((step, started)));
+                exceeded = self.exceeded(run, Some((step, started)), None);
             }
             if exceeded.is_some() {
                 break;
@@ -445,9 +445,9 @@ impl Engine<'_> {
             // Поток читается по мере прихода: расход, перешедший потолок, обрывает попытку.
             let mut on_line = |line: &str| -> bool {
                 if stream.apply(backend::parse(agent, line, !resume)) {
-                    account(&mut stream);
+                    let usage = account(&mut stream);
                     if exceeded.is_none() {
-                        exceeded = self.exceeded(run, Some((step, started)));
+                        exceeded = self.exceeded(run, Some((step, started)), Some(&usage));
                     }
                 }
                 exceeded.is_some()

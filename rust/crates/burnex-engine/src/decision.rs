@@ -155,7 +155,7 @@ impl Engine<'_> {
         if decision["effect"] == "continue" {
             atomic_write(&dir.join("output.json"), &document(&decision))?;
             atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [{ "predicate": "exit_code", "passed": true, "hard": true, "expected": 0, "actual": 0 }] })))?;
-            let exceeded = self.exceeded(run, Some((step, started)));
+            let exceeded = self.exceeded(run, Some((step, started)), None);
             return Ok(Performed { status: "success", reason: None, cause: "", attempts: attempt("success", None), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded, structured: None });
         }
         // Отклонение останавливает прогон целиком.

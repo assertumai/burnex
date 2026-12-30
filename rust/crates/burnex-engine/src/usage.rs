@@ -91,7 +91,8 @@ type StepEntries<'u> = IndexMap<&'u str, Vec<(&'u Address, &'u Counters)>>;
 
 impl Engine<'_> {
     /// Перейдённый потолок среди областей шага: шаг, работа, цикл, прогон. Без шага — области работы.
-    pub(crate) fn exceeded(&self, run: &JobRun, step: Option<(&Step, Instant)>) -> Option<Exceeded> {
+    /// `usage` — расход попытки, только что учтённый: по нему сверяется доля окна лимитов.
+    pub(crate) fn exceeded(&self, run: &JobRun, step: Option<(&Step, Instant)>, usage: Option<&Value>) -> Option<Exceeded> {
         let job = run.job;
         let pass = run.pass.map_or(0, |pass| pass.iteration);
         let state = self.state();
@@ -104,14 +105,18 @@ impl Engine<'_> {
         if let Some(def) = run.pass.and_then(|pass| self.pipeline.loops.iter().find(|def| def.id == pass.loop_id)) {
             scopes.push(Self::loop_scope(def, state.loops.get(&def.id).and_then(|runtime| runtime.started)));
         }
+        // Освобождённой работе от области прогона остаётся один сторож окна лимитов: это не потолок расхода.
+        let run_limits = Limits::of(self.pipeline.budget.as_ref());
         if job.budget_exempt != Some(true) {
-            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits::of(self.pipeline.budget.as_ref()), started: None });
+            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: run_limits, started: None });
+        } else if run_limits.rate_limit_pct.is_some() {
+            scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits { rate_limit_pct: run_limits.rate_limit_pct, ..Limits::default() }, started: None });
         }
-        state.usage.check(&scopes, &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64)
+        state.usage.check(&scopes, &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64, usage)
     }
 
     fn loop_scope(def: &Loop, started: Option<Instant>) -> Scope<'_> {
-        let limits = Limits { tokens: None, cost_micro_usd: def.cost_micro_usd.map(|value| value.0), wallclock_ms: def.wallclock_ms.map(|value| value.0) };
+        let limits = Limits { tokens: None, cost_micro_usd: def.cost_micro_usd.map(|value| value.0), wallclock_ms: def.wallclock_ms.map(|value| value.0), rate_limit_pct: None };
         Scope { name: format!("цикл {}", def.id), reach: Reach::Loop(&def.jobs), limits, started }
     }
 
@@ -119,7 +124,7 @@ impl Engine<'_> {
     pub(crate) fn loop_exhausted(&self, def: &Loop) -> bool {
         let state = self.state();
         let scope = Self::loop_scope(def, state.loops.get(&def.id).and_then(|runtime| runtime.started));
-        state.usage.check(&[scope], &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64).is_some()
+        state.usage.check(&[scope], &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64, None).is_some()
     }
 }
 
@@ -129,12 +134,14 @@ pub(crate) struct Limits {
     pub tokens: Option<f64>,
     pub cost_micro_usd: Option<f64>,
     pub wallclock_ms: Option<f64>,
+    /// Доля окна лимита подписки, процентов.
+    pub rate_limit_pct: Option<f64>,
 }
 
 impl Limits {
     pub fn of(budget: Option<&Budget>) -> Self {
         let Some(budget) = budget else { return Self::default() };
-        Self { tokens: budget.tokens.map(|value| value.0), cost_micro_usd: budget.cost_micro_usd.map(|value| value.0), wallclock_ms: budget.wallclock_ms.map(|value| value.0) }
+        Self { tokens: budget.tokens.map(|value| value.0), cost_micro_usd: budget.cost_micro_usd.map(|value| value.0), wallclock_ms: budget.wallclock_ms.map(|value| value.0), rate_limit_pct: budget.rate_limit_pct.map(|value| value.0) }
     }
 }
 
@@ -174,6 +181,7 @@ impl Exceeded {
         let amounts = match self.dimension {
             "tokens" => format!("передано {} трафика при потолке {}", format_tokens(self.used), format_tokens(self.limit)),
             "cost" => format!("потрачено {} при потолке {}", format_money(self.used), format_money(self.limit)),
+            "rate_limit" => format!("окно лимитов израсходовано на {}% при потолке {}%", burnex_base::units::js_number(self.used), burnex_base::units::js_number(self.limit)),
             _ => format!("прошло {} при потолке {}", format_duration(self.used), format_duration(self.limit)),
         };
         format!("{}: {amounts}", self.scope)
@@ -231,7 +239,7 @@ impl UsageBook {
     }
 
     /// Первый перейдённый потолок среди областей, от ближней к дальней.
-    pub fn check(&self, scopes: &[Scope], elapsed_since: &dyn Fn(Option<Instant>) -> f64) -> Option<Exceeded> {
+    pub fn check(&self, scopes: &[Scope], elapsed_since: &dyn Fn(Option<Instant>) -> f64, usage: Option<&Value>) -> Option<Exceeded> {
         const PASS: u32 = 100_000;
         for scope in scopes {
             let within = |address: &Address| match &scope.reach {
@@ -254,6 +262,17 @@ impl UsageBook {
             let elapsed = elapsed_since(scope.started.filter(|_| !run));
             if let Some(limit) = scope.limits.wallclock_ms.filter(|limit| elapsed > *limit) {
                 return exceeded("wallclock", elapsed, limit);
+            }
+            // Из окон, перешедших порог, берётся то, что сбросится позже.
+            if let (Some(limit), Some(windows)) = (scope.limits.rate_limit_pct, usage.and_then(|usage| usage["rate_limits"].as_object())) {
+                let over = windows.values().filter(|window| window["used_pct"].as_f64().is_some_and(|used| used > limit));
+                let worst = over.fold(None::<&Value>, |worst, window| match worst {
+                    Some(kept) if window["resets_at"].as_f64().unwrap_or(f64::NEG_INFINITY) <= kept["resets_at"].as_f64().unwrap_or(f64::NEG_INFINITY) => Some(kept),
+                    _ => Some(window),
+                });
+                if let Some(used) = worst.and_then(|window| window["used_pct"].as_f64()) {
+                    return exceeded("rate_limit", used, limit);
+                }
             }
         }
         None

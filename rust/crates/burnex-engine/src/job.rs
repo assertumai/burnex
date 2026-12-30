@@ -195,7 +195,7 @@ impl Engine<'_> {
         let mut last: Option<Outcome> = None;
         for attempt in 1..=limit {
             if let Some(previous) = last.take() {
-                if self.exceeded(&run(None), None).is_some() {
+                if self.exceeded(&run(None), None, None).is_some() {
                     let outcome = Outcome { status: "budget_exceeded", reason: Some(format!("попытки прекращены: бюджет работы {} исчерпан", job.id)), cause: Some("budget_exceeded"), ..Outcome::default() };
                     return finish(outcome, attempt - 1);
                 }
@@ -272,7 +272,7 @@ impl Engine<'_> {
                 return Ok(self.unpublished_outputs(job).unwrap_or(outcome));
             }
             previous = Some(results);
-            if self.exceeded(&run, None).is_some() {
+            if self.exceeded(&run, None, None).is_some() {
                 return Ok(Outcome { status: "budget_exceeded", reason: Some(format!("цикл прекращён: бюджет работы {} исчерпан", job.id)), cause: Some("budget_exceeded"), ..Outcome::default() });
             }
         }

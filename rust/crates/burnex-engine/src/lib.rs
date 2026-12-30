@@ -95,7 +95,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         return Some("секреты".to_string());
     }
     // Шаги агентов исполнитель ведёт без сборки контекста; из потолков не умеет окно лимитов и ожидание его сброса.
-    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some());
+    // Доля окна лимитов сверяется; ожидание его сброса (`on_exceed: wait`) исполнитель не ведёт.
+    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.rate_limit_pct.is_some() && budget.on_exceed == "wait");
     // Денежный потолок при бэкенде, который цену не сообщает, движок сопровождает прогнозом и предупреждениями.
     let costly = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some());
     let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
@@ -105,7 +106,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             return Some(format!("{what} (контекст пайплайна)"));
         }
         if limited(&pipeline.budget) {
-            return Some("потолок окна лимитов (budget.rate_limit)".to_string());
+            return Some("ожидание сброса окна лимитов (on_exceed: wait)".to_string());
         }
     }
     for job in &pipeline.jobs {
@@ -115,7 +116,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             return at(what);
         }
         if agentic && limited(&job.budget) {
-            return at("потолок окна лимитов (budget.rate_limit)");
+            return at("ожидание сброса окна лимитов (on_exceed: wait)");
         }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
@@ -168,7 +169,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         return at(what);
                     }
                     if limited(&step.common.budget) {
-                        return at("потолок окна лимитов (budget.rate_limit)");
+                        return at("ожидание сброса окна лимитов (on_exceed: wait)");
                     }
                 }
                 StepBody::Plugin { name, fields } if name == "decision" => {

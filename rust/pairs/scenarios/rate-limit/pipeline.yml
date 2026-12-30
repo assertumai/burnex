@@ -1,0 +1,40 @@
+version: 1
+kind: pipeline
+name: rate-limit
+fail_fast: false
+budget:
+  tokens: 1M
+  rate_limit_pct: 80
+  on_exceed: stop
+jobs:
+  calm:
+    steps:
+      - id: ask
+        prompt: ПОТОК. Окно почти свободно.
+  tight:
+    budget:
+      rate_limit_pct: 10
+    steps:
+      - id: ask
+        prompt: ПОТОК ПОСЛЕ. Работа с узким окном.
+        attempts: { max: 2 }
+      - id: after
+        run: [echo, после]
+  step-tight:
+    steps:
+      - id: ask
+        prompt: ПОТОК ПОСЛЕ. Шаг с узким окном.
+        budget:
+          rate_limit_pct: 11.5
+      - id: after
+        run: [echo, после]
+  exempt:
+    needs: [tight]
+    on: failure
+    budget_exempt: true
+    budget:
+      tokens: 100k
+      rate_limit_pct: 50
+    steps:
+      - id: ask
+        prompt: ПОТОК. Освобождённая работа.
