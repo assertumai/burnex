@@ -5,14 +5,19 @@
 
 mod access;
 mod clock;
+mod connections;
+mod lock;
 mod net;
 mod paths;
 mod registry;
 mod state;
+mod tokens;
 
 pub use access::{AccessLog, Verdict};
+pub use connections::TokenInput;
 pub use net::{Caller, HttpRequest, HttpResponse, MockTransport, Transport};
 pub use paths::Paths;
+pub use tokens::{SystemStore, TokenStore};
 pub use registry::{Broken, Builtin, DisableOutcome, EnableOutcome, Entry, Kernel, Package, PartKind, Scope, Snapshot, Status};
 
 /// Версия контракта ядра, с которой сверяется поле `kernel` манифеста.

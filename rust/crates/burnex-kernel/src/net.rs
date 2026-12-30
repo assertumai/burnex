@@ -7,14 +7,16 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use burnex_manifest::{Auth, Connection, ConnectionsFile, PackageManifest, TokenSource};
+use burnex_manifest::{Auth, Connection, ConnectionsFile, Integration, PackageManifest, TokenSource};
 use reqwest::Url;
 
 use crate::access::Verdict;
 use crate::registry::Kernel;
+use crate::tokens::{SystemStore, TokenStore};
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
@@ -39,6 +41,8 @@ pub struct HttpResponse {
 /// Кто обращается к ядру: пакет и цепочка тех, кто его вызвал.
 pub struct Caller<'a> {
     pub manifest: &'a PackageManifest,
+    /// Папка пакета: в ней лежит его интеграция.
+    pub dir: Option<&'a Path>,
     pub chain: &'a [String],
 }
 
@@ -165,13 +169,14 @@ impl Transport for MockTransport {
 
 pub(crate) struct Net {
     transport: Arc<dyn Transport>,
+    pub(crate) store: Arc<dyn TokenStore>,
     /// Токены, прочитанные из хранилища: ключ — источник, чтобы смена источника не отдала старый токен.
     tokens: Mutex<BTreeMap<String, String>>,
 }
 
 impl Net {
-    pub(crate) fn new(transport: Arc<dyn Transport>) -> Self {
-        Self { transport, tokens: Mutex::default() }
+    pub(crate) fn new() -> Self {
+        Self { transport: Arc::new(RealTransport::new()), store: Arc::new(SystemStore), tokens: Mutex::default() }
     }
 }
 
@@ -207,25 +212,30 @@ impl Kernel {
         }
     }
 
-    async fn token(&self, source: &TokenSource) -> Result<String, String> {
+    /// Ядро с другим транспортом: заготовленные ответы вместо сети.
+    pub fn with_transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.net.transport = transport;
+        self
+    }
+
+    /// Ядро с другим хранилищем токенов.
+    pub fn with_token_store(mut self, store: Arc<dyn TokenStore>) -> Self {
+        self.net.store = store;
+        self
+    }
+
+    fn token(&self, source: &TokenSource) -> Result<String, String> {
         let key = format!("{source:?}");
         if let Some(token) = self.net.tokens.lock().unwrap().get(&key) {
             return Ok(token.clone());
         }
         let token = match source {
             TokenSource::Env(name) => std::env::var(name).map_err(|_| format!("переменная окружения {name} не задана"))?,
-            TokenSource::Keychain { service, account } => {
-                let output = tokio::process::Command::new("security")
-                    .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-                    .output()
-                    .await
-                    .map_err(|_| "хранилище токенов недоступно".to_string())?;
-                // Вывод команды в сообщение не идёт: в нём подробности связки ключей.
-                if !output.status.success() {
-                    return Err("токена нет в хранилище".to_string());
-                }
-                String::from_utf8_lossy(&output.stdout).trim().to_string()
-            }
+            TokenSource::Keychain { service, account } => match self.net.store.read(service, account) {
+                Ok(Some(token)) => token,
+                Ok(None) => return Err("токена нет в хранилище".to_string()),
+                Err(error) => return Err(format!("{error:#}")),
+            },
         };
         self.net.tokens.lock().unwrap().insert(key, token.clone());
         Ok(token)
@@ -243,7 +253,7 @@ impl Kernel {
         let package = caller.manifest.name.as_str();
         let version = caller.manifest.package_version.to_string();
         let record = |verdict: Verdict, reason: &str| self.access.record(package, &version, caller.chain, "http", &target, verdict, reason);
-        match self.fetch_checked(caller.manifest, connection, &method, request).await {
+        match self.fetch_checked(caller, connection, &method, request).await {
             Ok(response) => {
                 record(Verdict::Allowed, &format!("статус {}, {} байт", response.status, response.body.len()));
                 Ok(response)
@@ -259,8 +269,9 @@ impl Kernel {
         }
     }
 
-    async fn fetch_checked(&self, manifest: &PackageManifest, name: &str, method: &str, request: HttpRequest) -> Result<HttpResponse, Refusal> {
+    async fn fetch_checked(&self, caller: &Caller<'_>, name: &str, method: &str, request: HttpRequest) -> Result<HttpResponse, Refusal> {
         let deny = |reason: &str| Refusal::Denied(reason.to_string());
+        let manifest = caller.manifest;
         if !manifest.permissions.connections.iter().any(|asked| asked == name) {
             return Err(deny("пакет не просил это подключение в манифесте"));
         }
@@ -269,11 +280,26 @@ impl Kernel {
         if !connection.packages.contains(&manifest.name) {
             return Err(deny("пользователь не дал пакету это подключение"));
         }
+        // Новая версия пакета просит адрес, которого пользователь не одобрял: подключение
+        // не работает для пакета целиком, пока пользователь не согласится заново.
+        if let Some(integration) = caller.dir.and_then(|dir| read_integration(dir).transpose()) {
+            let integration = integration.map_err(|error| Refusal::Failed(format!("{error:#}")))?;
+            let fresh: Vec<&str> = integration.hosts.iter().filter(|host| integration.service == name && !connection.approved_hosts.contains(host)).map(String::as_str).collect();
+            if !fresh.is_empty() {
+                return Err(Refusal::Denied(format!("пакет просит новые адреса: {}. Одобрить: burnex connection add {}", fresh.join(", "), manifest.name)));
+            }
+        }
+        self.send_checked(&connection, method, request).await
+    }
 
+    /// Запрос через подключение: каждый адрес, включая каждое перенаправление, проверяется,
+    /// авторизацию ставит ядро.
+    pub(crate) async fn send_checked(&self, connection: &Connection, method: &str, request: HttpRequest) -> Result<HttpResponse, Refusal> {
+        let deny = |reason: &str| Refusal::Denied(reason.to_string());
         let mut headers: Vec<(String, String)> = request.headers.into_iter().filter(|(key, _)| !KERNEL_HEADERS.contains(&key.to_ascii_lowercase().as_str())).collect();
-        let mut url = check_url(&connection, &request.url).map_err(Refusal::Denied)?;
+        let mut url = check_url(connection, &request.url).map_err(Refusal::Denied)?;
         if let Some(source) = &connection.token {
-            let token = self.token(source).await.map_err(Refusal::Failed)?;
+            let token = self.token(source).map_err(Refusal::Failed)?;
             match connection.auth {
                 Auth::Bearer => headers.push(("authorization".to_string(), format!("Bearer {token}"))),
             }
@@ -287,7 +313,7 @@ impl Kernel {
             let location = response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("location")).map(|(_, value)| value.as_str());
             let Some(next) = location.and_then(|location| url.join(location).ok()) else { return Err(deny("перенаправление без адреса")) };
             // Следующий адрес проверяется так же, как первый: токен не уйдёт на неодобренный хост.
-            url = check_url(&connection, next.as_str()).map_err(|reason| Refusal::Denied(format!("перенаправление на {}: {reason}", next.host_str().unwrap_or_default())))?;
+            url = check_url(connection, next.as_str()).map_err(|reason| Refusal::Denied(format!("перенаправление на {}: {reason}", next.host_str().unwrap_or_default())))?;
             if response.status != 307 && response.status != 308 {
                 outgoing.method = "GET".to_string();
                 outgoing.body = None;
@@ -298,7 +324,16 @@ impl Kernel {
     }
 }
 
-enum Refusal {
+/// Интеграция пакета, если она у него есть.
+pub(crate) fn read_integration(dir: &Path) -> anyhow::Result<Option<Integration>> {
+    match std::fs::read_to_string(dir.join("integration.yml")) {
+        Ok(text) => Integration::parse(&text).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(anyhow::anyhow!("не прочитан integration.yml: {error}")),
+    }
+}
+
+pub(crate) enum Refusal {
     /// Ядро не пустило запрос.
     Denied(String),
     /// Запрос разрешён, но не удался.
@@ -333,7 +368,7 @@ mod tests {
     fn bench(answers: Vec<HttpResponse>) -> Bench {
         let home = tempfile::tempdir().unwrap();
         let mock = Arc::new(MockTransport::new(answers));
-        let kernel = Kernel::with_transport(Paths::new(home.path(), None), vec![], mock.clone());
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]).with_transport(mock.clone());
         std::fs::create_dir_all(home.path().join("kernel")).unwrap();
         // Переменная окружения с именем, которое есть у любого процесса теста.
         let connections = "version: 1\nconnections:\n  github:\n    token: { env: PATH }\n    approved_hosts: [api.github.com, 'git.example.com:8443']\n    packages: [gh]\n  private:\n    approved_hosts: [api.github.com]\n    packages: [other]\n";
@@ -342,7 +377,7 @@ mod tests {
     }
 
     async fn fetch(bench: &Bench, manifest: &PackageManifest, connection: &str, url: &str) -> Result<HttpResponse, String> {
-        bench.kernel.fetch(&Caller { manifest, chain: &[] }, connection, get(url)).await
+        bench.kernel.fetch(&Caller { manifest, dir: None, chain: &[] }, connection, get(url)).await
     }
 
     #[tokio::test]

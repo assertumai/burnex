@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use burnex_manifest::{PackageManifest, Permissions};
@@ -12,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::access::{AccessLog, Verdict};
 use crate::clock::now_iso;
-use crate::net::{Net, RealTransport, Transport};
+use crate::net::Net;
 use crate::paths::{Paths, hex};
 use crate::state::{self, Consent, State};
 use crate::KERNEL_CONTRACT;
@@ -166,13 +165,8 @@ pub struct Kernel {
 
 impl Kernel {
     pub fn new(paths: Paths, builtins: Vec<Box<dyn Builtin>>) -> Self {
-        Self::with_transport(paths, builtins, Arc::new(RealTransport::new()))
-    }
-
-    /// Ядро с другим транспортом: заготовленные ответы вместо сети.
-    pub fn with_transport(paths: Paths, builtins: Vec<Box<dyn Builtin>>, transport: Arc<dyn Transport>) -> Self {
         let access = AccessLog::new(paths.access_log());
-        Self { paths, access, builtins, net: Net::new(transport) }
+        Self { paths, access, builtins, net: Net::new() }
     }
 
     /// Все пакеты и их состояние на этот момент.
@@ -313,7 +307,7 @@ impl Kernel {
     }
 }
 
-fn find<'a>(snapshot: &'a Snapshot, name: &str) -> Result<&'a Entry> {
+pub(crate) fn find<'a>(snapshot: &'a Snapshot, name: &str) -> Result<&'a Entry> {
     if let Some(entry) = snapshot.entries.get(name) {
         return Ok(entry);
     }
@@ -422,6 +416,7 @@ fn cycle_through(packages: &BTreeMap<String, Package>, start: &str) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     struct Shell;
 

@@ -43,7 +43,7 @@ impl Bench {
         std::fs::create_dir_all(home.path().join("kernel")).unwrap();
         std::fs::write(paths.connections_file(), format!("version: 1\nconnections:\n{connections}")).unwrap();
         let kernel = Arc::new(match transport {
-            Some(transport) => Kernel::with_transport(paths, vec![], transport),
+            Some(transport) => Kernel::new(paths, vec![]).with_transport(transport),
             None => Kernel::new(paths, vec![]),
         });
         let sandbox = Sandbox::new(kernel.clone()).unwrap();

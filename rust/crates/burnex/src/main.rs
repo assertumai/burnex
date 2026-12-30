@@ -1,5 +1,6 @@
 //! Исполняемый файл Burnex: собирает ядро и встроенные пакеты, разбирает команды ядра.
 
+mod connection;
 mod pipelines;
 
 use std::io::{IsTerminal, Write};
@@ -22,6 +23,14 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
   burnex package <пакет> --help           Команды пакета
   burnex package <пакет> <команда> [вход]  Исполнить команду пакета
+
+Подключения (команды ядра):
+  burnex connection list                  Подключения и кому они даны
+  burnex connection add <пакет> […]       Создать подключение по интеграции пакета
+  burnex connection check <имя>           Проверить связь
+  burnex connection grant <имя> <пакет>   Дать подключение пакету
+  burnex connection revoke <имя> <пакет>  Забрать подключение у пакета
+  burnex connection remove <имя>          Удалить подключение и его токен
 
 Короткие команды встроенных пакетов: burnex run, burnex up, burnex status…
 ";
@@ -82,6 +91,7 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", name, "--help" | "-h"] => help(&kernel()?, name),
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
+        ["connection", rest @ ..] => connection::run(&kernel()?, rest),
         [command, ..] => {
             let kernel = kernel()?;
             match kernel.short_command_owner(command)? {
@@ -202,7 +212,7 @@ fn disable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn confirm(question: &str) -> Result<bool> {
+pub(crate) fn confirm(question: &str) -> Result<bool> {
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();

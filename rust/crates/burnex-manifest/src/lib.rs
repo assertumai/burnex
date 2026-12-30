@@ -1,9 +1,11 @@
 //! Схемы документов пакета. Здесь только разбор и проверка: ни файлов, ни сети.
 
 mod connection;
+mod integration;
 mod package;
 
 pub use connection::{Auth, Connection, ConnectionsFile, TokenSource, is_host};
+pub use integration::Integration;
 pub use package::{Kind, Limits, Needs, PackageManifest, Parts, Permissions, Requires, KERNEL_WORDS, RESERVED_NAMES};
 
 /// Имя пакета, подключения и части: строчные латинские буквы, цифры и дефисы.

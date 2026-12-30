@@ -73,3 +73,27 @@ fn package_with_code_asks_for_consent_and_must_load() {
     let gh = json["packages"].as_array().unwrap().iter().find(|package| package["name"] == "gh").unwrap();
     assert_eq!(gh["status"], "disabled");
 }
+
+#[test]
+fn connection_is_created_by_command_without_editing_files() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("packages/gh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = "version: 2\nkind: package\nname: gh\ndescription: GitHub\npackage_version: 0.1.0\npermissions: { connections: [github] }\n";
+    std::fs::write(dir.join("package.yml"), manifest).unwrap();
+    std::fs::write(dir.join("integration.yml"), "service: github\nhosts: [api.github.com]\n").unwrap();
+
+    assert!(burnex(home.path(), &["connection", "list"]).out.contains("Подключений нет"));
+    let unapproved = burnex(home.path(), &["connection", "add", "gh", "--env", "GH_TOKEN"]);
+    assert!(unapproved.out.contains("  api.github.com") && unapproved.err.contains("адреса не одобрены"), "{}{}", unapproved.out, unapproved.err);
+    let added = burnex(home.path(), &["connection", "add", "gh", "--env", "GH_TOKEN", "--yes"]);
+    assert!(added.out.contains("Подключение «github» создано"), "{}{}", added.out, added.err);
+    let list = burnex(home.path(), &["connection", "list"]);
+    assert_eq!(list.out.trim(), "github: api.github.com; токен в переменной GH_TOKEN; пакеты: gh");
+
+    assert_eq!(burnex(home.path(), &["connection", "revoke", "github", "gh"]).code, 0);
+    assert!(burnex(home.path(), &["connection", "list"]).out.trim().ends_with("пакеты:"));
+    assert!(burnex(home.path(), &["connection", "grant", "jira", "gh"]).err.contains("не просит подключение «jira»"));
+    assert_eq!(burnex(home.path(), &["connection", "remove", "github"]).code, 0);
+    assert!(burnex(home.path(), &["connection", "list"]).out.contains("Подключений нет"));
+}

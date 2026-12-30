@@ -59,6 +59,8 @@ impl ResourceLimiter for MemoryLimit {
 #[derive(Clone)]
 struct Call {
     manifest: Arc<PackageManifest>,
+    /// Папка пакета.
+    dir: Arc<PathBuf>,
     /// Пакеты от исходного вызова до вызвавшего этот.
     chain: Vec<String>,
     /// Срок на всю цепочку: вложенный вызов не живёт дольше исходного.
@@ -83,7 +85,7 @@ impl WasiView for State {
 impl http::Host for State {
     async fn fetch(&mut self, connection: String, req: http::Request) -> Result<http::Response, String> {
         let request = HttpRequest { method: req.method, url: req.url, headers: req.headers, body: req.body };
-        let caller = Caller { manifest: &self.call.manifest, chain: &self.call.chain };
+        let caller = Caller { manifest: &self.call.manifest, dir: Some(self.call.dir.as_path()), chain: &self.call.chain };
         let response = self.inner.kernel.fetch(&caller, &connection, request).await?;
         Ok(http::Response { status: response.status, headers: response.headers, body: response.body })
     }
@@ -102,6 +104,7 @@ struct Import {
 
 struct Compiled {
     manifest: Arc<PackageManifest>,
+    dir: Arc<PathBuf>,
     pre: InstancePre<State>,
     stamp: Stamp,
     imports: Vec<Import>,
@@ -161,7 +164,7 @@ impl Sandbox {
         let snapshot = self.inner.kernel.snapshot()?;
         let compiled = self.inner.compiled(package, &snapshot)?;
         let limit = Duration::from_millis(compiled.manifest.limits.call_ms);
-        let call = Call { manifest: compiled.manifest.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0 };
+        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0 };
         let mut store = self.inner.store(&compiled, call.clone());
         let work = async {
             let instance = compiled.pre.instantiate_async(&mut store).await?;
@@ -265,7 +268,7 @@ impl Inner {
         }
 
         let version = package.version();
-        let built = self.build(name, package.key(), &file, stamp, Arc::new(package.manifest.clone()), snapshot).and_then(|fresh| {
+        let built = self.build(name, package.key(), dir, &file, stamp, Arc::new(package.manifest.clone()), snapshot).and_then(|fresh| {
             self.check_dependents(name, &fresh)?;
             Ok(fresh)
         });
@@ -299,7 +302,8 @@ impl Inner {
         Ok(())
     }
 
-    fn build(self: &Arc<Self>, name: &str, key: &str, file: &std::path::Path, stamp: Stamp, manifest: Arc<PackageManifest>, snapshot: &Snapshot) -> Result<Compiled> {
+    #[allow(clippy::too_many_arguments)]
+    fn build(self: &Arc<Self>, name: &str, key: &str, dir: &std::path::Path, file: &std::path::Path, stamp: Stamp, manifest: Arc<PackageManifest>, snapshot: &Snapshot) -> Result<Compiled> {
         let component = self.component(key, file).with_context(|| format!("пакет «{name}» не загружен"))?;
         let mut linker: Linker<State> = Linker::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| anyhow!("{error}"))?;
@@ -348,7 +352,7 @@ impl Inner {
                 }
             }
         }
-        Ok(Compiled { manifest, pre, stamp, imports, exports })
+        Ok(Compiled { manifest, dir: Arc::new(dir.to_path_buf()), pre, stamp, imports, exports })
     }
 
     /// Компонент пакета. Скомпилированный вид лежит в домашнем каталоге и берётся оттуда,
@@ -417,6 +421,6 @@ async fn call_package(inner: Weak<Inner>, caller: Call, target: String, interfac
     let own = Instant::now() + Duration::from_millis(compiled.manifest.limits.call_ms);
     let mut chain = caller.chain.clone();
     chain.push(from.name.clone());
-    let call = Call { manifest: compiled.manifest.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1 };
+    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1 };
     inner.call_export(compiled, call, &interface, &function, params, results).await
 }

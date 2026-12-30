@@ -1,15 +1,13 @@
 //! Состояние пакетов на этой машине: что включено и на что дано согласие.
-//!
-//! Файл правят и командная строка, и демон. Поэтому правка идёт под блокировкой
-//! файла-замка, а запись — во временный файл с переименованием.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::lock::{with_lock, write_atomic};
 use crate::paths::Paths;
 
 const VERSION: u32 = 1;
@@ -63,14 +61,10 @@ pub fn read(paths: &Paths) -> Result<State> {
 
 /// Прочитать, изменить и записать состояние под блокировкой.
 pub fn update<T>(paths: &Paths, change: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
-    let dir = paths.kernel_dir();
-    fs::create_dir_all(&dir).with_context(|| format!("не создана папка {}", dir.display()))?;
-    let lock = File::create(dir.join("packages.lock")).context("не открыт замок состояния пакетов")?;
-    lock.lock().context("не взят замок состояния пакетов")?;
-    let mut state = read(paths)?;
-    let result = change(&mut state)?;
-    let temporary = dir.join(format!("packages.json.{}.tmp", std::process::id()));
-    fs::write(&temporary, serde_json::to_string_pretty(&state)? + "\n")?;
-    fs::rename(&temporary, paths.state_file())?;
-    Ok(result)
+    with_lock(&paths.kernel_dir(), "packages", || {
+        let mut state = read(paths)?;
+        let result = change(&mut state)?;
+        write_atomic(&paths.state_file(), &(serde_json::to_string_pretty(&state)? + "\n"))?;
+        Ok(result)
+    })
 }

@@ -31,6 +31,9 @@ pub struct Connection {
     pub token: Option<TokenSource>,
     /// Хост или `хост:порт`. Без порта разрешён только 443.
     pub approved_hosts: Vec<String>,
+    /// Адрес проверки связи из интеграции, с которой создано подключение.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
     /// Пакеты, которым пользователь дал это подключение.
     #[serde(default)]
     pub packages: Vec<String>,
