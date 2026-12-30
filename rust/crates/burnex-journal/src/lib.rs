@@ -9,7 +9,6 @@ mod locate;
 pub mod report;
 pub mod schema;
 mod serde_util;
-pub mod units;
 mod write;
 
 use std::fs;

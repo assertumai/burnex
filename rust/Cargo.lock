@@ -163,10 +163,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "burnex-base"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "burnex-document"
+version = "0.1.0"
+dependencies = [
+ "burnex-base",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "burnex-journal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "burnex-base",
  "getrandom 0.3.4",
  "indexmap",
  "libc",

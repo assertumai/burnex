@@ -51,7 +51,8 @@
     "check:rust": "bash scripts/check-rust.sh",
     "check": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
     "schema": "npm run build:node && node dist/scripts/generate-schema.js",
-    "schema:rust": "npm run build:node && node scripts/generate-rust-journal.mjs"
+    "schema:rust": "npm run build:node && node scripts/generate-rust-journal.mjs",
+    "vectors:rust": "npm run build:node && node scripts/generate-rust-vectors.mjs"
   },
   "dependencies": {
     "ajv": "^8.20.0",

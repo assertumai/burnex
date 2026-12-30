@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
 getrandom.workspace = true
 libc = "0.2"
 indexmap.workspace = true

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Number, Value};
 
-use crate::units::{format_columns, format_duration, format_money, format_tokens, format_usd, js_number};
+use burnex_base::units::{format_columns, format_duration, format_money, format_tokens, format_usd, js_number};
 use crate::{
     AttemptRecord, BudgetDimension, BudgetStateExceeded, CostSource, JobRecord, Run, RunStatus, StatusValue, UsageAttemptReport,
     UsageReportJobsValue, alive,
