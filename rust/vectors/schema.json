@@ -2054,7 +2054,11 @@
     },
     "unknown": 1
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": null
+   }
   },
   {
    "schema": "pipeline",
@@ -2069,7 +2073,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected record, received undefined",
+    "at": "jobs"
+   }
   },
   {
    "schema": "pipeline",
@@ -2101,7 +2109,11 @@
     },
     "jobs": []
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected record, received array",
+    "at": "jobs"
+   }
   },
   {
    "schema": "pipeline",
@@ -2150,7 +2162,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected 1",
+    "at": "version"
+   }
   },
   {
    "schema": "pipeline",
@@ -2199,7 +2215,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected 1",
+    "at": "version"
+   }
   },
   {
    "schema": "pipeline",
@@ -2248,7 +2268,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected \"pipeline\"",
+    "at": "kind"
+   }
   },
   {
    "schema": "pipeline",
@@ -2394,7 +2418,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received number",
+    "at": "name"
+   }
   },
   {
    "schema": "pipeline",
@@ -2492,7 +2520,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"string\"|\"bool\"|\"int\"",
+    "at": "inputs.change.type"
+   }
   },
   {
    "schema": "pipeline",
@@ -2542,7 +2574,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ extra",
+    "at": "inputs.change"
+   }
   },
   {
    "schema": "pipeline",
@@ -2648,7 +2684,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"string\"|\"bool\"|\"int\"",
+    "at": "inputs.x.type"
+   }
   },
   {
    "schema": "pipeline",
@@ -2683,7 +2723,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected array to have >=1 items",
+    "at": "jobs.build.steps"
+   }
   },
   {
    "schema": "pipeline",
@@ -2716,7 +2760,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "jobs.build.uses"
+   }
   },
   {
    "schema": "pipeline",
@@ -2764,7 +2812,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "jobs.build.steps.0.id"
+   }
   },
   {
    "schema": "pipeline",
@@ -2863,7 +2915,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ run",
+    "at": "jobs.build.steps.0"
+   }
   },
   {
    "schema": "pipeline",
@@ -2911,7 +2967,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "jobs.build.steps.0.prompt"
+   }
   },
   {
    "schema": "pipeline",
@@ -2961,7 +3021,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": "jobs.build.steps.0"
+   }
   },
   {
    "schema": "pipeline",
@@ -3059,7 +3123,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ nothing",
+    "at": "jobs.build.steps.1.expect.0"
+   }
   },
   {
    "schema": "pipeline",
@@ -3259,7 +3327,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received number",
+    "at": "jobs.build.steps.1.run"
+   }
   },
   {
    "schema": "pipeline",
@@ -3409,7 +3481,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received number",
+    "at": "jobs.build.steps.1.attempts"
+   }
   },
   {
    "schema": "pipeline",
@@ -3459,7 +3535,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received number",
+    "at": "jobs.build.steps.1.attempts"
+   }
   },
   {
    "schema": "pipeline",
@@ -3506,7 +3586,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected \"all\"",
+    "at": "jobs.ship.needs"
+   }
   },
   {
    "schema": "pipeline",
@@ -3649,7 +3733,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received number",
+    "at": "jobs.ship.needs.0"
+   }
   },
   {
    "schema": "pipeline",
@@ -3698,7 +3786,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received boolean",
+    "at": "jobs.ship.if"
+   }
   },
   {
    "schema": "pipeline",
@@ -4072,7 +4164,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ steps",
+    "at": "jobs.reuse"
+   }
   },
   {
    "schema": "pipeline",
@@ -4176,7 +4272,11 @@
      "mode": "somewhere"
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"cwd\"|\"worktree\"|\"copy\"",
+    "at": "workspace.mode"
+   }
   },
   {
    "schema": "pipeline",
@@ -4434,7 +4534,11 @@
     },
     "env_deny": "AWS_*"
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected array, received string",
+    "at": "env_deny"
+   }
   },
   {
    "schema": "pipeline",
@@ -4591,7 +4695,11 @@
      "unknown": 1
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": "budget"
+   }
   },
   {
    "schema": "pipeline",
@@ -4841,7 +4949,11 @@
     },
     "fail_fast": "no"
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected boolean, received string",
+    "at": "fail_fast"
+   }
   },
   {
    "schema": "pipeline",
@@ -5270,7 +5382,11 @@
     },
     "model_tier": "Deep"
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores",
+    "at": "model_tier"
+   }
   },
   {
    "schema": "pipeline",
@@ -5420,7 +5536,11 @@
     },
     "effort": " "
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected string to have >=1 characters",
+    "at": "effort"
+   }
   },
   {
    "schema": "pipeline",
@@ -5580,7 +5700,11 @@
      {}
     ]
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "context.0.path"
+   }
   },
   {
    "schema": "pipeline",
@@ -5634,7 +5758,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "secrets.token.provider"
+   }
   },
   {
    "schema": "pipeline",
@@ -5684,7 +5812,11 @@
     },
     "shell": "bash"
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected array, received string",
+    "at": "shell"
+   }
   },
   {
    "schema": "pipeline",
@@ -5836,7 +5968,11 @@
      "servers": {}
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected array, received undefined",
+    "at": "mcp.servers.command"
+   }
   },
   {
    "schema": "pipeline",
@@ -5893,22 +6029,38 @@
   {
    "schema": "pipeline",
    "document": null,
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received null",
+    "at": null
+   }
   },
   {
    "schema": "pipeline",
    "document": "строка",
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received string",
+    "at": null
+   }
   },
   {
    "schema": "pipeline",
    "document": [],
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received array",
+    "at": null
+   }
   },
   {
    "schema": "pipeline",
    "document": 5,
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received number",
+    "at": null
+   }
   },
   {
    "schema": "config",
@@ -6154,7 +6306,11 @@
     },
     "unknown": 1
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": null
+   }
   },
   {
    "schema": "config",
@@ -6396,7 +6552,11 @@
     },
     "version": 2
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected 1",
+    "at": "version"
+   }
   },
   {
    "schema": "config",
@@ -6638,7 +6798,11 @@
     },
     "kind": "pipeline"
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected \"config\"",
+    "at": "kind"
+   }
   },
   {
    "schema": "config",
@@ -6878,7 +7042,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received number",
+    "at": "runs.root"
+   }
   },
   {
    "schema": "config",
@@ -7239,7 +7407,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ extra",
+    "at": "runs"
+   }
   },
   {
    "schema": "config",
@@ -7719,7 +7891,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected number to be >0",
+    "at": "defaults.concurrency"
+   }
   },
   {
    "schema": "config",
@@ -7839,7 +8015,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected number, received string",
+    "at": "defaults.concurrency"
+   }
   },
   {
    "schema": "config",
@@ -8079,7 +8259,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"cwd\"|\"worktree\"|\"copy\"",
+    "at": "defaults.workspace.mode"
+   }
   },
   {
    "schema": "config",
@@ -8319,7 +8503,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"shared\"|\"per_step\"",
+    "at": "defaults.session"
+   }
   },
   {
    "schema": "config",
@@ -8919,7 +9107,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected number to be >0",
+    "at": "limits.attempts"
+   }
   },
   {
    "schema": "config",
@@ -9039,7 +9231,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected int, received number",
+    "at": "limits.attempts"
+   }
   },
   {
    "schema": "config",
@@ -9265,7 +9461,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected array, received string",
+    "at": "env_deny"
+   }
   },
   {
    "schema": "config",
@@ -9490,7 +9690,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": "context"
+   }
   },
   {
    "schema": "config",
@@ -9737,7 +9941,11 @@
      1
     ]
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received number",
+    "at": "plugins.0"
+   }
   },
   {
    "schema": "config",
@@ -10065,7 +10273,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "неизвестный ключ unknown",
+    "at": "backends.claude"
+   }
   },
   {
    "schema": "config",
@@ -10196,7 +10408,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "имя переменной учётных данных — ЗАГЛАВНЫЕ буквы, цифры и подчёркивание",
+    "at": "backends.x.credentials.token"
+   }
   },
   {
    "schema": "config",
@@ -10428,7 +10644,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected array to have >=1 items",
+    "at": "runners.node.command"
+   }
   },
   {
    "schema": "config",
@@ -10545,7 +10765,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "расширение должно начинаться с точки",
+    "at": "runners.node.extensions.0"
+   }
   },
   {
    "schema": "config",
@@ -10785,7 +11009,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected number, received string",
+    "at": "ui.port"
+   }
   },
   {
    "schema": "config",
@@ -11016,7 +11244,11 @@
      "tools": []
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Too small: expected array to have >=1 items",
+    "at": "project.tools"
+   }
   },
   {
    "schema": "config",
@@ -11248,7 +11480,11 @@
      ]
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Ожидается относительный путь от корня репозитория",
+    "at": "project.edit_paths.0"
+   }
   },
   {
    "schema": "config",
@@ -11598,7 +11834,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"fs\"|\"cmd\"",
+    "at": "project.knowledge.provider"
+   }
   },
   {
    "schema": "config",
@@ -11826,7 +12066,11 @@
      "proposals": "later"
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"queue\"|\"direct\"",
+    "at": "project.proposals"
+   }
   },
   {
    "schema": "config",
@@ -12185,7 +12429,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid option: expected one of \"force\"|\"fallback\"",
+    "at": "agent_policy"
+   }
   },
   {
    "schema": "config",
@@ -12436,7 +12684,11 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "имя профиля должно начинаться со строчной буквы и состоять из строчных букв, цифр, дефиса и подчёркивания",
+    "at": "agents.Bad Name"
+   }
   },
   {
    "schema": "config",
@@ -12559,7 +12811,11 @@
      "reviewer": {}
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected string, received undefined",
+    "at": "agents.reviewer.backend"
+   }
   },
   {
    "schema": "config",
@@ -12939,22 +13195,38 @@
      }
     }
    },
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected record, received string",
+    "at": "step_agents.demo.build"
+   }
   },
   {
    "schema": "config",
    "document": null,
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received null",
+    "at": null
+   }
   },
   {
    "schema": "config",
    "document": "строка",
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received string",
+    "at": null
+   }
   },
   {
    "schema": "config",
    "document": [],
-   "valid": false
+   "valid": false,
+   "failure": {
+    "message": "Invalid input: expected object, received array",
+    "at": null
+   }
   }
  ]
 }

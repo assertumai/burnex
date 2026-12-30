@@ -3,9 +3,11 @@
 //! правило формы остаётся одно, в TypeScript, а Rust его исполняет.
 //!
 //! Сверх JSON Schema выгрузка несёт то, что zod делает кодом: `x-trim` — строка
-//! обрезается до проверки, `x-rules` — именованные проверки строки. Тексты
-//! отказов совпадают с нынешними для незнакомого ключа и именованных проверок;
-//! прочие отказы формы названы общими словами.
+//! обрезается до проверки, `x-rules` — именованные проверки строки,
+//! `x-messages` — свой текст отказа шаблона. Отказ называется теми же словами,
+//! что в нынешнем движке, для частых случаев (незнакомый ключ, не тот вид,
+//! значение вне перечня, шаблон, пустой список, именованные проверки); для
+//! остальных — общей фразой с тем же местом.
 
 use std::sync::LazyLock;
 
@@ -140,7 +142,7 @@ fn holds(keyword: &str, rule: &Value, rules: &serde_json::Map<String, Value>, va
     let every = |list: &Value, check: &dyn Fn(&Value) -> bool| list.as_array().is_some_and(|options| options.iter().all(check));
     let units = || value.as_str().map(|text| text.encode_utf16().count());
     match keyword {
-        "$schema" | "description" | "title" | "x-trim" => true,
+        "$schema" | "description" | "title" | "x-trim" | "x-messages" => true,
         "type" => rule.as_str().is_some_and(|name| has_type(name, value)),
         "const" => same(rule, value),
         "enum" => rule.as_array().is_some_and(|options| options.iter().any(|option| same(option, value))),
@@ -237,6 +239,56 @@ struct Issue {
 
 const SHAPELESS: &str = "значение не подходит под схему";
 
+/// Вид значения словами нынешнего движка.
+fn kind_name(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "undefined",
+        Some(Value::Null) => "null",
+        Some(Value::Bool(_)) => "boolean",
+        Some(Value::Number(_)) => "number",
+        Some(Value::String(_)) => "string",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Object(_)) => "object",
+    }
+}
+
+/// Отказ ключевого слова теми же словами, какими его называет нынешний движок;
+/// для слов без устоявшегося текста — общая фраза.
+fn wording(keyword: &str, rule: &Value, rules: &serde_json::Map<String, Value>, value: Option<&Value>) -> String {
+    let quoted = |option: &Value| option.to_string();
+    match keyword {
+        "type" => {
+            let expected = match rule.as_str() {
+                Some("object") if !rules.contains_key("properties") && rules.contains_key("additionalProperties") => "record",
+                Some("integer") if value.is_some_and(Value::is_number) => "int",
+                Some("integer") => "number",
+                Some(name) => name,
+                None => return SHAPELESS.to_string(),
+            };
+            format!("Invalid input: expected {expected}, received {}", kind_name(value))
+        }
+        "const" => format!("Invalid input: expected {}", quoted(rule)),
+        "enum" => format!("Invalid option: expected one of {}", rule.as_array().into_iter().flatten().map(quoted).collect::<Vec<_>>().join("|")),
+        "minItems" => format!("Too small: expected array to have >={rule} items"),
+        "minimum" => format!("Too small: expected number to be >={rule}"),
+        "exclusiveMinimum" => format!("Too small: expected number to be >{rule}"),
+        "maximum" => format!("Too big: expected number to be <={rule}"),
+        "minLength" => format!("Too small: expected string to have >={rule} characters"),
+        "pattern" => {
+            let pattern = rule.as_str().unwrap_or_default();
+            let own = rules.get("x-messages").and_then(|messages| messages.get(pattern)).and_then(Value::as_str);
+            own.map_or_else(|| format!("Invalid string: must match pattern /{pattern}/"), str::to_string)
+        }
+        _ => SHAPELESS.to_string(),
+    }
+}
+
+/// Отказ схемы на отсутствующем обязательном ключе.
+fn missing(schema: &Value) -> String {
+    let Some(rules) = schema.as_object() else { return SHAPELESS.to_string() };
+    ["type", "const", "enum"].iter().find_map(|keyword| rules.get(*keyword).map(|rule| wording(keyword, rule, rules, None))).unwrap_or_else(|| SHAPELESS.to_string())
+}
+
 fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issue>) {
     let Some(rules) = schema.as_object() else {
         if schema == &Value::Bool(false) {
@@ -264,14 +316,17 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
                     let noun = if keys.len() == 1 { "неизвестный ключ" } else { "неизвестные ключи" };
                     issues.push(Issue { path: path.to_vec(), message: format!("{noun} {}", keys.join(", ")), unknown_keys: true });
                 } else {
-                    extra.iter().for_each(|(name, field)| collect(rule, field, &under(name), issues));
+                    // Значение под негодным ключом не разбирается: отказ — сам ключ.
+                    let named = |name: &str| rules.get("propertyNames").is_none_or(|names| is_valid(names, &Value::String(name.to_string())));
+                    extra.iter().filter(|(name, _)| named(name)).for_each(|(name, field)| collect(rule, field, &under(name), issues));
                 }
             }
             ("propertyNames", Value::Object(fields)) => fields.keys().for_each(|name| collect(rule, &Value::String(name.clone()), &under(name), issues)),
             ("items", Value::Array(items)) => items.iter().enumerate().for_each(|(index, item)| collect(rule, item, &under(&index.to_string()), issues)),
             ("required", Value::Object(fields)) => {
                 for name in rule.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !fields.contains_key(*name)) {
-                    issues.push(Issue { path: under(name), message: format!("не задан обязательный ключ {name}"), unknown_keys: false });
+                    let declared = rules.get("properties").and_then(|known| known.get(name)).unwrap_or(&Value::Null);
+                    issues.push(Issue { path: under(name), message: missing(declared), unknown_keys: false });
                 }
             }
             ("allOf", _) => rule.as_array().into_iter().flatten().for_each(|option| collect(option, value, path, issues)),
@@ -294,7 +349,9 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
                     issues.push(Issue { path: path.to_vec(), message: failure.to_string(), unknown_keys: false });
                 }
             }
-            _ if !holds(keyword, rule, rules, value) => issues.push(Issue { path: path.to_vec(), message: SHAPELESS.to_string(), unknown_keys: false }),
+            // У значения с перечнем допустимых отказ называет перечень, а не вид.
+            ("type", _) if rules.contains_key("const") || rules.contains_key("enum") => {}
+            _ if !holds(keyword, rule, rules, value) => issues.push(Issue { path: path.to_vec(), message: wording(keyword, rule, rules, Some(value)), unknown_keys: false }),
             _ => {}
         }
         // Значение не того вида дальше не разбирается: остальные замечания были бы шумом.

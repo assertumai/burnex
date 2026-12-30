@@ -1,7 +1,7 @@
 //! Схемы документов: Rust принимает и отклоняет те же документы, что zod,
 //! и читает YAML в то же дерево, что движок на Node.
 
-use burnex_document::schema::{Kind, conforms, pattern_matches, schema_of};
+use burnex_document::schema::{Kind, conforms, explain, pattern_matches, schema_of};
 use serde_json::Value;
 
 fn kind(name: &str) -> Kind {
@@ -70,4 +70,20 @@ fn repository_files_parse_and_validate_as_on_node() {
         assert_eq!(parsed, case["parsed"], "{file}: дерево YAML расходится");
         assert_eq!(conforms(kind(case["schema"].as_str().unwrap()), &parsed), accepted(case), "{file}");
     }
+}
+
+#[test]
+fn refusals_are_worded_as_the_engine_words_them() {
+    let vectors = vectors();
+    let refused: Vec<&Value> = vectors["documents"].as_array().unwrap().iter().filter(|case| !accepted(case)).collect();
+    assert!(refused.len() > 60);
+    let differ: Vec<String> = refused
+        .iter()
+        .filter_map(|case| {
+            let failure = explain(schema_of(kind(case["schema"].as_str().unwrap())), &case["document"])?;
+            let got = serde_json::json!({ "message": failure.message, "at": failure.at });
+            (got != case["failure"]).then(|| format!("{got} ≠ {}", case["failure"]))
+        })
+        .collect();
+    assert!(differ.is_empty(), "отказов другими словами {}:\n{}", differ.len(), differ.join("\n"));
 }

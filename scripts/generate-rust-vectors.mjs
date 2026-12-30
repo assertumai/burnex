@@ -36,6 +36,9 @@ import { join } from 'node:path';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
 import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
 
+import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
+import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -241,6 +244,14 @@ function rustSchema(schema) {
         if (check.tx('  Aa ') !== 'Aa') throw new Error('Преобразование строки, отличное от trim, в Rust не перенесено');
         node['x-trim'] = true;
       }
+      // Свой текст отказа у шаблона: в JSON Schema его нет, а отказ должен звучать так же.
+      for (const check of checks.filter((candidate) => candidate.check === 'string_format' && candidate.format === 'regex')) {
+        const probe = ['', ' ', '!', 'A a', '1', '.'].find((candidate) => !check.pattern.test(candidate));
+        const issue = probe === undefined ? undefined : ctx.zodSchema.safeParse(probe).error?.issues.find((entry) => entry.code === 'invalid_format' && entry.pattern === String(check.pattern));
+        if (issue !== undefined && !issue.message.startsWith('Invalid string: must match pattern')) {
+          node['x-messages'] = { ...node['x-messages'], [check.pattern.source]: issue.message };
+        }
+      }
       if (custom === 0) return;
       node['x-custom'] = Math.max(node['x-custom'] ?? 0, custom);
       if (def.type === 'object') return;
@@ -255,6 +266,11 @@ function rustSchema(schema) {
   (function settle(node) {
     if (Array.isArray(node)) return node.forEach(settle);
     if (typeof node !== 'object' || node === null) return;
+    // Несколько шаблонов одной строки выгружаются ветвями allOf: текст отказа кладётся рядом со своим шаблоном.
+    for (const branch of node['x-messages'] === undefined ? [] : (node.allOf ?? [])) {
+      const message = node['x-messages'][branch.pattern];
+      if (message !== undefined) branch['x-messages'] = { [branch.pattern]: message };
+    }
     const custom = node['x-custom'];
     delete node['x-custom'];
     if (custom !== undefined && node.type === 'object') {
@@ -271,9 +287,12 @@ function rustSchema(schema) {
   return json;
 }
 
-/** Вердикт zod: принят ли документ. */
+/** Вердикт zod: принят ли документ, а если нет — каким отказом. */
 function verdict(schema, document) {
-  return { valid: documentSchemas[schema].safeParse(document).success };
+  const result = documentSchemas[schema].safeParse(document);
+  if (result.success) return { valid: true };
+  const failure = describeSchemaFailure(result.error);
+  return { valid: false, failure: { message: failure.message, at: failure.at ?? null } };
 }
 
 /** Файлы YAML репозитория, на которых сверяются разбор и схема. */
@@ -357,6 +376,43 @@ const configDocs = [
   null, 'строка', [],
 ];
 
+const baseJob = { version: 1, kind: 'job', params: { change: { type: 'string', required: true } }, steps: [{ id: 'code', prompt: 'Сделай ${params.change}' }, { id: 'test', run: 'npm test' }] };
+const secretPipeline = mutated(mutated(basePipeline, ['secrets'], { api: { provider: 'env-file', env: 'API_TOKEN' } }), ['jobs', 'build', 'steps', 1, 'secrets'], ['api']);
+/** Документы для ранних проверок загрузки: порядок отказов важен не меньше самих отказов. */
+const loadCases = [
+  ...pipelineDocs.map((document) => ['pipeline', document]),
+  ...[
+    [[], secretPipeline],
+    [['project'], { proposals: 'queue' }], [['project'], { check: 'npm test', proposals: 'direct' }], [['secrets'], []], [['secrets'], 'api'], [['secrets'], { 'Bad Name': { provider: 'env-file' } }],
+    [['secrets'], { api: {} }], [['secrets'], { api: { provider: '' } }], [['secrets'], { api: 'env-file' }], [['secrets'], { api: { provider: 'env-file', env: 'bad-name' } }],
+    [['secrets'], { api: { provider: 'env-file', env: 5 } }], [['secrets'], { api: { provider: 'env-file', env: 'BURNEX_TOKEN' } }], [['secrets'], { api: { provider: 'env-file', env: 'STEPCAST_X' } }],
+    [['secrets'], { api: { provider: 'vault', path: 'kv/api', extra: { any: 1 } } }], [['jobs', 'build', 'steps', 0, 'secrets'], ['api']], [['jobs', 'build', 'steps', 1, 'expect'], [{ judge: 'Всё ли хорошо?', secrets: ['api'] }]],
+    [['jobs', 'build', 'steps', 1, 'expect'], [{ exit_code: 0, secrets: ['api'] }]], [['jobs', 'build', 'secrets'], { api: { provider: 'env-file' } }], [['jobs', 'build', 'until'], { check: [{ judge: 'Готово?', secrets: ['api'] }] }],
+    [['jobs', 'build', 'steps', 1, 'secrets'], ['missing']], [['jobs', 'build', 'steps', 1, 'secrets'], 'api'], [['jobs', 'build', 'steps', 1, 'secrets'], ['Bad']], [['jobs', 'build', 'steps', 1, 'run'], '  npm test  '],
+    [['jobs', 'build', 'steps', 1, 'uses'], 'my-step'], [['jobs', 'ship', 'steps', 0], { id: 'reuse', uses: 'my-step', with: { a: 1 } }], [['jobs', 'ship', 'steps', 0], { id: 'reuse', uses: './my-step' }],
+    [['jobs', 'ship', 'steps', 0], { id: 'reuse', uses: 'author/my-step' }], [['jobs', 'ship', 'steps', 0], { id: 'reuse', uses: 'My_Step' }],
+  ].map(([path, value]) => ['pipeline', path.length === 0 ? value : mutated(secretPipeline, path, value)]),
+  ...[
+    [[], baseJob], [['needs'], ['build']], [['if'], 'true'], [['with'], {}], [['triggers'], {}], [['lane'], 'a'], [['display'], {}], [['secrets'], { api: { provider: 'env-file' } }],
+    [['steps', 0, 'secrets'], ['api']], [['steps', 1, 'secrets'], ['api']], [['steps', 1, 'expect'], [{ judge: 'Ок?', secrets: ['api'] }]], [['until'], { check: [{ judge: 'Готово?', secrets: ['api'] }] }],
+    [['kind'], 'pipeline'], [['steps'], []], [['steps'], undefined], [['params', 'change', 'type'], 'text'], [['unknown'], 1], [['jobs'], {}], [['name'], 'job-name'], [['description'], 'Что делает работа'],
+    [['outputs'], ['sha']], [['workspace'], { mode: 'worktree' }], [['env'], { A: 'b' }],
+  ].map(([path, value]) => ['job', path.length === 0 ? value : mutated(baseJob, path, value)]),
+  // Список вместо файла работы здесь не сверяется: нынешний движок отвечает на него «Ключ with недопустим»
+  // (у массива JavaScript есть метод with), и повторять это в Rust незачем.
+  ['job', null], ['job', 'x'],
+];
+function loadVector([kind, document]) {
+  const file = '/work/file.yml';
+  const expected = outcome(() => {
+    if (kind === 'pipeline') rejectProposalsKeyInPipeline(document, file);
+    else rejectWiringKeys(document, file);
+    rejectSecretMisuse(document, file, kind);
+    return validateDocument(documentSchemas[kind], document, file);
+  });
+  return { kind, document, expected };
+}
+
 /** Случаи разрешения конфигурации: файлы пользователя и проекта, флаги. */
 const resolveCases = [
   { name: 'только встроенные умолчания' },
@@ -430,6 +486,7 @@ const files = {
       ...configDocs.map((document) => ({ schema: 'config', document, ...verdict('config', document) })),
     ],
   },
+  'load.json': loadCases.map(loadVector),
   'config-resolve.json': resolveCases.map(resolveVector),
   'config-merge.json': {
     sources: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { source, described: describeSource(source) }])),

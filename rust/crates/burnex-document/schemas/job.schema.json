@@ -65,11 +65,17 @@
    "anyOf": [
     {
      "type": "string",
-     "pattern": "^[a-z][a-z0-9_-]*$"
+     "pattern": "^[a-z][a-z0-9_-]*$",
+     "x-messages": {
+      "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+     }
     },
     {
      "type": "string",
-     "pattern": "^\\$\\{[^}]+\\}$"
+     "pattern": "^\\$\\{[^}]+\\}$",
+     "x-messages": {
+      "^\\$\\{[^}]+\\}$": "model_tier: ожидается имя tier или подстановка"
+     }
     }
    ]
   },
@@ -105,7 +111,10 @@
     },
     "tree": {
      "type": "string",
-     "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+     "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+     "x-messages": {
+      "^[a-z0-9]+(-[a-z0-9]+)*$": "имя дерева — слаг: строчные буквы, цифры и дефисы"
+     }
     }
    },
    "additionalProperties": false
@@ -578,7 +587,10 @@
    "type": "object",
    "propertyNames": {
     "type": "string",
-    "pattern": "^[A-Za-z0-9_-]+$"
+    "pattern": "^[A-Za-z0-9_-]+$",
+    "x-messages": {
+     "^[A-Za-z0-9_-]+$": "имя сервера должно состоять из букв, цифр, дефиса и подчёркивания"
+    }
    },
    "additionalProperties": {
     "anyOf": [
@@ -1059,11 +1071,17 @@
         "anyOf": [
          {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]*$"
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "x-messages": {
+           "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+          }
          },
          {
           "type": "string",
-          "pattern": "^\\$\\{[^}]+\\}$"
+          "pattern": "^\\$\\{[^}]+\\}$",
+          "x-messages": {
+           "^\\$\\{[^}]+\\}$": "model_tier: ожидается имя tier или подстановка"
+          }
          }
         ]
        },
@@ -1108,7 +1126,10 @@
         "type": "object",
         "propertyNames": {
          "type": "string",
-         "pattern": "^[A-Za-z0-9_-]+$"
+         "pattern": "^[A-Za-z0-9_-]+$",
+         "x-messages": {
+          "^[A-Za-z0-9_-]+$": "имя сервера должно состоять из букв, цифр, дефиса и подчёркивания"
+         }
         },
         "additionalProperties": {
          "anyOf": [
@@ -1576,7 +1597,10 @@
         "type": "array",
         "items": {
          "type": "string",
-         "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+         "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+         "x-messages": {
+          "^[a-z][a-z0-9_-]{0,63}$": "имя секрета должно соответствовать ^[a-z][a-z0-9_-]{0,63}$"
+         }
         }
        },
        "external": {
@@ -2045,7 +2069,10 @@
         "type": "array",
         "items": {
          "type": "string",
-         "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+         "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+         "x-messages": {
+          "^[a-z][a-z0-9_-]{0,63}$": "имя секрета должно соответствовать ^[a-z][a-z0-9_-]{0,63}$"
+         }
         }
        },
        "external": {
@@ -2516,7 +2543,10 @@
         "type": "array",
         "items": {
          "type": "string",
-         "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+         "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+         "x-messages": {
+          "^[a-z][a-z0-9_-]{0,63}$": "имя секрета должно соответствовать ^[a-z][a-z0-9_-]{0,63}$"
+         }
         }
        },
        "external": {
