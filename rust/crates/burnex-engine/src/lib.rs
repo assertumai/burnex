@@ -131,10 +131,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent.as_str())) else { return at(&format!("бэкенд {agent}")) };
                     // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
                     if agent != "claude" {
-                        // Codex переводит режим песочницы; строгий режим и незнакомое имя режима движок отклоняет сам.
-                        let policy = backend::effective_permissions(permissions.as_deref(), backend.permissions.as_ref());
-                        let translated = agent == "codex" && policy.as_ref().is_none_or(|policy| policy.enforce.as_deref() != Some("strict") && policy.mode.as_deref().is_none_or(|mode| ["read-only", "workspace-write", "danger-full-access"].contains(&mode)));
-                        if policy.is_some() && !translated {
+                        if untranslated_permissions(agent, permissions.as_deref(), backend) {
                             return at(&format!("права (permissions) у бэкенда {agent}"));
                         }
                         if effort.is_some() && !backend::capabilities(agent, backend).effort {
@@ -215,6 +212,13 @@ pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
     }
     slept += merged.map_or(Duration::ZERO, |(start, end)| end - start);
     since.elapsed().saturating_sub(slept).as_millis() as u64
+}
+
+/// Права, которые исполнитель не переводит бэкенду (не claude). Codex берёт из них режим песочницы,
+/// а allow, deny и enforce принимает и не применяет — как движок; незнакомое имя режима движок отклоняет сам.
+pub(crate) fn untranslated_permissions(agent: &str, declared: Option<&burnex_document::model::Permissions>, backend: &burnex_document::config::typed::BackendConfig) -> bool {
+    let Some(policy) = backend::effective_permissions(declared, backend.permissions.as_ref()) else { return false };
+    agent != "codex" || policy.mode.as_deref().is_some_and(|mode| !["read-only", "workspace-write", "danger-full-access"].contains(&mode))
 }
 
 /// Путь без отложенных подстановок `${…}`: к сборке контекста работы и шага они уже раскрыты.

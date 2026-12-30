@@ -580,7 +580,7 @@ pub(crate) fn members(step: &Step) -> Vec<(&str, &Participant)> {
 /// те же требования, что к шагу агента. `cost_declared` — в пайплайне объявлен денежный потолок.
 pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &Config, cost_declared: bool) -> Option<String> {
     let permissions = match &step.body {
-        StepBody::Review { permissions, .. } | StepBody::Discuss { permissions, .. } => permissions.is_some(),
+        StepBody::Review { permissions, .. } | StepBody::Discuss { permissions, .. } => permissions.as_deref(),
         _ => return None,
     };
     for (id, who) in members(step) {
@@ -589,7 +589,7 @@ pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &
         let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent)) else { return at(format!("бэкенд {agent}")) };
         let caps = backend::capabilities(agent, backend);
         if agent != "claude" {
-            if permissions || backend.permissions.is_some() {
+            if crate::untranslated_permissions(agent, permissions, backend) {
                 return at(format!("права (permissions) у бэкенда {agent}"));
             }
             if who.effort.is_some() && !caps.effort {

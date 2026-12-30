@@ -14,3 +14,6 @@ jobs:
       - id: bare
         prompt: Права без режима.
         permissions: { allow: [Read] }
+      - id: strict
+        prompt: Строгие права codex не применяет.
+        permissions: { enforce: strict, allow: [Read, 'Bash(ls *)'] }
