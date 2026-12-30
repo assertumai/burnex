@@ -311,7 +311,7 @@ impl Engine<'_> {
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
-        let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, .. } = &step.body else { bail!("шаг не агентский") };
+        let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let caps = backend::capabilities(agent, config);
         let common = &step.common;
@@ -321,11 +321,17 @@ impl Engine<'_> {
         let native_schema = schema.filter(|_| caps.schema == Some("native"));
         let mut structured: Option<Value> = None;
         let (job_id, step_id) = (&run.job.id, &common.id);
+        // Выдержка о непройденной проверке прошлой итерации: одна на все попытки шага.
+        let iteration_note = run.previous_check.as_deref().and_then(|previous| crate::note::iteration_note(previous, self.config.context.note_max_tokens.0));
+        if let Some((_, Some(cut))) = &iteration_note {
+            self.event(json!({ "kind": "context.note_truncated", "job": job_id, "step": step_id, "original_tokens": Num(cut.original_tokens), "final_tokens": Num(cut.final_tokens) }))?;
+        }
         // Пространство сессий — работа, её проход, попытка и итерация: новый круг начинает диалог заново.
         let pass = run.pass.map_or_else(String::new, |pass| format!("p{}.", pass.iteration));
         let job_attempt = run.attempt.map_or_else(String::new, |attempt| format!("{attempt}."));
         let alias = format!("{job_id}#{pass}{job_attempt}{}/{agent}/{session}", run.iteration.unwrap_or(1));
-        let round = run.pass.map_or(0, |pass| pass.iteration) * 100_000 + run.iteration.unwrap_or(0);
+        // Итерации `until` движок не разводит: расход шага новой итерации замещает расход прошлой.
+        let round = run.pass.map_or(0, |pass| pass.iteration) * 100_000;
         let scratch = run.job_dir.join("scratch");
         let timeout = Duration::from_millis(common.timeout_ms.0 as u64);
         let bounded = common.expect.iter().any(|predicate| matches!(predicate, burnex_document::model::Predicate::ChangedOnly { .. }));
@@ -368,8 +374,15 @@ impl Engine<'_> {
             let limits = &self.config.context;
             // Заметку о провале прошлого прогона получает первый вызов агента в работе, названной планом.
             let noted = if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
-            let own: Vec<ContextEntry> = noted.into_iter().map(|text| ContextEntry::Text { text }).chain(common.context.iter().cloned()).collect();
-            let levels = if common.context_inherit { vec![("pipeline", if first { &self.pipeline.context[..] } else { &[] }), ("job", if first { &run.job.context[..] } else { &[] }), ("step", &own[..])] } else { vec![("step", &own[..])] };
+            let own: Vec<ContextEntry> = iteration_note.iter().map(|(text, _)| text.clone()).chain(noted).map(|text| ContextEntry::Text { text }).chain(common.context.iter().cloned()).collect();
+            // Контекст профиля — один раз на диалог, у каждого профиля свой.
+            let profile_level = profile.as_ref().zip(profile_context.as_ref()).filter(|(name, _)| self.state().context_sent.insert(format!("{alias}\0profile:{name}")) || !caps.sessions);
+            let mut levels: Vec<(String, &[ContextEntry])> = profile_level.into_iter().map(|(name, entries)| (format!("profile:{name}"), &entries[..])).collect();
+            if common.context_inherit {
+                levels.push(("pipeline".to_string(), if first { &self.pipeline.context[..] } else { &[] }));
+                levels.push(("job".to_string(), if first { &run.job.context[..] } else { &[] }));
+            }
+            levels.push(("step".to_string(), &own[..]));
             // Выходы работ выше по графу диалог получает вместе с контекстом работы.
             let upstream: Vec<(String, String)> = if first {
                 let selected = &run.job.context_upstream;
@@ -381,7 +394,7 @@ impl Engine<'_> {
             } else {
                 Vec::new()
             };
-            let sources = context::Sources { workspace: &run.cwd, levels, upstream, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0 };
+            let sources = context::Sources { workspace: &run.cwd, levels, upstream, exclude: &common.context_exclude, deny: &limits.deny, inline_threshold: limits.inline_threshold.0, max_tokens: common.context_max_tokens.unwrap_or(limits.max_tokens).0, note_max_tokens: iteration_note.as_ref().map(|_| limits.note_max_tokens.0) };
             let mut note = |note: context::Note| match note {
                 context::Note::Denied(path, pattern) => self.event(json!({ "kind": "context.denied", "job": job_id, "step": step_id, "path": path, "pattern": pattern })),
                 context::Note::Downgraded(path, tokens) => self.event(json!({ "kind": "context.downgraded", "job": job_id, "step": step_id, "path": path, "tokens": Num(tokens) })),

@@ -44,3 +44,15 @@ jobs:
             mode: inline
       - id: after
         run: [echo, после]
+  profiled:
+    steps:
+      - id: review
+        agent: strict
+        prompt: Шаг профиля
+        context_inherit: false
+        context_exclude: ["docs/deep/**"]
+      - id: again
+        agent: strict
+        prompt: Тот же профиль, тот же диалог
+      - id: plain
+        prompt: Без профиля

@@ -26,6 +26,8 @@ pub(crate) struct JobRun<'j> {
     pub cwd: PathBuf,
     /// Итерация цикла `until`, если работа его объявляет.
     pub iteration: Option<u32>,
+    /// Проверки `until` прошлой итерации: агент следующей получает о них выдержку.
+    pub previous_check: Option<Vec<Value>>,
     /// Попытка работы, если она объявляет повторы.
     pub attempt: Option<u32>,
     pub pass: Option<&'j Pass>,
@@ -182,7 +184,7 @@ impl Engine<'_> {
     fn run_attempts(&self, job: &Job, declared: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
         let limit = job.attempts.max.0 as u32;
         let started = std::time::Instant::now();
-        let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, attempt, pass, started };
+        let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, previous_check: None, attempt, pass, started };
         if limit <= 1 {
             return self.run_iterations(run(None), trail);
         }
@@ -251,6 +253,7 @@ impl Engine<'_> {
         for iteration in 1..=limit {
             self.event(json!({ "kind": "iteration.started", "job": job.id, "iteration": iteration }))?;
             run.iteration = Some(iteration);
+            run.previous_check.clone_from(&previous);
             let outcome = self.run_steps(&run, trail)?;
             if outcome.status != "success" {
                 let reason = outcome.reason.clone().unwrap_or_else(|| outcome.status.to_string());

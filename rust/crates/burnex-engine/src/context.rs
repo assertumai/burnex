@@ -13,13 +13,15 @@ use serde_json::{Value, json};
 pub(crate) struct Sources<'a> {
     pub workspace: &'a Path,
     /// Уровни по порядку: имя уровня и его записи.
-    pub levels: Vec<(&'static str, &'a [ContextEntry])>,
+    pub levels: Vec<(String, &'a [ContextEntry])>,
     /// Выходы работ выше по графу: путь артефакта и его текст.
     pub upstream: Vec<(String, String)>,
     pub exclude: &'a [String],
     pub deny: &'a [String],
     pub inline_threshold: f64,
     pub max_tokens: f64,
+    /// Предел выдержки движка, когда она есть в контексте.
+    pub note_max_tokens: Option<f64>,
 }
 
 /// Собранный контекст: текст для запроса и записи отчёта `context.json`.
@@ -38,8 +40,8 @@ pub(crate) enum Note<'n> {
 }
 
 struct Item {
-    origin: &'static str,
-    origins: Vec<&'static str>,
+    origin: String,
+    origins: Vec<String>,
     /// Путь файла; у текста его нет.
     path: Option<String>,
     content: String,
@@ -162,13 +164,13 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
         if items.iter().any(|item| item.path.as_deref() == Some(path.as_str())) {
             continue;
         }
-        items.push(Item { origin: "upstream", origins: vec!["upstream"], path: Some(path.clone()), content: content.clone(), tokens: estimate_tokens(content), pinned: false, inline: true });
+        items.push(Item { origin: "upstream".to_string(), origins: vec!["upstream".to_string()], path: Some(path.clone()), content: content.clone(), tokens: estimate_tokens(content), pinned: false, inline: true });
     }
     for (origin, entries) in &sources.levels {
         for entry in *entries {
             let (pattern, mode, required) = match entry {
                 ContextEntry::Text { text } => {
-                    items.push(Item { origin, origins: vec![origin], path: None, content: text.clone(), tokens: estimate_tokens(text), pinned: true, inline: true });
+                    items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: None, content: text.clone(), tokens: estimate_tokens(text), pinned: true, inline: true });
                     continue;
                 }
                 ContextEntry::Path { path, mode, required } => (path, mode.as_str(), *required == Some(true)),
@@ -187,13 +189,14 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                     }
                     continue;
                 }
-                if matching(&relative, sources.exclude).is_some() {
+                // Контекст профиля `context_exclude` шага не снимает.
+                if !origin.starts_with("profile:") && matching(&relative, sources.exclude).is_some() {
                     continue;
                 }
                 // Файл, объявленный на нескольких уровнях, входит один раз, по самому сильному объявлению.
                 if let Some(existing) = items.iter_mut().find(|item| item.path.as_deref() == Some(relative.as_str())) {
                     if !existing.origins.contains(origin) {
-                        existing.origins.push(origin);
+                        existing.origins.push(origin.clone());
                     }
                     let declared = strength(mode, existing.tokens, sources.inline_threshold);
                     if declared > if existing.inline { 1 + u8::from(existing.pinned) } else { 0 } {
@@ -205,11 +208,15 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                 let Ok(content) = std::fs::read_to_string(&path) else { bail!("Не удалось прочитать файл контекста: {relative}") };
                 let tokens = estimate_tokens(&content);
                 let declared = strength(mode, tokens, sources.inline_threshold);
-                items.push(Item { origin, origins: vec![origin], path: Some(relative), content, tokens, pinned: declared == 2, inline: declared != 0 });
+                items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: Some(relative), content, tokens, pinned: declared == 2, inline: declared != 0 });
             }
         }
     }
 
+    // Заведомо противоречивая настройка ловится раньше настоящего размера.
+    if let Some(note) = sources.note_max_tokens.filter(|note| sources.max_tokens < *note) {
+        bail!("Предел контекста шага меньше предела выдержки: {} против {}", format_tokens(sources.max_tokens), format_tokens(note));
+    }
     // Предел: сначала в ссылки уходят самые большие вставки, не закреплённые объявлением.
     let total = |items: &[Item]| items.iter().map(Item::cost).sum::<f64>();
     if total(&items) > sources.max_tokens {
@@ -230,9 +237,14 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
     let mut blocks: Vec<String> = Vec::new();
     let mut last_origin = None;
     for item in &items {
-        if last_origin != Some(item.origin) {
-            blocks.push(format!("## {}", match item.origin { "upstream" => "Результаты предыдущих работ", "pipeline" => "Контекст пайплайна", "job" => "Контекст работы", _ => "Контекст шага" }));
-            last_origin = Some(item.origin);
+        if last_origin != Some(&item.origin) {
+            blocks.push(format!("## {}", match item.origin.as_str() {
+                "upstream" => "Результаты предыдущих работ".to_string(),
+                "pipeline" => "Контекст пайплайна".to_string(),
+                "job" => "Контекст работы".to_string(),
+                origin => origin.strip_prefix("profile:").map_or_else(|| "Контекст шага".to_string(), |name| format!("Контекст профиля {name}")),
+            }));
+            last_origin = Some(&item.origin);
         }
         blocks.push(match &item.path {
             None => item.content.trim_end().to_string(),

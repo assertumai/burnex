@@ -12,6 +12,7 @@ mod context;
 mod decision;
 mod job;
 mod late;
+mod note;
 mod prices;
 mod process;
 pub mod resume;
@@ -116,10 +117,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         if agentic && limited(&job.budget) {
             return at("потолок окна лимитов (budget.rate_limit)");
         }
-        // Следующей итерации агент получает заметку о непрошедшей проверке — это сборка контекста.
-        if agentic && job.until.is_some() {
-            return at("шаги агентов в цикле until");
-        }
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
         }
@@ -135,7 +132,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
             match &step.body {
                 StepBody::Run { .. } => {}
-                StepBody::Agent { agent, output_schema_path, mcp, profile, permissions, effort, .. } => {
+                StepBody::Agent { agent, output_schema_path, mcp, profile_context, permissions, effort, .. } => {
                     let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent.as_str())) else { return at(&format!("бэкенд {agent}")) };
                     // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
                     if agent != "claude" {
@@ -164,8 +161,8 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     if mcp.is_some() {
                         return at("серверы MCP шага агента");
                     }
-                    if profile.is_some() {
-                        return at("профиль шага агента");
+                    if let Some(what) = profile_context.as_deref().and_then(uncollectable) {
+                        return at(what);
                     }
                     if let Some(what) = uncollectable(&step.common.context) {
                         return at(what);
