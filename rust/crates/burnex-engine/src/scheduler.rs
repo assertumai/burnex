@@ -154,18 +154,22 @@ impl<'a> Scheduler<'_, 'a> {
         })
     }
 
-    fn job_entry(outcome: &Outcome) -> Value {
+    fn job_entry(&self, id: &str, outcome: &Outcome) -> Value {
         let mut entry = json!({ "status": outcome.status });
         if let Some(output) = outcome.output.as_ref().filter(|_| outcome.status == "success") {
             entry["output"] = output.clone();
+        }
+        // Данные публикуются по ходу работы и переживают её отказ.
+        if let Some(data) = self.engine.state().records.get(id).and_then(|record| record.get("data")).filter(|data| data.as_object().is_some_and(|data| !data.is_empty())) {
+            entry["data"] = data.clone();
         }
         entry
     }
 
     fn condition_scope(&self, job: Option<&str>) -> Value {
-        let mut jobs: Map<String, Value> = self.settled.iter().map(|(id, outcome)| (id.clone(), Self::job_entry(outcome))).collect();
+        let mut jobs: Map<String, Value> = self.settled.iter().map(|(id, outcome)| (id.clone(), self.job_entry(id, outcome))).collect();
         if let Some(index) = job.and_then(|job| self.active_loop(job)) {
-            jobs.extend(self.loops[index].pass_outcomes.iter().map(|(id, outcome)| (id.clone(), Self::job_entry(outcome))));
+            jobs.extend(self.loops[index].pass_outcomes.iter().map(|(id, outcome)| (id.clone(), self.job_entry(id, outcome))));
         }
         json!({ "inputs": self.engine.pipeline.inputs, "jobs": jobs, "run": { "id": self.engine.run_id, "dir": self.engine.run_dir.to_string_lossy() }, "env": {} })
     }
@@ -213,7 +217,7 @@ impl<'a> Scheduler<'_, 'a> {
     fn keeps_going(&self, index: usize) -> Result<bool> {
         let state = &self.loops[index];
         let Some(condition) = &state.def.condition else { return Ok(state.pass_outcomes.values().any(|outcome| outcome.status == "failed")) };
-        let jobs: Map<String, Value> = state.pass_outcomes.iter().map(|(id, outcome)| (id.clone(), Self::job_entry(outcome))).collect();
+        let jobs: Map<String, Value> = state.pass_outcomes.iter().map(|(id, outcome)| (id.clone(), self.job_entry(id, outcome))).collect();
         Self::holds(condition, &json!({ "jobs": jobs, "loop": { "id": state.def.id, "iteration": state.iteration, "max_iterations": state.def.max_iterations } }))
     }
 

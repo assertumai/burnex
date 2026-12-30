@@ -157,6 +157,38 @@ fn strength(mode: &str, tokens: f64, inline_threshold: f64) -> u8 {
     }
 }
 
+/// Пути материалов из файла записи пункта: `goal`, затем `details`.
+fn item_ref_paths(record: &str, workspace: &Path) -> Result<Vec<PathBuf>> {
+    let Some(value) = std::fs::read_to_string(workspace.join(record)).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
+        bail!("Запись item_refs не прочитана или не разобрана: {record}");
+    };
+    let Some(fields) = value.as_object() else { bail!("Запись item_refs не является JSON-объектом: {record}") };
+    let goal = match fields.get("goal") {
+        None => None,
+        Some(serde_json::Value::String(goal)) => Some(goal.as_str()),
+        Some(_) => bail!("Запись item_refs {record}: goal должен быть строкой"),
+    };
+    let details: Vec<&str> = match fields.get("details") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(items)) if items.iter().all(serde_json::Value::is_string) => items.iter().filter_map(serde_json::Value::as_str).collect(),
+        Some(_) => bail!("Запись item_refs {record}: details должен быть перечнем строк"),
+    };
+    goal.into_iter()
+        .chain(details)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            if Path::new(path).is_absolute() || path.split('/').any(|segment| segment == "..") {
+                bail!("Запись item_refs {record}: путь «{path}» абсолютный или выходит за корень сегментом ..");
+            }
+            let absolute = workspace.join(path);
+            if !absolute.is_file() {
+                bail!("Файл, названный записью item_refs, не найден: {path}");
+            }
+            Ok(absolute)
+        })
+        .collect()
+}
+
 pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<Assembled> {
     let mut items: Vec<Item> = Vec::new();
     let mut denied_keys: HashSet<PathBuf> = HashSet::new();
@@ -168,18 +200,22 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
     }
     for (origin, entries) in &sources.levels {
         for entry in *entries {
-            let (pattern, mode, required) = match entry {
+            let (paths, mode) = match entry {
                 ContextEntry::Text { text } => {
                     items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: None, content: text.clone(), tokens: estimate_tokens(text), pinned: true, inline: true });
                     continue;
                 }
-                ContextEntry::Path { path, mode, required } => (path, mode.as_str(), *required == Some(true)),
-                _ => bail!("запись контекста этого вида исполнитель не собирает"),
+                ContextEntry::Path { path: pattern, mode, required } => {
+                    let paths = expand(pattern, sources.workspace);
+                    if *required == Some(true) && paths.is_empty() {
+                        bail!("Обязательная запись контекста не дала ни одного файла: {pattern}");
+                    }
+                    (paths, mode.as_str())
+                }
+                // Каждый путь записи пункта идёт дальше, как файл записи `path`.
+                ContextEntry::ItemRefs { path, mode } => (item_ref_paths(path, sources.workspace)?, mode.as_str()),
+                ContextEntry::Knowledge { .. } => bail!("запись контекста этого вида исполнитель не собирает"),
             };
-            let paths = expand(pattern, sources.workspace);
-            if required && paths.is_empty() {
-                bail!("Обязательная запись контекста не дала ни одного файла: {pattern}");
-            }
             for path in paths {
                 // Путь вне рабочего дерева называется как есть.
                 let relative = path.strip_prefix(sources.workspace).ok().filter(|rest| !rest.as_os_str().is_empty()).map_or_else(|| path.to_string_lossy().into_owned(), |rest| rest.to_string_lossy().replace('\\', "/"));

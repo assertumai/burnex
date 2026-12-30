@@ -230,6 +230,8 @@ impl Engine<'_> {
         let Some(anchor) = restored else { return Ok(false) };
         self.event(json!({ "kind": "tree.restored", "anchor": anchor, "path": cwd.to_string_lossy() }))?;
         atomic_write(&job_dir.join("outputs.env"), "")?;
+        // Данные упавшей попытки до потребителей не доходят.
+        drop(std::fs::remove_file(job_dir.join("data.json")));
         self.update_record(&job.id, |record| {
             if let Some(fields) = record.as_object_mut() {
                 for key in ["data", "outputs", "iterations"] {

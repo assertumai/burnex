@@ -121,9 +121,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         if job.session_group.is_some() || job.lane.is_some() {
             return at("группы сессий и дорожки");
         }
-        if !job.data.is_empty() {
-            return at("данные работы (data)");
-        }
         let checks = job.until.iter().flat_map(|until| &until.check).map(|predicate| (predicate, format!("работа {}", job.id)));
         let expects = job.steps.iter().flat_map(|step| step.common.expect.iter().map(move |predicate| (predicate, format!("шаг {}/{}", job.id, step.common.id))));
         if let Some((predicate, place)) = checks.chain(expects).find(|(predicate, _)| !step::supported_predicate(predicate)) {
@@ -215,7 +212,7 @@ fn uncollectable(entries: &[burnex_document::model::ContextEntry]) -> Option<&'s
         ContextEntry::Path { path, .. } if path.contains(['[', '{']) => Some("шаблон контекста со скобками"),
         ContextEntry::Path { .. } => None,
         ContextEntry::Knowledge { .. } => Some("запись знания в контексте"),
-        ContextEntry::ItemRefs { .. } => Some("запись item_refs в контексте"),
+        ContextEntry::ItemRefs { .. } => None,
     })
 }
 
@@ -505,6 +502,7 @@ impl<'a> Engine<'a> {
         let previous = self.with_trees(|trees, _| members.iter().filter_map(|id| trees.completed.shift_remove(*id).map(|done| ((*id).clone(), done))).collect())?;
         self.state().loops.entry(def.id.clone()).or_default().previous = previous;
         for id in members {
+            drop(fs::remove_file(self.job_dir(id).join("data.json")));
             let outputs = self.job_dir(id).join("outputs.env");
             if outputs.exists() {
                 atomic_write(&outputs, "")?;

@@ -403,6 +403,8 @@ impl Engine<'_> {
             }
             Err(violation) => Some(violation),
         };
+        // Данные работы пишет её шаг (`burnex data`), в запись работы их складывает исполнитель — только объявленные ключи.
+        let violation = [self.fold_job_data(run), violation].into_iter().flatten().reduce(|left, right| format!("{left}; {right}"));
         atomic_write(&step_dir.join("step.json"), &document(&record))?;
         steps.push(record);
         // Файл выхода скрипт пишет сам; остальным видам его пишет исполнитель.
@@ -478,6 +480,20 @@ impl Engine<'_> {
     }
 
     /// Попытки командного шага.
+    /// Сложить `data.json` работы в её запись. Необъявленный ключ — файл написан в обход команды: причина отказа работы.
+    fn fold_job_data(&self, run: &JobRun) -> Option<String> {
+        let job = run.job;
+        let raw: Map<String, Value> = fs::read_to_string(run.job_dir.join("data.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let key_fits = |key: &str| !key.is_empty() && key.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_' || sign == '-');
+        let (data, rejected): (Vec<_>, Vec<_>) = raw.into_iter().filter(|(key, value)| value.is_string() && key_fits(key)).partition(|(key, _)| job.data.contains(key));
+        if !data.is_empty() {
+            self.state().records.get_mut(&job.id).map(|record| record["data"] = Value::Object(data.into_iter().collect()));
+        }
+        let (key, _) = rejected.first()?;
+        let declared = if job.data.is_empty() { "объявленный состав пуст".to_string() } else { format!("объявлены {}", job.data.join(", ")) };
+        Some(format!("работа {} не объявляла ключ данных «{key}»: {declared}", job.id))
+    }
+
     fn perform_run(&self, place: &Place) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let common = &step.common;
