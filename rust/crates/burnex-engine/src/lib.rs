@@ -96,7 +96,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     let cost_declared = costly(&pipeline.budget) || pipeline.loops.iter().any(|item| item.cost_micro_usd.is_some()) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)));
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents {
-        if let Some(what) = uncollectable(&pipeline.context) {
+        if let Some(what) = uncollectable(&pipeline.context, false) {
             return Some(format!("{what} (контекст пайплайна)"));
         }
         if limited(&pipeline.budget) {
@@ -106,7 +106,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     for job in &pipeline.jobs {
         let at = |what: &str| Some(format!("{what} (работа {})", job.id));
         let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
-        if let Some(what) = uncollectable(&job.context).filter(|_| agentic) {
+        if let Some(what) = uncollectable(&job.context, true).filter(|_| agentic) {
             return at(what);
         }
         if agentic && limited(&job.budget) {
@@ -154,10 +154,10 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     if mcp.as_ref().is_some_and(|servers| !servers.is_empty() && !(backend.mcp && matches!(agent.as_str(), "claude" | "codex"))) {
                         return at(&format!("серверы MCP шага агента у бэкенда {agent}"));
                     }
-                    if let Some(what) = profile_context.as_deref().and_then(uncollectable) {
+                    if let Some(what) = profile_context.as_deref().and_then(|entries| uncollectable(entries, false)) {
                         return at(what);
                     }
-                    if let Some(what) = uncollectable(&step.common.context) {
+                    if let Some(what) = uncollectable(&step.common.context, true) {
                         return at(what);
                     }
                     if limited(&step.common.budget) {
@@ -199,12 +199,24 @@ pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
     since.elapsed().saturating_sub(slept).as_millis() as u64
 }
 
-/// Запись контекста, которую исполнитель не собирает: знание, `item_refs`, шаблон со скобками.
-fn uncollectable(entries: &[burnex_document::model::ContextEntry]) -> Option<&'static str> {
+/// Путь без отложенных подстановок `${…}`: к сборке контекста работы и шага они уже раскрыты.
+fn without_late(path: &str) -> String {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        rest = rest[start..].find('}').map_or("", |end| &rest[start + end + 1..]);
+    }
+    out + rest
+}
+
+/// Запись контекста, которую исполнитель не собирает: знание и шаблон путей со скобками
+/// (перечисление `{a,b}` и класс `[…]`). `late` — уровень работы или шага, где подстановки раскрываются до сборки.
+fn uncollectable(entries: &[burnex_document::model::ContextEntry], late: bool) -> Option<&'static str> {
     use burnex_document::model::ContextEntry;
     entries.iter().find_map(|entry| match entry {
         ContextEntry::Text { .. } => None,
-        ContextEntry::Path { path, .. } if path.contains(['[', '{']) => Some("шаблон контекста со скобками"),
+        ContextEntry::Path { path, .. } if Some(if late { without_late(path) } else { path.clone() }).is_some_and(|path| context::is_pattern(&path) && path.contains(['[', '{'])) => Some("шаблон контекста со скобками"),
         ContextEntry::Path { .. } => None,
         ContextEntry::Knowledge { .. } => Some("запись знания в контексте"),
         ContextEntry::ItemRefs { .. } => None,

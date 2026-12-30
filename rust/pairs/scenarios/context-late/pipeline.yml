@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: context-late
+jobs:
+  prepare:
+    steps:
+      - id: write
+        run: [sh, -c, 'mkdir -p "$1/notes" && echo "заметка прогона" > "$1/note.md" && echo "первая" > "$1/notes/a.md" && echo "вторая" > "$1/notes/b.md" && echo "не текст" > "$1/notes/c.txt"', sh, "${run.dir}"]
+  ask:
+    needs: [prepare]
+    context:
+      - path: ${run.dir}/note.md
+      - path: "${run.dir}/notes/*.md"
+    steps:
+      - id: first
+        prompt: Вопрос с контекстом прогона.
+      - id: second
+        prompt: Вопрос с файлом, которого нет.
+        context:
+          - path: ${run.dir}/missing.md
