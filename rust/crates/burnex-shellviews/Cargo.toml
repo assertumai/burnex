@@ -1,0 +1,16 @@
+[package]
+name = "burnex-shellviews"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+# float_roundtrip: отпечаток файла (`mtimeMs`) из тела запроса обязан читаться ровно тем же числом, что в Node.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

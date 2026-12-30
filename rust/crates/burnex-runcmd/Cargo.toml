@@ -1,0 +1,14 @@
+[package]
+name = "burnex-runcmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+indexmap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

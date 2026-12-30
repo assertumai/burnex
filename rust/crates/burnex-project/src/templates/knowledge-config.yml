@@ -1,0 +1,8 @@
+version: 1
+kind: config
+
+project:
+  knowledge:
+    provider: fs
+    dir: knowledge
+    rules: .burnex/prompts/knowledge-rules.md

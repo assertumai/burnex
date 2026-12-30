@@ -1,0 +1,19 @@
+[package]
+name = "burnex-backlog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Очередь задач Burnex: разбор и правка backlog.md, команда backlog, модели экранов очереди"
+
+[dependencies]
+anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+indexmap.workspace = true
+libc = "0.2"
+serde_json.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

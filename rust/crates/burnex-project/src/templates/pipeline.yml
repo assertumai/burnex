@@ -1,0 +1,17 @@
+version: 1
+kind: pipeline
+name: example
+
+jobs:
+  build:
+    description: Командный шаг, показывающий структуру файла
+    steps:
+      - id: check
+        run: [echo, ok]
+        expect:
+          - exit_code: 0
+
+  example:
+    description: Работа, вынесенная в отдельный файл через uses
+    needs: [build]
+    uses: .burnex/jobs/example.yml

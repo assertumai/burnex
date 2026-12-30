@@ -30,7 +30,7 @@ pub struct Place {
 }
 
 impl Place {
-    fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
+    pub(crate) fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
         resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: self.user_home.clone(), global_path: Some(self.burnex_home.join("config.yml")), ..ResolveOptions::default() })
     }
 }

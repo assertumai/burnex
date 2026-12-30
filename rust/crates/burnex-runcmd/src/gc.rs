@@ -1,0 +1,246 @@
+//! `burnex gc --older-than <срок>` — снять содержимое старых прогонов, оставив
+//! `run.json`, `status.json` и `usage.json`. Перенос `commands/gc.ts` и уборки
+//! из `run/cleanup.ts` (`cleanupRun`).
+//!
+//! Отчёт без ключей и цель `--stats` читают и пишут хранилище расхода
+//! (`usage.sqlite`) — их ведёт движок.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use burnex_base::units::{Amount, format_bytes, parse_duration};
+use burnex_document::paths::{relative, resolve};
+use burnex_journal::clock::{iso, now_ms, parse_iso};
+use burnex_journal::{RunPaths, list_runs, project_key, short_run_id};
+use indexmap::IndexMap;
+
+use crate::args::Parsed;
+use crate::git::git;
+use crate::{Call, Halt, Outcome, Output, Refusal, manifest_of, status_of};
+
+/// Размер каталога в байтах; ссылки не считаются, отсутствующий путь — 0.
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else { return 0 };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            total += dir_size(&entry.path());
+        } else {
+            total += fs::metadata(entry.path()).map_or(0, |meta| meta.len());
+        }
+    }
+    total
+}
+
+struct Candidate {
+    run_id: String,
+    paths: RunPaths,
+    /// Возраст в мс; `None` — момент прогона не разбирается.
+    age_ms: Option<i64>,
+    size: u64,
+}
+
+/// Время каталога прогона — опора для возраста, когда журнал не читается.
+fn dir_time(path: &Path, now: i64) -> String {
+    let modified = fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    iso(modified.map_or(now, |since| (since.as_secs_f64() * 1000.0).round() as i64))
+}
+
+fn candidate(paths: RunPaths, run_id: &str, now: i64) -> Candidate {
+    let moment = manifest_of(&paths).ok().map(|manifest| manifest.finished_at.unwrap_or(manifest.started_at)).unwrap_or_else(|| dir_time(&paths.dir, now));
+    Candidate { run_id: run_id.to_string(), age_ms: parse_iso(&moment).map(|at| (now - at).max(0)), size: dir_size(&paths.dir), paths }
+}
+
+fn inside(path: &str, dir: &str) -> bool {
+    path == dir || path.starts_with(&format!("{dir}/"))
+}
+
+/// Каталоги, которые уборка прогона обязана оставить: путь → перенявший их прогон.
+/// Владелец — последний перенявший из тех, что ещё есть на диске.
+fn adopted_directories(runs_root: &Path, key: &str, run_id: &str) -> IndexMap<String, String> {
+    let mut adoptions = Vec::new();
+    for other in list_runs(runs_root, key) {
+        let Ok(status) = status_of(&RunPaths::new(runs_root, key, &other)) else { continue };
+        for workspace in status.jobs.into_iter().filter_map(|job| job.workspace) {
+            if let Some(from) = workspace.adopted_from {
+                adoptions.push((other.clone(), workspace.path, from));
+            }
+        }
+    }
+    let mut preserved = IndexMap::new();
+    for (owner, path, _) in &adoptions {
+        // Свой каталог прогон снимает сам; перехваченный следующим звеном цепочки ему уже не принадлежит.
+        if owner == run_id || adoptions.iter().any(|(_, _, from)| from == owner) || !Path::new(path).exists() {
+            continue;
+        }
+        preserved.entry(path.clone()).or_insert_with(|| owner.clone());
+    }
+    preserved
+}
+
+fn is_preserved(path: &str, preserved: &IndexMap<String, String>) -> bool {
+    preserved.keys().any(|kept| inside(path, kept))
+}
+
+fn remove_all(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(_) => Ok(()),
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+    }
+}
+
+/// Снять содержимое каталога, кроме перенятых путей и дороги к ним.
+fn remove_contents_except(dir: &Path, preserved: &IndexMap<String, String>) -> std::io::Result<()> {
+    let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let full = entry.path();
+        let text = full.to_string_lossy().into_owned();
+        if is_preserved(&text, preserved) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && preserved.keys().any(|kept| kept.starts_with(&format!("{text}/"))) {
+            remove_contents_except(&full, preserved)?;
+            continue;
+        }
+        remove_all(&full)?;
+    }
+    Ok(())
+}
+
+/// Путь с разрешёнными ссылками; несуществующий хвост остаётся как есть.
+fn canonical_path(path: &str) -> PathBuf {
+    let absolute = PathBuf::from(resolve("/", path));
+    let mut tail = Vec::new();
+    let mut head = absolute.clone();
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            return tail.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        let (Some(parent), Some(name)) = (head.parent().map(Path::to_path_buf), head.file_name().map(|name| name.to_os_string())) else { return absolute };
+        tail.push(name);
+        head = parent;
+    }
+}
+
+/// Снять рабочее дерево git вместе с его учётной записью. Ошибка — запись могла остаться.
+fn remove_worktree(repo_dir: &str, path: &str, run_dir: &str) -> Result<(), String> {
+    let from_run = relative(run_dir, path);
+    if from_run.is_empty() || from_run.starts_with("..") {
+        return Err(format!("Путь рабочего дерева лежит вне директории прогона: {path}"));
+    }
+    if git(Path::new(repo_dir), &["worktree", "remove", "--force", path]).is_ok() {
+        return Ok(());
+    }
+    // Резервный путь: каталог снимается средствами файловой системы, запись — вручную.
+    remove_all(Path::new(path)).map_err(|error| error.to_string())?;
+    let Ok(common) = git(Path::new(repo_dir), &["rev-parse", "--git-common-dir"]) else {
+        return Err(format!("репозиторий {repo_dir} не отвечает, запись могла остаться"));
+    };
+    let records = PathBuf::from(resolve(&resolve(repo_dir, common.trim()), "worktrees"));
+    let wanted = canonical_path(path);
+    for entry in fs::read_dir(records).into_iter().flatten().flatten() {
+        let Ok(gitdir) = fs::read_to_string(entry.path().join("gitdir")) else { continue };
+        // `gitdir` записи указывает на файл `.git` самого рабочего дерева.
+        if Path::new(gitdir.trim()).parent().is_some_and(|dir| canonical_path(&dir.to_string_lossy()) == wanted) {
+            remove_all(&entry.path()).map_err(|error| error.to_string())?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Рабочие деревья, заведённые прогоном: части раньше корня, по записи на путь.
+fn run_worktrees(paths: &RunPaths, runs_root: &Path, key: &str) -> Vec<(String, String, String)> {
+    let project_root = manifest_of(paths).ok().map(|manifest| manifest.project_root);
+    let jobs = status_of(paths).map(|status| status.jobs).unwrap_or_default();
+    let own = paths.dir.to_string_lossy().into_owned();
+    let mut by_path: IndexMap<String, (String, String)> = IndexMap::new();
+    for workspace in jobs.into_iter().filter_map(|job| job.workspace).filter(|workspace| workspace.mode == "worktree") {
+        // Перенятый каталог лежит в директории прогона, который его завёл.
+        let run_dir = match workspace.adopted_from {
+            None => own.clone(),
+            Some(_) => list_runs(runs_root, key).into_iter().map(|run| RunPaths::new(runs_root, key, &run).dir.to_string_lossy().into_owned()).find(|dir| inside(&workspace.path, dir)).unwrap_or_else(|| own.clone()),
+        };
+        for part in workspace.nested.iter().flatten().rev() {
+            by_path.insert(burnex_document::paths::join(&[&workspace.path, &part.dir]), (part.repo.clone(), run_dir.clone()));
+        }
+        if let Some(root) = &project_root {
+            by_path.insert(workspace.path.clone(), (root.clone(), run_dir.clone()));
+        }
+    }
+    by_path.into_iter().map(|(path, (repo, run_dir))| (repo, path, run_dir)).collect()
+}
+
+/// Итог уборки одного прогона: неснятые записи деревьев и сохранённые каталоги.
+struct Cleanup {
+    unresolved: Vec<String>,
+    preserved: IndexMap<String, String>,
+}
+
+/// Удалить всё содержимое прогона, кроме минимума, переживающего уборку.
+fn cleanup_run(paths: &RunPaths, runs_root: &Path, key: &str, run_id: &str) -> Outcome<Cleanup> {
+    let preserved = adopted_directories(runs_root, key, run_id);
+    let mut unresolved = Vec::new();
+    for (repo, path, run_dir) in run_worktrees(paths, runs_root, key) {
+        if is_preserved(&path, &preserved) {
+            continue;
+        }
+        if let Err(reason) = remove_worktree(&repo, &path, &run_dir) {
+            unresolved.push(format!("{path}: {reason}"));
+        }
+    }
+    for name in ["pipeline.lock.yml", "events.ndjson", "merge-events.jsonl", "artifacts", "jobs", "workspace", "anchors", "engine", "decisions"] {
+        let target = paths.dir.join(name);
+        if name == "workspace" && !preserved.is_empty() {
+            remove_contents_except(&target, &preserved)?;
+        } else {
+            remove_all(&target)?;
+        }
+    }
+    Ok(Cleanup { unresolved, preserved })
+}
+
+pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
+    let place = call.place()?;
+    let stats = args.on("stats");
+    if !stats && (args.on("failed") || args.text("project").is_some()) {
+        return Err(Refusal::new("--failed и --project снимают записи хранилища расхода и действуют только вместе с --stats")
+            .hint("За один вызов gc снимает либо файлы (--older-than), либо записи (--stats) — не то и другое сразу")
+            .into());
+    }
+    let Some(older_than) = args.text("older-than").filter(|_| !stats) else { return Err(Halt::Delegate) };
+
+    let key = project_key(&place.project_root);
+    let now = now_ms();
+    let candidates: Vec<Candidate> = list_runs(&place.runs_root, &key).iter().map(|run_id| candidate(RunPaths::new(&place.runs_root, &key, run_id), run_id, now)).collect();
+    if candidates.is_empty() {
+        output.out("прогонов ещё не было, убирать нечего");
+        return Ok(0);
+    }
+    let threshold = parse_duration(Amount::Text(older_than), Some("--older-than")).map_err(Refusal::from)?;
+    let selected: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.age_ms.is_some_and(|age| age as f64 >= threshold)).collect();
+    if selected.is_empty() {
+        output.out("нет прогонов старше указанного порога");
+        return Ok(0);
+    }
+
+    let mut freed = 0;
+    for candidate in &selected {
+        let result = cleanup_run(&candidate.paths, &place.runs_root, &key, &candidate.run_id)?;
+        freed += candidate.size;
+        output.out(format!("удалён: {} ({})", short_run_id(&candidate.run_id), format_bytes(candidate.size as f64)));
+        for item in &result.unresolved {
+            output.out(format!("  не снята запись рабочего дерева: {item}"));
+        }
+        for (path, adopted_by) in &result.preserved {
+            output.out(format!("  каталог сохранён ради продолжения прогоном {}: {path}", short_run_id(adopted_by)));
+        }
+    }
+    output.out(format!("освобождено: {}, прогонов {}", format_bytes(freed as f64), selected.len()));
+    Ok(0)
+}

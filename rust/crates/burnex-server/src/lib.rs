@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 pub mod decide;
 pub mod schedule;
+mod shell;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -438,7 +439,8 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
         .route("/packages/{name}", delete(remove_package))
         .route("/packages/{name}/enable", post(enable_package))
         .layer(middleware::from_fn_with_state(app.clone(), guard_kernel));
-    Ok(Router::new()
+    let screens = shell::PATHS.iter().fold(Router::new(), |router, path| router.route(path, any(shell::screen)));
+    Ok(screens
         .nest("/api/kernel", kernel_routes)
         .route("/api/packages/{*parts}", any(package_endpoint))
         .route("/api/schedule", get(schedule_screen).fallback(forward_any))

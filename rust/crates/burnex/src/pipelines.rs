@@ -47,6 +47,24 @@ impl Builtin for Pipelines {
         {
             return Ok(code);
         }
+        // Команды над готовыми прогонами: крейт сам отдаёт движку вызов, который не умеет закончить.
+        if matches!(command, "decide" | "diff" | "apply" | "gc" | "assert-clean" | "data" | "render")
+            && let Some(code) = burnex_runcmd::run(command, args, &std::env::current_dir()?, &kernel.paths.home)?
+        {
+            return Ok(code);
+        }
+        let cwd = std::env::current_dir()?;
+        let ported = match command {
+            "backlog" => burnex_backlog::run(args, &cwd, &kernel.paths.home)?,
+            "knowledge" => burnex_knowledge::run_knowledge(args, &cwd, &kernel.paths.home)?,
+            "propose" => burnex_knowledge::run_propose(args, &cwd, &kernel.paths.home)?,
+            "merge-lanes" => burnex_lanes::run(args, &cwd, &kernel.paths.home)?,
+            "init" | "project" => burnex_project::run(command, args, &cwd, &kernel.paths.home)?,
+            _ => None,
+        };
+        if let Some(code) = ported {
+            return Ok(code);
+        }
         let Some(bin) = &self.node_bin else {
             bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
         };

@@ -6,13 +6,18 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+burnex-backlog = { path = "../burnex-backlog" }
 burnex-base = { path = "../burnex-base" }
 burnex-document = { path = "../burnex-document" }
 burnex-engine = { path = "../burnex-engine" }
 burnex-journal = { path = "../burnex-journal" }
 burnex-kernel = { path = "../burnex-kernel" }
+burnex-lanes = { path = "../burnex-lanes" }
+burnex-knowledge = { path = "../burnex-knowledge" }
 burnex-manifest = { path = "../burnex-manifest" }
 burnex-marketplace = { path = "../burnex-marketplace" }
+burnex-project = { path = "../burnex-project" }
+burnex-runcmd = { path = "../burnex-runcmd" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 burnex-server = { path = "../burnex-server" }
 rpassword.workspace = true

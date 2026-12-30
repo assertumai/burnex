@@ -1,0 +1,19 @@
+[package]
+name = "burnex-views"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+indexmap.workspace = true
+libc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error = "0.1"
+
+[dev-dependencies]
+tempfile.workspace = true
