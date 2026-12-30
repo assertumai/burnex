@@ -1,0 +1,11 @@
+//! Схемы документов пакета. Здесь только разбор и проверка: ни файлов, ни сети.
+
+mod package;
+
+pub use package::{Kind, Limits, Needs, PackageManifest, Parts, Permissions, Requires, KERNEL_WORDS, RESERVED_NAMES};
+
+/// Имя пакета, подключения и части: строчные латинские буквы, цифры и дефисы.
+pub fn is_slug(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
