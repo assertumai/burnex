@@ -1,0 +1,13 @@
+version: 1
+kind: review-strategy
+name: broken
+mode: defend
+reviewers:
+  - id: alpha
+    agent: claude
+    focus: НАХОДКА-СПОР
+defender:
+  agent: claude
+  prompt: СЛОМАЙ-ЗАЩИТУ
+aggregator:
+  agent: claude

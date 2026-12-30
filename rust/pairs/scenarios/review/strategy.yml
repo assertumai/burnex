@@ -1,0 +1,16 @@
+version: 1
+kind: review-strategy
+name: strategy
+reviewers:
+  - id: alpha
+    agent: claude
+    model: opus
+    focus: НАХОДКА-ПЕРВАЯ и НАХОДКА-ВТОРАЯ
+  - id: beta
+    agent: claude
+    focus: РАЗ-КРИВО, находок нет
+  - id: gamma
+    agent: claude
+aggregator:
+  agent: claude
+  prompt: Вердикт approve, если спорного нет.

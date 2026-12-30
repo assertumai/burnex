@@ -185,6 +185,14 @@ fn typed(group: &str, rules: &Map<String, Value>, value: &Value, path: &str, out
                     check(inner, item, &format!("{path}/{index}"), out);
                 }
             }
+            // Ни один элемент не подошёл — названы замечания к каждому и само слово; подошёл хоть один — тихо.
+            if let Some(inner) = rules.get("contains") {
+                let misses: Vec<Vec<Remark>> = items.iter().enumerate().map(|(index, item)| at(inner, item, &format!("{path}/{index}"))).collect();
+                if !misses.iter().any(Vec::is_empty) {
+                    out.extend(misses.into_iter().flatten());
+                    out.push(Remark { path: path.to_string(), message: "must contain at least 1 valid item(s)".to_string() });
+                }
+            }
         }
         ("object", Value::Object(fields)) => {
             for name in rules.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|name| !fields.contains_key(*name)) {

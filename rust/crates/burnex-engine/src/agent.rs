@@ -309,9 +309,38 @@ fn plan_attempt(attempt: u32, attempts: &Attempts) -> (bool, Option<&str>) {
     (step.include_failure, step.model.as_deref())
 }
 
+/// Имя диалога в прогоне. Пространство сессий — работа, её проход, попытка и итерация:
+/// новый круг начинает диалог заново.
+pub(crate) fn session_alias(run: &crate::job::JobRun, agent: &str, session: &str) -> String {
+    let pass = run.pass.map_or_else(String::new, |pass| format!("p{}.", pass.iteration));
+    let job_attempt = run.attempt.map_or_else(String::new, |attempt| format!("{attempt}."));
+    format!("{}#{pass}{job_attempt}{}/{agent}/{session}", run.job.id, run.iteration.unwrap_or(1))
+}
+
 impl Engine<'_> {
+    /// Забыть диалог: следующий вызов псевдонима начнёт его заново, с полным контекстом.
+    pub(crate) fn forget_session(&self, alias: &str) {
+        let mut state = self.state();
+        state.sessions.started.remove(alias);
+        let profile = format!("{alias}\0");
+        state.context_sent.retain(|sent| sent != alias && !sent.starts_with(&profile));
+    }
+
+    /// Посадить под псевдоним готовый диалог: вызовы псевдонима продолжат его, контекст он уже получил.
+    pub(crate) fn seed_session(&self, alias: &str, id: &str) {
+        let mut state = self.state();
+        state.sessions.started.insert(alias.to_string(), id.to_string());
+        state.context_sent.insert(alias.to_string());
+    }
+
     /// Попытки шага агента.
     pub(crate) fn perform_agent(&self, place: &Place) -> Result<Performed> {
+        self.perform_call(place, None)
+    }
+
+    /// Попытки вызова агента: сам шаг агента либо участник шага `review` или `discuss` —
+    /// его расход ложится под тот же шаг отдельной записью.
+    pub(crate) fn perform_call(&self, place: &Place, participant: Option<&str>) -> Result<Performed> {
         let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, mcp, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
@@ -328,10 +357,7 @@ impl Engine<'_> {
         if let Some((_, Some(cut))) = &iteration_note {
             self.event(json!({ "kind": "context.note_truncated", "job": job_id, "step": step_id, "original_tokens": Num(cut.original_tokens), "final_tokens": Num(cut.final_tokens) }))?;
         }
-        // Пространство сессий — работа, её проход, попытка и итерация: новый круг начинает диалог заново.
-        let pass = run.pass.map_or_else(String::new, |pass| format!("p{}.", pass.iteration));
-        let job_attempt = run.attempt.map_or_else(String::new, |attempt| format!("{attempt}."));
-        let alias = format!("{job_id}#{pass}{job_attempt}{}/{agent}/{session}", run.iteration.unwrap_or(1));
+        let alias = session_alias(run, agent, session);
         // Итерации `until` движок не разводит: расход шага новой итерации замещает расход прошлой.
         let round = run.pass.map_or(0, |pass| pass.iteration) * 100_000;
         let scratch = run.job_dir.join("scratch");
@@ -441,7 +467,7 @@ impl Engine<'_> {
                 }
                 stream.usage.wallclock_ms = clock.elapsed().as_millis() as f64;
                 let usage = stream.usage.document(&self.prices);
-                self.state().usage.record((job_id, step_id), run.attempt, number, round, &usage, weight);
+                self.state().usage.record((job_id, step_id, participant), run.attempt, number, round, &usage, weight);
                 usage
             };
             // Поток читается по мере прихода: расход, перешедший потолок, обрывает попытку.

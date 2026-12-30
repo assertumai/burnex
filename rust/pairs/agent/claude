@@ -10,6 +10,18 @@
 //   ДАЙ-JSON — ответ кончается блоком json по схеме; КРИВОЙ-JSON — JSON без блока, схему не проходит;
 //   ДОЛГО  — после записей потока агент ждёт три секунды: его успевают оборвать по потолку расхода;
 //   ПОСЛЕ  — выдав итог, агент не выходит ещё три секунды: оборванный по итогу, он всегда снят сигналом.
+// Участник шага review или discuss узнаёт свою роль по тексту запроса движка и отвечает JSON её формы
+// (блоком json в конце ответа). Слова роли действуют только в ней:
+//   ревьюер        — находка на каждое слово НАХОДКА-…; СОРВИСЬ — код 1; РАЗ-КРИВО — негодный JSON до разбора отказа;
+//   защитник       — по словам в блоке находки: ПРИМИ — accept, ПОТОМ-ПРИМИ — accept со второго раунда,
+//                    иначе dispute; СЛОМАЙ-ЗАЩИТУ — код 1;
+//   ответ ревьюера — СНИМИ — withdraw, ПОНИЗЬ — revise до minor, МОЛЧИ — ответа на находку нет, иначе maintain;
+//   агрегатор      — вердикт; АГРЕГАТОР-ЕЩЁ — негодный JSON до разбора отказа;
+//   участник обсуждения — предложение; СОРВИСЬ — код 1; возражения: blocking на каждое ВОЗРАЖЕНИЕ-…,
+//                    preference на каждое ПОЖЕЛАНИЕ-… черновика; в защите — СНИМИ, МОЛЧИ как у ревьюера;
+//   автор          — черновик, переносящий слова задания; ЧЕРНОВИК-КРИВО — негодная нумерация до разбора;
+//                    в защите — ПРИМИ, ПОТОМ-ПРИМИ как у защитника;
+//   агрегатор обсуждения — документ с полями движка.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -38,6 +50,9 @@ process.stdin.on('end', () => {
     lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', mcp_servers: servers }));
   }
   let text = `принято: ${first.trim()}${mcpConfig === undefined ? '' : ` | серверы ${mcpConfig}`}`;
+  // Роль участника review и discuss: ответ её формы.
+  const role = panelAnswer(prompt);
+  if (role !== undefined) text = role.fail ? text : `Ответ участника.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
   if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
   if (prompt.includes('ДАЙ-JSON')) text = 'Рассуждение {не json}.\n```json\n{"verdict": "ok", "score": 3}\n```';
   if (prompt.includes('КРИВОЙ-JSON')) text = 'Итог: {"verdict": 5, "inner": {"a": [1, 2]}}';
@@ -56,9 +71,103 @@ process.stdin.on('end', () => {
     Object.assign(result, { is_error: true, api_error_status: 429, result: 'usage limit reached' });
   }
   lines.push(JSON.stringify(result));
-  const exit = () => process.exit(prompt.includes('ОТКАЗ') ? 1 : 0);
+  const exit = () => process.exit(prompt.includes('ОТКАЗ') || role?.fail === true ? 1 : 0);
   const finish = () => process.stdout.write(`${JSON.stringify(result)}\n`, () => (prompt.includes('ПОСЛЕ') ? setTimeout(exit, 3000) : exit()));
   lines.pop();
   if (lines.length === 0) return finish();
   process.stdout.write(`${lines.join('\n')}\n`, () => (prompt.includes('ДОЛГО') ? setTimeout(finish, 3000) : finish()));
 });
+
+// Ответ участника шага review или discuss по тексту запроса; `undefined` — запрос не от такого шага.
+function panelAnswer(prompt) {
+  const words = (text, prefix) => text.match(new RegExp(`${prefix}-[А-ЯЁA-Z0-9-]+`, 'g')) ?? [];
+  const analysed = prompt.includes('Прошлая попытка не прошла');
+  // Открытые пункты хода: заголовок с id и слова его блока — до следующего заголовка или подписи.
+  const items = (section) => {
+    const at = prompt.lastIndexOf(section);
+    const found = [];
+    for (const line of (at === -1 ? '' : prompt.slice(at + section.length)).split('\n')) {
+      const head = /^#{3,4} ([A-Za-z0-9_-]+\.\d+)( |$)/.exec(line);
+      if (head !== null) found.push({ id: head[1], text: line });
+      else if (line.startsWith('## ') || line.startsWith('— ')) {
+        if (line.startsWith('## ')) break;
+        found.push(undefined);
+      } else if (found.length > 0 && found.at(-1) !== undefined) found.at(-1).text += `\n${line}`;
+    }
+    return found.filter((item) => item !== undefined);
+  };
+  const round = Number(/ — раунд (\d+)/.exec(prompt)?.[1] ?? 1);
+  const marks = (text) => (text.match(/[А-ЯЁ]{2,}(?:-[А-ЯЁ]{2,})*/g) ?? []).join(' ');
+  const accepts = (text) => (text.includes('ПОТОМ-ПРИМИ') ? round >= 2 : text.includes('ПРИМИ'));
+
+  if (prompt.includes('Ты — агрегатор ревью')) {
+    if (prompt.includes('АГРЕГАТОР-ЕЩЁ') && !analysed) return { answer: { verdict: 5 } };
+    return { answer: { verdict: prompt.includes('contested — спор не разрешён') ? 'request_changes' : 'approve', notes: `находок ${words(prompt, 'НАХОДКА').length}` } };
+  }
+  if (prompt.includes('## Защита на ревью — раунд')) {
+    if (prompt.includes('СЛОМАЙ-ЗАЩИТУ')) return { fail: true };
+    const open = items(round === 1 ? '## Находки ревьюеров' : '## Ответы ревьюеров');
+    return { answer: { text: `довод защиты, раунд ${round}`, responses: open.map((item) => ({ finding: item.id, stance: accepts(item.text) ? 'accept' : 'dispute', text: `довод по ${item.id}`, evidence: null })) } };
+  }
+  if (prompt.includes('## Защита находок — раунд')) {
+    const open = items('## Открытые находки и ответ защитника').filter((item) => !item.text.includes('МОЛЧИ'));
+    return {
+      answer: {
+        text: `ответ ревьюера, раунд ${round}`,
+        responses: open.map((item) => {
+          const stance = item.text.includes('СНИМИ') ? 'withdraw' : item.text.includes('ПОНИЗЬ') ? 'revise' : 'maintain';
+          return { finding: item.id, stance, text: `ответ по ${item.id}: ${marks(item.text.split('\n')[0])}`, severity: stance === 'revise' ? 'minor' : null };
+        }),
+      },
+    };
+  }
+  if (prompt.includes('Ты — один из независимых ревьюеров')) {
+    if (prompt.includes('СОРВИСЬ')) return { fail: true };
+    if (prompt.includes('РАЗ-КРИВО') && !analysed) return { answer: { summary: 5 } };
+    return { answer: { summary: 'итог ревью', findings: words(prompt, 'НАХОДКА').map((title) => ({ severity: 'major', title, location: null, detail: 'подробность', suggestion: null })) } };
+  }
+
+  if (prompt.includes('Ты — агрегатор. Собери итоговый документ')) {
+    const agreed = !prompt.includes('contested — спор не разрешён');
+    return { answer: { title: 'итог обсуждения', agreed, unresolved: agreed ? [] : [{ decision: 'd1', reason: 'спор не разрешён' }], changed_by_aggregator: [] } };
+  }
+  if (prompt.includes('## Защита черновика — раунд')) {
+    if (prompt.includes('Автор ответил на твои возражения')) {
+      const open = items('## Твои возражения и ответ автора').filter((item) => !item.text.includes('МОЛЧИ'));
+      return { answer: { text: `ответ участника, раунд ${round}`, responses: open.map((item) => ({ finding: item.id, stance: item.text.includes('СНИМИ') ? 'withdraw' : 'maintain', text: `ответ по ${item.id}: ${marks(item.text.split('\n')[0])}` })) } };
+    }
+    const open = items(round === 1 ? '## Возражения участников' : '## Ответы участников');
+    return {
+      answer: {
+        text: `довод автора, раунд ${round}`,
+        responses: open.map((item) => {
+          const accept = accepts(item.text);
+          return { finding: item.id, stance: accept ? 'accept' : 'dispute', text: `довод по ${item.id}`, evidence: null, change: accept ? { choice: 'новый выбор', rationale: 'возражение верно' } : null };
+        }),
+      },
+    };
+  }
+  if (prompt.includes('Возражай против черновика по точкам')) {
+    const draft = prompt.slice(prompt.lastIndexOf('## Черновик автора'));
+    return {
+      answer: {
+        summary: 'итог возражений',
+        objections: [
+          ...words(draft, 'ВОЗРАЖЕНИЕ').map((title) => ({ target: 'd1', weight: 'blocking', title, breaks: 'сломается сборка', alternative: 'выбрать иначе' })),
+          ...words(draft, 'ПОЖЕЛАНИЕ').map((title) => ({ target: 'd1', weight: 'preference', title, breaks: null, alternative: null })),
+        ],
+      },
+    };
+  }
+  if (prompt.includes('Ты — автор. Своих предложений ты не подавал') || prompt.includes('## Прошлый черновик не прошёл проверку')) {
+    const fixed = prompt.includes('## Прошлый черновик не прошёл проверку');
+    const carried = [...new Set([...words(prompt, 'ВОЗРАЖЕНИЕ'), ...words(prompt, 'ПОЖЕЛАНИЕ')])].join(' ');
+    const id = prompt.includes('ЧЕРНОВИК-КРИВО') && !fixed ? 'd2' : 'd1';
+    return { answer: { summary: `черновик: ${fixed ? 'исправлен' : carried}`, decisions: [{ id, question: 'как делать', options: [{ by: 'author', summary: 'вариант автора' }], choice: 'выбор автора', rationale: 'так проще' }], diagrams: [], risks: [] } };
+  }
+  if (prompt.includes('Ты — один из участников, независимо предлагающих подход')) {
+    if (prompt.includes('СОРВИСЬ')) return { fail: true };
+    return { answer: { summary: 'суть предложения', approach: 'подход участника', decisions: [{ question: 'как делать', choice: 'просто', rationale: 'меньше сущностей' }], risks: ['риск'], diagrams: [] } };
+  }
+  return undefined;
+}

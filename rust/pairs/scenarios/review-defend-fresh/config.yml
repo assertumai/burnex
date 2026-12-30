@@ -1,0 +1,5 @@
+version: 1
+plugins:
+  - burnex/backends/copilot
+limits:
+  concurrency: 1

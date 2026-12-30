@@ -10,12 +10,15 @@ mod anchor;
 mod backend;
 mod context;
 mod decision;
+mod discuss;
 mod job;
 mod late;
 mod note;
+mod panel;
 mod prices;
 mod process;
 pub mod resume;
+mod review;
 mod scheduler;
 mod step;
 mod trees;
@@ -176,6 +179,18 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     }
                 }
                 StepBody::Script { .. } => {}
+                // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
+                StepBody::Review { .. } | StepBody::Discuss { .. } => {
+                    if let Some(what) = panel::unsupported(pipeline, job, step, config, cost_declared) {
+                        return at(&what);
+                    }
+                    if let Some(what) = [&pipeline.context, &job.context, &step.common.context].into_iter().find_map(|entries| uncollectable(entries)) {
+                        return at(what);
+                    }
+                    if limited(&pipeline.budget) || limited(&job.budget) || limited(&step.common.budget) {
+                        return at("ожидание сброса окна лимитов (on_exceed: wait)");
+                    }
+                }
                 other => return at(&format!("шаг вида {}", other.kind())),
             }
         }
@@ -296,6 +311,8 @@ pub(crate) struct State<'a> {
 
 pub(crate) struct Engine<'a> {
     pub pipeline: &'a Pipeline,
+    /// Раскрытый пайплайн целиком: происхождения выбора агентов участников.
+    pub expanded: &'a ExpandedPipeline,
     pub config: &'a Config,
     pub project_root: &'a Path,
     pub bin_path: &'a str,
@@ -607,6 +624,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let catalog_as_of = prices.as_of.clone();
     let engine = Engine {
         pipeline,
+        expanded,
         config: options.config,
         project_root: options.project_root,
         bin_path: options.bin_path,
@@ -631,11 +649,16 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut degraded: Vec<&str> = Vec::new();
     for job in pipeline.jobs.iter().filter(|job| job.session == "shared") {
         for step in &job.steps {
-            let StepBody::Agent { agent, .. } = &step.body else { continue };
-            let sessions = options.config.backends.get(agent).is_some_and(|config| backend::capabilities(agent, config).sessions);
-            if !sessions && !degraded.contains(&agent.as_str()) {
-                degraded.push(agent);
-                engine.event(json!({ "kind": "backend.degraded", "backend": agent, "capability": "sessions", "detail": "session: shared исполняется как per_step" }))?;
+            let agents: Vec<&str> = match &step.body {
+                StepBody::Agent { agent, .. } => vec![agent],
+                _ => panel::members(step).into_iter().map(|(_, who)| who.agent.as_str()).collect(),
+            };
+            for agent in agents {
+                let sessions = options.config.backends.get(agent).is_some_and(|config| backend::capabilities(agent, config).sessions);
+                if !sessions && !degraded.contains(&agent) {
+                    degraded.push(agent);
+                    engine.event(json!({ "kind": "backend.degraded", "backend": agent, "capability": "sessions", "detail": "session: shared исполняется как per_step" }))?;
+                }
             }
         }
     }

@@ -96,6 +96,8 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Option<bool> {
         r"^\.\S+$" => text.strip_prefix('.').is_some_and(|rest| !rest.is_empty() && !rest.chars().any(js_space)),
         "^[^.]+$" => !text.is_empty() && !text.contains('.'),
         r"^\$\{[^}]+\}$" => text.strip_prefix("${").and_then(|rest| rest.strip_suffix('}')).is_some_and(|inner| !inner.is_empty() && !inner.contains('}')),
+        // Id решений и диаграмм черновика шага `discuss`: буква и номер без ведущего нуля.
+        "^d[1-9][0-9]*$" | "^g[1-9][0-9]*$" => bytes.first() == pattern.as_bytes().get(1) && bytes.len() > 1 && bytes[1] != b'0' && bytes[1..].iter().all(u8::is_ascii_digit),
         _ => return None,
     })
 }

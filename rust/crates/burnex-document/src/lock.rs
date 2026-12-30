@@ -435,13 +435,72 @@ pub fn job_lock_hash(pipeline: &Pipeline, job: &Job, engine_root: &str) -> Strin
 /// `job_lock` — хеш определения работы, `backend_command` — команда бэкенда шага агента,
 /// `upstream` — выходы работ выше по графу, по порядку имён.
 pub fn step_key(job_lock: &str, job_id: &str, step: &Step, inputs: Option<&str>, backend_command: Option<&str>, upstream: &Value, engine_root: &str) -> String {
+    step_key_with(job_lock, job_id, step, inputs, &|_| backend_command.map(str::to_string), upstream, engine_root)
+}
+
+/// Ключ шага с командами бэкендов по имени: у шагов `review` и `discuss` в ключ входят
+/// команды всех участников.
+pub fn step_key_with(job_lock: &str, job_id: &str, step: &Step, inputs: Option<&str>, command_of: &dyn Fn(&str) -> Option<String>, upstream: &Value, engine_root: &str) -> String {
     let mut plain = serde_json::to_value(step).unwrap_or_default();
-    // Имя профиля — справочное поле: исполнения оно не меняет.
-    if let Some(fields) = plain.as_object_mut() {
+    // Имя профиля — справочное поле: исполнения оно не меняет. Слой и путь стратегии ревью — тоже;
+    // контекст локального профиля уже входит в отпечаток стратегии.
+    let nameless = |entry: &mut Value, review: bool| {
+        let Some(fields) = entry.as_object_mut() else { return };
         fields.shift_remove("profile");
+        if review && fields.get("localProfile") == Some(&Value::Bool(true)) {
+            fields.shift_remove("profileContext");
+            fields.shift_remove("profileContextFingerprint");
+        }
+    };
+    nameless(&mut plain, false);
+    if matches!(step.body, StepBody::Review { .. }) {
+        if let Some(strategy) = plain.get_mut("strategy").and_then(Value::as_object_mut) {
+            strategy.shift_remove("layer");
+            strategy.shift_remove("path");
+        }
+        plain.get_mut("reviewers").and_then(Value::as_array_mut).into_iter().flatten().for_each(|entry| nameless(entry, true));
+        for role in ["aggregator", "defender"] {
+            if let Some(entry) = plain.get_mut(role) {
+                nameless(entry, true);
+            }
+        }
     }
+    // У шага `discuss` происхождение стратегии входит в ключ целиком, в порядке Node: место стратегии, затем имя и отпечаток.
+    if matches!(step.body, StepBody::Discuss { .. })
+        && let Some(strategy) = plain.get_mut("strategy").and_then(Value::as_object_mut)
+    {
+        let mut ordered = Map::new();
+        for key in ["ref", "layer", "path", "name", "fingerprint"] {
+            if let Some(value) = strategy.shift_remove(key) {
+                ordered.insert(key.to_string(), value);
+            }
+        }
+        ordered.append(strategy);
+        *strategy = ordered;
+    }
+    let commands = |members: Vec<(&str, &str)>| -> Value {
+        if members.is_empty() {
+            return Value::Null;
+        }
+        serde_json::json!({ "commands": members.into_iter().map(|(id, agent)| (id.to_string(), serde_json::json!(command_of(agent)))).collect::<Map<String, Value>>() })
+    };
     let backend = match &step.body {
-        StepBody::Agent { agent, model, .. } => serde_json::json!({ "name": agent, "command": backend_command, "model": model }),
+        StepBody::Agent { agent, model, .. } => serde_json::json!({ "name": agent, "command": command_of(agent), "model": model }),
+        // Участники в порядке вызовов: ревьюеры, агрегатор, свежий защитник режима `defend`.
+        StepBody::Review { reviewers, aggregator: Some(aggregator), defender, mode, .. } => {
+            let mut members: Vec<(&str, &str)> = reviewers.iter().map(|entry| (entry.id.as_str(), entry.agent.as_str())).collect();
+            members.push(("aggregator", &aggregator.agent));
+            if let Some(defender) = defender.as_ref().filter(|_| mode == "defend") {
+                members.push(("defender", &defender.agent));
+            }
+            commands(members)
+        }
+        StepBody::Discuss { participants, author: Some(author), aggregator: Some(aggregator), .. } => {
+            let mut members: Vec<(&str, &str)> = participants.iter().map(|entry| (entry.id.as_str(), entry.agent.as_str())).collect();
+            members.push(("author", &author.agent));
+            members.push(("aggregator", &aggregator.agent));
+            commands(members)
+        }
         _ => Value::Null,
     };
     let material = serde_json::json!({ "lock": job_lock, "job": job_id, "step": normalize_package_paths(&plain, engine_root), "inputs": inputs, "backend": backend, "upstream": upstream });

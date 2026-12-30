@@ -1,0 +1,12 @@
+version: 1
+kind: review-strategy
+name: partial
+reviewers:
+  - id: alpha
+    agent: claude
+    focus: СОРВИСЬ
+  - id: beta
+    agent: claude
+    focus: НАХОДКА-ЕДИНСТВЕННАЯ
+aggregator:
+  agent: claude

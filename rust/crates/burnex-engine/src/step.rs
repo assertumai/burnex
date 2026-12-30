@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
 use burnex_document::lint::{describe_script_unresolved, name_glob_matches};
-use burnex_document::lock::{job_lock_hash, step_key};
+use burnex_document::lock::{job_lock_hash, step_key_with};
 use burnex_document::model::{Predicate, ScriptOutcome, Step, StepBody};
 use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
 use burnex_journal::atomic_write;
@@ -335,6 +335,8 @@ impl Engine<'_> {
             (None, StepBody::Run { .. } | StepBody::Script { .. }) => self.perform_run(&place)?,
             (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
             (None, StepBody::Plugin { name, fields }) if name == "decision" => self.perform_decision(&place, fields)?,
+            (None, StepBody::Review { .. }) => self.perform_review(&place)?,
+            (None, StepBody::Discuss { .. }) => self.perform_discuss(&place)?,
             (None, other) => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
         };
         if let Some(found) = exceeded.as_ref().filter(|found| status == "budget_exceeded" || found.run) {
@@ -350,11 +352,7 @@ impl Engine<'_> {
         // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
         // Оба входа ключа нераскрытые: раскрытие подставляет величины пространства `run`, свои у каждого прогона.
         let declared_step = run.declared.steps.iter().find(|declared| declared.common.id == *step_id).unwrap_or(step);
-        let backend_command = match &declared_step.body {
-            StepBody::Agent { agent, .. } => self.config.backends.get(agent).map(|backend| backend.command.as_str()),
-            _ => None,
-        };
-        let key = step_key(&job_lock_hash(self.pipeline, run.declared, self.engine_root), job_id, declared_step, fingerprint.as_ref().map(|(value, _)| value.as_str()), backend_command, &self.upstream_for_key(job_id), self.engine_root);
+        let key = step_key_with(&job_lock_hash(self.pipeline, run.declared, self.engine_root), job_id, declared_step, fingerprint.as_ref().map(|(value, _)| value.as_str()), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), &self.upstream_for_key(job_id), self.engine_root);
         let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": key, "status": status });
         match &tree_after {
             Some(anchor) => {

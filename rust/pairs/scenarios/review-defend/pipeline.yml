@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: review-defend
+fail_fast: false
+jobs:
+  build:
+    output: { from: look }
+    steps:
+      - id: write
+        prompt: Напиши изменение.
+      - id: look
+        review: ./strategy.yml
+        implementer: write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  report:
+    needs: [build]
+    steps:
+      - id: echo
+        run: [echo, 'вердикт ${jobs.build.output.verdict}']

@@ -1,0 +1,20 @@
+version: 1
+kind: discussion-strategy
+name: strategy
+rounds: 2
+participants:
+  - id: alpha
+    agent: claude
+    model: opus
+    focus: простота
+  - id: beta
+    agent: claude
+  - id: gamma
+    agent: claude
+    focus: СОРВИСЬ
+author:
+  agent: claude
+  prompt: Своди коротко.
+aggregator:
+  agent: claude
+  prompt: Итог одной строкой.

@@ -1,6 +1,6 @@
 //! Расход прогона: счётчики попыток, сводка `usage.json` и блок бюджета `status.json`.
 //! Перенос `run/budget/accumulator.ts`: потолки токенов, денег и времени; без ожидания
-//! окна лимитов (`rate_limit`) и без участников ревью.
+//! окна лимитов (`rate_limit`). Участник шага `review` или `discuss` — своя запись под тем же шагом.
 
 use std::time::Instant;
 
@@ -84,6 +84,10 @@ struct Address {
     attempt: u32,
     /// Который раз шаг исполняется в этой работе: итерации и проходы не затирают друг друга.
     round: u32,
+    /// Участник шага `review` или `discuss`: потолок шага общий, сводка разложена по участникам.
+    participant: Option<String>,
+    /// Номер запечатывания: прежний вызов участника с тем же номером попытки остаётся учтённым.
+    seal: u32,
 }
 
 /// Попытки шагов одной работы, по шагам.
@@ -196,7 +200,12 @@ pub(crate) struct UsageBook {
     unpriced: Vec<Address>,
     /// Дата каталога цен: называется, если по нему посчитана хоть одна цена.
     catalog_as_of: String,
+    /// Сколько раз расход запечатывался.
+    seals: u32,
 }
+
+/// Попытка в сводке шага: попытка работы, номер попытки и участник.
+type AttemptSlot<'a> = (Option<u32>, u32, Option<&'a str>);
 
 impl UsageBook {
     pub fn new(catalog_as_of: String) -> Self {
@@ -204,7 +213,7 @@ impl UsageBook {
     }
 
     /// Записать расход попытки; повторная запись того же адреса заменяет прежнюю.
-    pub fn record(&mut self, (job, step): (&str, &str), job_attempt: Option<u32>, attempt: u32, round: u32, usage: &Value, cache_read_weight: f64) {
+    pub fn record(&mut self, (job, step, participant): (&str, &str, Option<&str>), job_attempt: Option<u32>, attempt: u32, round: u32, usage: &Value, cache_read_weight: f64) {
         let number = |key: &str| usage[key].as_f64().unwrap_or(0.0);
         for field in ["tokens_in", "tokens_out", "cache_read", "cache_write"] {
             if usage[field].is_null() && !self.unreported.contains(&field) {
@@ -214,7 +223,7 @@ impl UsageBook {
         if usage.get("peak_prefix_tokens").is_none() && !self.unreported.contains(&"peak_prefix_tokens") {
             self.unreported.push("peak_prefix_tokens");
         }
-        let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round };
+        let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round, participant: participant.map(str::to_string), seal: 0 };
         let cost = effective_cost(usage);
         self.unpriced.retain(|known| *known != address);
         if cost.is_none() || usage["cost_incomplete"] == true {
@@ -236,6 +245,22 @@ impl UsageBook {
             peak: usage["peak_prefix_tokens"].as_f64(),
         };
         self.attempts.insert(address, counters);
+    }
+
+    /// Запечатать расход участника шага: его следующий вызов начинает номера попыток заново,
+    /// а прежний расход остаётся в потолках и сводке. Уже запечатанные записи участника
+    /// перекладываются в конец вместе с живыми — так же, как в Node: от этого зависит порядок сводки.
+    pub fn seal_step(&mut self, job: &str, step: &str, participant: &str) {
+        let live: Vec<Address> = self.attempts.keys().filter(|address| address.job == job && address.step == step && address.participant.as_deref() == Some(participant)).cloned().collect();
+        for address in live {
+            let Some(counters) = self.attempts.shift_remove(&address) else { continue };
+            self.seals += 1;
+            let sealed = Address { seal: self.seals, ..address.clone() };
+            for known in self.unpriced.iter_mut().filter(|known| **known == address) {
+                *known = sealed.clone();
+            }
+            self.attempts.insert(sealed, counters);
+        }
     }
 
     /// Первый перейдённый потолок среди областей, от ближней к дальней.
@@ -329,24 +354,31 @@ impl UsageBook {
             let mut step_reports = Map::new();
             for (step, entries) in steps {
                 let mut step_total = Counters::default();
-                // Попытки с одним номером — итерации и проходы — складываются.
-                let mut merged: IndexMap<(Option<u32>, u32), (Counters, bool)> = IndexMap::new();
+                let mut participants: IndexMap<&str, Counters> = IndexMap::new();
+                // Попытки с одним номером — итерации, проходы и повторные вызовы участника — складываются.
+                let mut merged: IndexMap<AttemptSlot, (Counters, bool)> = IndexMap::new();
                 for (address, counters) in entries {
                     step_total.add(counters);
-                    let slot = merged.entry((address.job_attempt, address.attempt)).or_insert_with(|| (Counters { backend: counters.backend.clone(), model: counters.model.clone(), ..Counters::default() }, false));
+                    if let Some(participant) = address.participant.as_deref() {
+                        participants.entry(participant).or_default().add(counters);
+                    }
+                    let slot = merged.entry((address.job_attempt, address.attempt, address.participant.as_deref())).or_insert_with(|| (Counters { backend: counters.backend.clone(), model: counters.model.clone(), ..Counters::default() }, false));
                     slot.0.add(counters);
                     slot.0.backend.clone_from(&counters.backend);
                     slot.0.model.clone_from(&counters.model);
                     slot.1 |= self.unpriced.contains(address);
                 }
-                merged.sort_by(|a, _, b, _| a.cmp(b));
+                merged.sort_by(|a, _, b, _| (a.0, a.1).cmp(&(b.0, b.1)));
                 let attempts: Vec<Value> = merged
                     .iter()
-                    .map(|((job_attempt, attempt), (counters, incomplete))| {
+                    .map(|((job_attempt, attempt, participant), (counters, incomplete))| {
                         let mut entry = Map::new();
                         entry.insert("attempt".into(), json!(attempt));
                         if let Some(job_attempt) = job_attempt {
                             entry.insert("job_attempt".into(), json!(job_attempt));
+                        }
+                        if let Some(participant) = participant {
+                            entry.insert("participant".into(), json!(participant));
                         }
                         entry.insert("backend".into(), json!(counters.backend));
                         if let Some(model) = &counters.model {
@@ -367,6 +399,9 @@ impl UsageBook {
                 let mut entry = summary(&step_total);
                 if let Some(peak) = step_total.peak {
                     entry.insert("peak_prefix_tokens".into(), json!(Num(peak)));
+                }
+                if !participants.is_empty() {
+                    entry.insert("participants".into(), Value::Object(participants.iter().map(|(id, counters)| ((*id).to_string(), Value::Object(summary(counters)))).collect()));
                 }
                 entry.insert("attempts".into(), Value::Array(attempts));
                 step_reports.insert(step.to_string(), Value::Object(entry));

@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: review
+fail_fast: false
+jobs:
+  check:
+    output: { from: look }
+    steps:
+      - id: look
+        review: ./strategy.yml
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+        context:
+          - text: Заметка шага ревью.
+      - id: after
+        prompt: Что дальше?
+  report:
+    needs: [check]
+    steps:
+      - id: echo
+        run: [echo, 'вердикт ${jobs.check.output.verdict}']
