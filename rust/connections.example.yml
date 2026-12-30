@@ -4,3 +4,7 @@ github:
   keychain: { service: burnex-github, account: your-login }
   approved_hosts: [api.github.com]
   packages: [github, probe]
+# Проверка зависшего сетевого вызова: локальный сервер, который молчит. Токена у подключения нет.
+hang:
+  approved_hosts: ["127.0.0.1:9443"]
+  packages: [probe]

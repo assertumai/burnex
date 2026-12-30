@@ -21,7 +21,14 @@ fn json_error(status: u16, error: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     reply(status, "application/json; charset=utf-8", format!("{{\"error\":\"{escaped}\"}}"))
 }
 
-fn route(kernel: &Arc<Kernel>, method: &Method, url: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+fn text_result(result: Result<String>) -> Response<std::io::Cursor<Vec<u8>>> {
+    match result {
+        Ok(body) => reply(200, "text/plain; charset=utf-8", body),
+        Err(error) => json_error(502, &format!("{error:#}")),
+    }
+}
+
+fn route(kernel: &Arc<Kernel>, method: &Method, url: &str, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (method, parts.as_slice()) {
@@ -33,6 +40,10 @@ fn route(kernel: &Arc<Kernel>, method: &Method, url: &str) -> Response<std::io::
             Ok(body) => reply(200, "text/html; charset=utf-8", body),
             Err(error) => json_error(404, &format!("{error:#}")),
         },
+        // Служебные адреса ядра: то же, что команды в терминале, для живого демона.
+        (Method::Post, ["kernel", "run", package, command]) => text_result(kernel.run(package, command, body)),
+        (Method::Post, ["kernel", "step", package, step]) => text_result(kernel.step(package, step, body)),
+        (Method::Post, ["kernel", "reload", package]) => text_result(kernel.reload(package)),
         _ => json_error(404, "нет такого адреса"),
     }
 }
@@ -45,9 +56,11 @@ pub fn serve(kernel: Arc<Kernel>, port: u16) -> Result<()> {
         .map(|_| {
             let (server, kernel) = (server.clone(), kernel.clone());
             std::thread::spawn(move || {
-                for request in server.incoming_requests() {
+                for mut request in server.incoming_requests() {
                     let started = Instant::now();
-                    let response = route(&kernel, request.method(), request.url());
+                    let mut body = String::new();
+                    let _ = request.as_reader().read_to_string(&mut body);
+                    let response = route(&kernel, request.method(), request.url(), &body);
                     let status = response.status_code().0;
                     eprintln!("{} {} → {status} за {:.0} мс", request.method(), request.url(), started.elapsed().as_secs_f64() * 1000.0);
                     let _ = request.respond(response);

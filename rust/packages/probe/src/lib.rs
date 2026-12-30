@@ -58,6 +58,23 @@ impl Guest for Probe {
                     format!("ПРОШЛО: видно переменных: {}: {}", vars.len(), head(&vars.join(",")))
                 }
             }
+            // Сбои для гипотезы 4: ядро должно остановить вызов и остаться живым.
+            "ok" => "пакет отвечает".to_string(),
+            "panic" => panic!("намеренная паника в пакете"),
+            "loop" => {
+                let mut spins: u64 = 0;
+                loop {
+                    spins = std::hint::black_box(spins.wrapping_add(1));
+                }
+            }
+            "memory" => {
+                let mut hoard: Vec<Vec<u8>> = Vec::new();
+                loop {
+                    hoard.push(vec![1u8; 8 * 1024 * 1024]);
+                }
+            }
+            // Сервер принимает соединение и молчит: ответа не будет никогда.
+            "hang" => get("hang", "https://127.0.0.1:9443/", vec![]),
             other => return Err(format!("неизвестная команда {other}")),
         })
     }

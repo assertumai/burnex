@@ -6,6 +6,8 @@ use exports::burnex::github::client::{Guest as Client, Pr};
 use serde_json::{Value, json};
 
 const API: &str = "https://api.github.com";
+/// Версия пакета попадает в ответ шага: по ней видно, какая версия его выполнила.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Запрос к GitHub через ядро. Токена здесь нет: пакет называет подключение,
 /// заголовок авторизации подставляет ядро.
@@ -112,6 +114,16 @@ impl Guest for Github {
     fn run(command: String, input: String) -> Result<String, String> {
         match command.as_str() {
             "whoami" => Github::whoami(),
+            "version" => Ok(VERSION.to_string()),
+            // Шаг пайплайна: ветка, файл и PR одним вызовом.
+            "create-pr" => {
+                let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
+                let (repo, branch, base) = (text(&args, "repo"), text(&args, "branch"), text(&args, "base"));
+                Github::create_branch(repo.clone(), branch.clone(), base.clone())?;
+                Github::put_file(repo.clone(), branch.clone(), text(&args, "path"), text(&args, "content"), text(&args, "title"))?;
+                let pr = Github::create_pr(repo, text(&args, "title"), branch, base)?;
+                Ok(json!({ "number": pr.number, "url": pr.url, "made_by": VERSION }).to_string())
+            }
             "pulls" => Ok(Value::Array(Github::my_pulls()?.iter().map(pr_json).collect()).to_string()),
             "push" => {
                 let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
