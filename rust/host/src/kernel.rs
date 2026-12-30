@@ -1,0 +1,379 @@
+//! Ядро прототипа, этап 2: загружает пакеты из папок с манифестом, проверяет
+//! права, ходит в сеть вместо пакета и подставляет токен из кейчейна.
+//!
+//! Что пакету разрешено, решают два файла: манифест пакета говорит, что он
+//! просит, файл подключений пользователя говорит, что ему дали. Действует
+//! пересечение. Всё остальное запрещено и попадает в журнал.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use wasmtime::component::types::ComponentItem;
+use wasmtime::component::{Component, HasSelf, Instance, Linker, ResourceTable, Val, bindgen};
+use wasmtime::{Engine, Store};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+
+bindgen!({ path: "../wit", world: "burnex-package" });
+
+use burnex::kernel::http::{Host as HttpHost, Request, Response};
+
+const MAX_REDIRECTS: usize = 5;
+const MAX_BODY_BYTES: u64 = 5 * 1024 * 1024;
+/// Заголовки, которые пакет задавать не вправе: их ставит только ядро.
+const KERNEL_HEADERS: [&str; 4] = ["authorization", "cookie", "host", "proxy-authorization"];
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    #[serde(default)]
+    connections: Vec<String>,
+    #[serde(default)]
+    packages: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub name: String,
+    pub version: String,
+    /// Путь к собранному компоненту относительно папки пакета.
+    wasm: Option<String>,
+    #[serde(default)]
+    permissions: Permissions,
+    #[serde(default)]
+    pub commands: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keychain {
+    service: String,
+    account: String,
+}
+
+/// Подключение принадлежит пользователю, а не пакету: одобренные адреса и
+/// список пакетов лежат здесь, а не в `integration.yml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    keychain: Keychain,
+    approved_hosts: Vec<String>,
+    packages: Vec<String>,
+    #[serde(skip)]
+    token: OnceLock<String>,
+}
+
+struct State {
+    ctx: WasiCtx,
+    table: ResourceTable,
+    package: String,
+    kernel: Arc<Kernel>,
+}
+
+impl WasiView for State {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView { ctx: &mut self.ctx, table: &mut self.table }
+    }
+}
+
+impl HttpHost for State {
+    fn fetch(&mut self, connection: String, req: Request) -> Result<Response, String> {
+        self.kernel.fetch(&self.package, &connection, req)
+    }
+}
+
+struct Loaded {
+    store: Store<State>,
+    instance: Instance,
+    package: BurnexPackage,
+}
+
+pub struct Kernel {
+    engine: Engine,
+    root: PathBuf,
+    connections: HashMap<String, Connection>,
+    manifests: Mutex<HashMap<String, Arc<Manifest>>>,
+    loaded: Mutex<HashMap<String, Arc<Mutex<Loaded>>>>,
+    http: ureq::Agent,
+}
+
+pub fn read_manifest(dir: &Path) -> Result<Manifest> {
+    let path = dir.join("package.yml");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("нет манифеста {}", path.display()))?;
+    yaml_serde::from_str(&text).with_context(|| format!("манифест {} не разобран", path.display()))
+}
+
+impl Kernel {
+    pub fn new(root: &Path) -> Result<Arc<Self>> {
+        let path = root.join("connections.yml");
+        let connections = match std::fs::read_to_string(&path) {
+            Ok(text) => yaml_serde::from_str(&text).with_context(|| format!("{} не разобран", path.display()))?,
+            Err(_) => HashMap::new(),
+        };
+        // Перенаправления ядро разбирает само: каждый следующий адрес
+        // проверяется так же, как первый.
+        let http = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .new_agent();
+        Ok(Arc::new(Self {
+            engine: Engine::default(),
+            root: root.to_path_buf(),
+            connections,
+            manifests: Mutex::new(HashMap::new()),
+            loaded: Mutex::new(HashMap::new()),
+            http,
+        }))
+    }
+
+    fn journal(&self, package: &str, what: &str, verdict: &str) {
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let line = format!("{secs} пакет={package} {what} → {verdict}");
+        eprintln!("[журнал] {line}");
+        let dir = self.root.join("results");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("access.log")) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    fn deny(&self, package: &str, what: &str, reason: &str) -> String {
+        self.journal(package, what, &format!("отклонено: {reason}"));
+        reason.to_string()
+    }
+
+    /// Адрес годится, только если это HTTPS на стандартном порту и хост есть
+    /// в списке, который пользователь одобрил для подключения.
+    fn check_url(connection: &Connection, url: &str) -> Result<ureq::http::Uri, String> {
+        let uri: ureq::http::Uri = url.parse().map_err(|_| "адрес не разобран".to_string())?;
+        if uri.scheme_str() != Some("https") {
+            return Err("разрешён только https".to_string());
+        }
+        if uri.port_u16().is_some_and(|port| port != 443) {
+            return Err("нестандартный порт".to_string());
+        }
+        let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        if !connection.approved_hosts.iter().any(|approved| approved.eq_ignore_ascii_case(&host)) {
+            return Err(format!("адрес {host} не одобрен для подключения"));
+        }
+        Ok(uri)
+    }
+
+    fn token<'a>(&self, connection: &'a Connection) -> Result<&'a str, String> {
+        if let Some(token) = connection.token.get() {
+            return Ok(token);
+        }
+        let keychain = &connection.keychain;
+        let out = Command::new("security")
+            .args(["find-generic-password", "-s", &keychain.service, "-a", &keychain.account, "-w"])
+            .output()
+            .map_err(|_| "кейчейн недоступен".to_string())?;
+        if !out.status.success() {
+            // stderr команды в сообщение не идёт: в нём подробности связки ключей.
+            return Err("токена нет в кейчейне".to_string());
+        }
+        let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(connection.token.get_or_init(|| token))
+    }
+
+    fn fetch(&self, package: &str, name: &str, req: Request) -> Result<Response, String> {
+        let method = req.method.to_ascii_uppercase();
+        let what = format!("подключение={name} {method} {}", req.url);
+        let manifest = self.manifests.lock().unwrap().get(package).cloned();
+        if !manifest.is_some_and(|m| m.permissions.connections.iter().any(|c| c == name)) {
+            return Err(self.deny(package, &what, "пакет не просил это подключение в манифесте"));
+        }
+        let Some(connection) = self.connections.get(name) else {
+            return Err(self.deny(package, &what, "такого подключения нет"));
+        };
+        if !connection.packages.iter().any(|p| p == package) {
+            return Err(self.deny(package, &what, "пользователь не дал пакету это подключение"));
+        }
+
+        let mut url = req.url.clone();
+        let mut method = method;
+        let mut body = req.body.clone();
+        for _ in 0..=MAX_REDIRECTS {
+            let uri = Self::check_url(connection, &url).map_err(|reason| self.deny(package, &what, &reason))?;
+            let token = self.token(connection).map_err(|reason| self.deny(package, &what, &reason))?;
+            let mut builder = ureq::http::Request::builder()
+                .method(method.as_str())
+                .uri(uri.clone())
+                .header("authorization", format!("Bearer {token}"))
+                .header("user-agent", "burnex-proto");
+            for (key, value) in &req.headers {
+                if !KERNEL_HEADERS.contains(&key.to_ascii_lowercase().as_str()) {
+                    builder = builder.header(key.as_str(), value.as_str());
+                }
+            }
+            let request = builder
+                .body(body.clone().unwrap_or_default())
+                .map_err(|_| self.deny(package, &what, "запрос не собран"))?;
+            let mut response = self
+                .http
+                .run(request)
+                .map_err(|error| self.deny(package, &what, &format!("сеть: {error}")))?;
+            let status = response.status().as_u16();
+
+            if (300..400).contains(&status) {
+                let Some(location) = response.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                    return Err(self.deny(package, &what, "перенаправление без адреса"));
+                };
+                // Относительный адрес остаётся на том же хосте, абсолютный проверяется заново.
+                let next = if location.starts_with('/') {
+                    format!("https://{}{location}", uri.host().unwrap_or_default())
+                } else {
+                    location.to_string()
+                };
+                if let Err(reason) = Self::check_url(connection, &next) {
+                    let host = next.parse::<ureq::http::Uri>().ok().and_then(|u| u.host().map(str::to_string));
+                    let reason = format!("перенаправление на {}: {reason}", host.unwrap_or_default());
+                    return Err(self.deny(package, &what, &reason));
+                }
+                if status != 307 && status != 308 {
+                    method = "GET".to_string();
+                    body = None;
+                }
+                url = next;
+                continue;
+            }
+
+            let text = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_BODY_BYTES)
+                .read_to_string()
+                .map_err(|error| self.deny(package, &what, &format!("ответ не прочитан: {error}")))?;
+            self.journal(package, &what, &format!("разрешено, статус {status}, {} байт", text.len()));
+            return Ok(Response { status, body: text });
+        }
+        Err(self.deny(package, &what, "слишком много перенаправлений"))
+    }
+
+    /// Ищет пакет по имени в `packages/` и `scripts/`.
+    fn dir_of(&self, name: &str) -> Result<PathBuf> {
+        ["packages", "scripts"]
+            .iter()
+            .map(|kind| self.root.join(kind).join(name))
+            .find(|dir| dir.join("package.yml").exists())
+            .ok_or_else(|| anyhow!("пакет {name} не найден"))
+    }
+
+    pub fn manifest(&self, name: &str) -> Result<Arc<Manifest>> {
+        if let Some(found) = self.manifests.lock().unwrap().get(name) {
+            return Ok(found.clone());
+        }
+        let manifest = Arc::new(read_manifest(&self.dir_of(name)?)?);
+        if manifest.name != name {
+            bail!("в манифесте имя {}, а папка называется {name}", manifest.name);
+        }
+        self.manifests.lock().unwrap().insert(name.to_string(), manifest.clone());
+        Ok(manifest)
+    }
+
+    fn load(self: &Arc<Self>, name: &str) -> Result<Arc<Mutex<Loaded>>> {
+        if let Some(found) = self.loaded.lock().unwrap().get(name) {
+            return Ok(found.clone());
+        }
+        let manifest = self.manifest(name)?;
+        let dir = self.dir_of(name)?;
+        let wasm = match &manifest.wasm {
+            Some(path) => dir.join(path),
+            None => dir.join("target/wasm32-wasip2/release").join(format!("{}.wasm", name.replace('-', "_"))),
+        };
+        let component = Component::from_file(&self.engine, &wasm)
+            .map_err(|error| anyhow!("пакет {name} не собран, {}: {error}", wasm.display()))?;
+
+        let mut linker: Linker<State> = Linker::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+        BurnexPackage::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
+        self.link_packages(&mut linker, &manifest, &component)?;
+
+        // Пустой WasiCtx: ни папок, ни сети, ни переменных окружения, ни вывода.
+        let state = State {
+            ctx: WasiCtxBuilder::new().build(),
+            table: ResourceTable::new(),
+            package: name.to_string(),
+            kernel: self.clone(),
+        };
+        let mut store = Store::new(&self.engine, state);
+        let instance = linker.instantiate(&mut store, &component)?;
+        let package = BurnexPackage::new(&mut store, &instance)?;
+        let loaded = Arc::new(Mutex::new(Loaded { store, instance, package }));
+        self.loaded.lock().unwrap().insert(name.to_string(), loaded.clone());
+        Ok(loaded)
+    }
+
+    /// Связывает импорты вида `burnex:<пакет>/<интерфейс>` с экспортами другого
+    /// пакета. Ядро не знает типов чужого интерфейса: значения идут как есть.
+    /// Если в манифесте нет разрешения на пакет, функция есть, но отвечает отказом.
+    fn link_packages(self: &Arc<Self>, linker: &mut Linker<State>, manifest: &Arc<Manifest>, component: &Component) -> Result<()> {
+        for (import, item) in component.component_type().imports(&self.engine) {
+            let Some(target) = import.strip_prefix("burnex:").and_then(|rest| rest.split('/').next()) else {
+                continue;
+            };
+            if target == "kernel" {
+                continue;
+            }
+            let ComponentItem::ComponentInstance(interface) = item.ty else {
+                continue;
+            };
+            let allowed = manifest.permissions.packages.iter().any(|p| p == target);
+            let mut slot = linker.instance(import)?;
+            for (function, export) in interface.exports(&self.engine) {
+                if !matches!(export.ty, ComponentItem::ComponentFunc(_)) {
+                    continue;
+                }
+                let kernel = self.clone();
+                let caller = manifest.name.clone();
+                let (target, import, function_name) = (target.to_string(), import.to_string(), function.to_string());
+                slot.func_new(function, move |_store, _ty, params, results| {
+                    let what = format!("вызов {import}#{function_name}");
+                    if !allowed {
+                        let reason = format!("пакету {caller} не разрешён пакет {target}");
+                        kernel.journal(&caller, &what, &format!("отклонено: {reason}"));
+                        return Err(wasmtime::Error::msg(reason));
+                    }
+                    kernel.journal(&caller, &what, "разрешено");
+                    kernel
+                        .call_export(&target, &import, &function_name, params, results)
+                        .map_err(|error| wasmtime::Error::msg(format!("{error:#}")))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn call_export(self: &Arc<Self>, package: &str, interface: &str, function: &str, params: &[Val], results: &mut [Val]) -> Result<()> {
+        let loaded = self.load(package)?;
+        let mut loaded = loaded.lock().unwrap();
+        let Loaded { store, instance, .. } = &mut *loaded;
+        let index = instance
+            .get_export_index(&mut *store, None, interface)
+            .and_then(|iface| instance.get_export_index(&mut *store, Some(&iface), function))
+            .ok_or_else(|| anyhow!("пакет {package} не открывает {interface}#{function}"))?;
+        let func = instance.get_func(&mut *store, &index).context("экспорт не функция")?;
+        func.call(&mut *store, params, results)?;
+        Ok(())
+    }
+
+    /// Команда пакета: должна быть объявлена в манифесте, иначе код не запускается.
+    pub fn run(self: &Arc<Self>, name: &str, command: &str, input: &str) -> Result<String> {
+        let manifest = self.manifest(name)?;
+        if !manifest.commands.contains_key(command) {
+            bail!("у пакета {name} нет команды {command}. Объявлены: {}", manifest.commands.keys().cloned().collect::<Vec<_>>().join(", "));
+        }
+        let loaded = self.load(name)?;
+        let mut loaded = loaded.lock().unwrap();
+        let Loaded { store, package, .. } = &mut *loaded;
+        package.call_run(store, command, input)?.map_err(|error| anyhow!(error))
+    }
+}

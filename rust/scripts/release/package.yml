@@ -1,0 +1,8 @@
+name: release
+version: 0.1.0
+permissions:
+  packages: [github]
+commands:
+  whoami: Спросить аккаунт у пакета github
+  pulls: Получить мои PR у пакета github
+  push: Создать PR через пакет github

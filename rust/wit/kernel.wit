@@ -1,0 +1,26 @@
+package burnex:kernel@0.1.0;
+
+/// Единственный путь пакета в сеть. Ядро проверяет адрес по одобренному
+/// списку подключения, подставляет токен и пишет обращение в журнал.
+interface http {
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<string>,
+    }
+
+    record response {
+        status: u16,
+        body: string,
+    }
+
+    /// `connection` — имя подключения, токен пакет не видит.
+    fetch: func(connection: string, req: request) -> result<response, string>;
+}
+
+/// Мир любого пакета: сеть через ядро и команды, объявленные в манифесте.
+world burnex-package {
+    import http;
+    export run: func(command: string, input: string) -> result<string, string>;
+}

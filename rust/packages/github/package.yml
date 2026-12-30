@@ -1,0 +1,8 @@
+name: github
+version: 0.1.0
+permissions:
+  connections: [github]
+commands:
+  whoami: Показать, под каким аккаунтом работает подключение
+  pulls: Мои открытые PR
+  push: Создать ветку с файлом и открыть PR. Вход — JSON с repo, branch, base, path, content, title

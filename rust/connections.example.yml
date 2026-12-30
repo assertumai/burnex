@@ -1,0 +1,6 @@
+# Подключения пользователя. Скопируйте в connections.yml и впишите свой логин.
+# Токен лежит в кейчейне: security add-generic-password -U -s burnex-github -a <логин> -w
+github:
+  keychain: { service: burnex-github, account: your-login }
+  approved_hosts: [api.github.com]
+  packages: [github, probe]
