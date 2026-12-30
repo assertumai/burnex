@@ -1,0 +1,346 @@
+//! Шаг `run`: окружение, попытки, проверки, запись шага.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use burnex_base::units::{Num, js_number};
+use burnex_document::lint::name_glob_matches;
+use burnex_document::model::{Predicate, Step, StepBody};
+use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
+use burnex_journal::atomic_write;
+use burnex_journal::clock::{iso, now_ms};
+use indexmap::IndexMap;
+use serde_json::{Map, Value, json};
+
+use crate::job::JobRun;
+use crate::process::{Ended, Spawn, run_process};
+use crate::tree::{short_hash, tree_fingerprint};
+use crate::{Engine, document, make_dir};
+
+/// Чем кончился шаг со всеми его попытками.
+pub(crate) struct StepDone {
+    /// `success`, `failed`, `skipped`, `canceled` либо `violation` — шаг нарушил правила выходов работы.
+    pub status: &'static str,
+    pub reason: Option<String>,
+    pub cause: &'static str,
+}
+
+/// Умеет ли исполнитель эту проверку.
+pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
+    matches!(predicate, Predicate::ExitCode { .. } | Predicate::Cmd { .. } | Predicate::FileExists { .. })
+}
+
+/// Переменная, которую шагу даёт сам движок: запреты `env_deny` её не вычёркивают.
+fn is_engine_variable(name: &str) -> bool {
+    name.starts_with("BURNEX_") || name.starts_with("STEPCAST_")
+}
+
+/// Строки файла окружения: `ИМЯ=значение`, кавычки вокруг значения снимаются.
+fn parse_env_file(path: &Path) -> Vec<(String, String)> {
+    let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
+    text.split('\n')
+        .filter_map(|raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (name, value) = line.split_once('=')?;
+            let name = name.trim();
+            let name = name.strip_prefix("export").filter(|rest| rest.starts_with(char::is_whitespace)).map_or(name, str::trim_start);
+            let value = value.trim();
+            let quoted = value.len() >= 2 && ((value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\'')));
+            Some((name.to_string(), if quoted { value[1..value.len() - 1].to_string() } else { value.to_string() }))
+        })
+        .collect()
+}
+
+impl Engine<'_> {
+    /// Каталог шага: проход цикла, итерация `until`, затем сам шаг.
+    fn step_dir(run: &JobRun, step: &Step) -> PathBuf {
+        let mut dir = run.job_dir.join("steps");
+        if let Some(pass) = run.pass {
+            dir.push(format!("pass-{}", pass.iteration));
+        }
+        if let Some(iteration) = run.iteration {
+            dir.push(format!("iter-{iteration}"));
+        }
+        dir.join(format!("{:02}-{}", step.common.index, step.common.id))
+    }
+
+    /// Окружение шага (либо работы, когда шага нет) и переменные, вычеркнутые запретами `env_deny`.
+    pub(crate) fn step_env(&self, run: &JobRun, step: Option<&Step>, step_dir: Option<&Path>, attempt: u32) -> (IndexMap<String, String>, Vec<(String, String)>) {
+        let pipeline = self.pipeline;
+        let job = run.job;
+        let mut env: IndexMap<String, String> = self.base_env.iter().cloned().collect();
+        for file in &pipeline.env_files {
+            env.extend(parse_env_file(&self.project_root.join(file)));
+        }
+        let no_env = IndexMap::new();
+        for layer in [&pipeline.env, &job.env, step.map_or(&no_env, |step| &step.common.env)] {
+            env.extend(layer.iter().map(|(name, value)| (name.clone(), value.clone())));
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let mut injected: Vec<(&str, String)> = vec![("RUN_ID", self.run_id.clone()), ("RUN_DIR", text(&self.run_dir)), ("BIN", self.bin_path.to_string()), ("JOB", job.id.clone()), ("JOB_DIR", text(&run.job_dir))];
+        if let (Some(step), Some(step_dir)) = (step, step_dir) {
+            injected.push(("STEP", step.common.id.clone()));
+            injected.push(("STEP_DIR", text(step_dir)));
+        }
+        injected.push(("ATTEMPT", attempt.to_string()));
+        injected.push(("JOB_ATTEMPT", "1".to_string()));
+        injected.push(("JOB_ATTEMPT_MAX", js_number(job.attempts.max.0)));
+        if let Some(iteration) = run.iteration {
+            injected.push(("ITERATION", iteration.to_string()));
+        }
+        if let Some(pass) = run.pass {
+            injected.push(("LOOP", pass.loop_id.clone()));
+            injected.push(("LOOP_ITERATION", pass.iteration.to_string()));
+            injected.push(("LOOP_ITERATION_MAX", js_number(pass.max_iterations)));
+        }
+        injected.push(("WORKSPACE", text(&run.cwd)));
+        injected.push(("ARTIFACTS", text(&self.run_dir.join("artifacts"))));
+        injected.push(("SCRATCH", text(&run.job_dir.join("scratch"))));
+        if let Some(Step { body: StepBody::Run { skip_exit_code, .. }, .. }) = step {
+            if let Some(code) = skip_exit_code {
+                injected.push(("SKIP_EXIT_CODE", js_number(code.0)));
+            }
+            injected.push(("JOB_OUTPUTS", text(&run.job_dir.join("outputs.env"))));
+        }
+        // Переменные движка идут под обоими именами: нынешним и прежним.
+        for (name, value) in injected {
+            env.insert(format!("BURNEX_{name}"), value.clone());
+            env.insert(format!("STEPCAST_{name}"), value);
+        }
+        {
+            let state = self.state();
+            for dependency in self.graph.dependencies.get(&job.id).into_iter().flatten() {
+                let Some(record) = state.records.get(dependency).filter(|record| record["status"] == "success") else { continue };
+                for (key, value) in record["outputs"].as_object().into_iter().flatten() {
+                    env.insert(needs_var_name(dependency, key), value.as_str().unwrap_or_default().to_string());
+                }
+            }
+        }
+        let mut denied = Vec::new();
+        env.retain(|name, _| {
+            if is_engine_variable(name) {
+                return true;
+            }
+            match pipeline.env_deny.iter().find(|pattern| name_glob_matches(pattern, name)) {
+                Some(pattern) => {
+                    denied.push((name.clone(), pattern.clone()));
+                    false
+                }
+                None => true,
+            }
+        });
+        (env, denied)
+    }
+
+    /// Исполнить шаг со всеми его попытками и дописать его запись к `steps`.
+    pub(crate) fn run_step(&self, run: &JobRun, step: &Step, steps: &mut Vec<Value>) -> Result<StepDone> {
+        let StepBody::Run { command, shell, skip_exit_code, .. } = &step.body else { bail!("шаг не командный") };
+        let common = &step.common;
+        let (job_id, step_id) = (&run.job.id, &common.id);
+        let step_dir = Self::step_dir(run, step);
+        make_dir(&step_dir)?;
+        let root = &run.cwd;
+        let tree_before = tree_fingerprint(root);
+        self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
+        self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
+        let started = std::time::Instant::now();
+
+        let (argv, through_shell): (Vec<String>, bool) = match (command.as_str(), shell.as_ref().filter(|shell| !shell.is_empty())) {
+            (Some(text), Some(shell)) => (shell.iter().cloned().chain([text.to_string()]).collect(), false),
+            (Some(text), None) => (vec![text.to_string()], true),
+            (None, _) => (command.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(), false),
+        };
+        if argv.first().is_none_or(String::is_empty) {
+            bail!("Пустая команда шага");
+        }
+
+        // Попытки: отказ любой природы повторяется, пока попытки не кончились; пропуск и отмена окончательны.
+        let max = (common.attempts.max.0 as u32).max(1);
+        let mut attempts: Vec<Value> = Vec::new();
+        let (mut status, mut reason, mut cause) = ("failed", None, "expect_failed");
+        let mut number = 0;
+        while number < max && status == "failed" {
+            number += 1;
+            let (env, denied) = self.step_env(run, Some(step), Some(&step_dir), number);
+            for (name, pattern) in denied {
+                // О вычеркнутой переменной прогон сообщает однажды.
+                if self.state().reported_denials.insert(format!("{name}|{pattern}")) {
+                    self.event(json!({ "kind": "env.denied", "name": name, "pattern": pattern, "scope": format!("jobs.{job_id}.steps.{step_id}") }))?;
+                }
+            }
+            let suffix = if number == 1 { String::new() } else { format!(".{number}") };
+            let started_at = iso(now_ms());
+            let ended = run_process(
+                &Spawn {
+                    argv: &argv,
+                    shell: through_shell,
+                    cwd: root,
+                    env: &env,
+                    timeout: Duration::from_millis(common.timeout_ms.0 as u64),
+                    stdout: &step_dir.join(format!("stdout{suffix}.log")),
+                    stderr: &step_dir.join(format!("stderr{suffix}.log")),
+                },
+                self.cancel_flag(),
+            )?;
+            let exit_code = match ended {
+                Ended::Exited(code) => code,
+                _ => None,
+            };
+
+            let skip = skip_exit_code.filter(|code| matches!(ended, Ended::Exited(Some(exit)) if f64::from(exit) == code.0));
+            let outcome = |predicate: &str, detail: String| vec![json!({ "predicate": predicate, "passed": false, "hard": true, "detail": detail })];
+            let results: Vec<Value> = match ended {
+                _ if skip.is_some() => vec![json!({ "predicate": "skip_exit_code", "passed": true, "hard": true, "expected": skip, "actual": exit_code })],
+                Ended::Timeout { force_killed } => outcome("timeout", format!("Шаг не завершился за {} мс{}", js_number(common.timeout_ms.0), if force_killed { " и был добит" } else { "" })),
+                Ended::Canceled => outcome("canceled", "Прогон отменён".to_string()),
+                Ended::SpawnFailed => outcome("spawn_failed", "Процесс шага не удалось запустить: проверьте команду и её доступность".to_string()),
+                Ended::Exited(_) => {
+                    // Проверки видят окружение первой попытки, как у движка.
+                    let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(&step_dir), 1).0 };
+                    self.evaluate_step(&common.expect, exit_code, root, &check_env)
+                }
+            };
+            let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
+            reason = match skip {
+                Some(code) => Some(format!("шаг объявил пропуск: код {}", js_number(code.0))),
+                None => failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string()),
+            };
+            status = match (skip, ended, failed) {
+                (Some(_), ..) => "skipped",
+                (_, Ended::Canceled, _) => "canceled",
+                (.., Some(_)) => "failed",
+                _ => "success",
+            };
+            cause = match failed.and_then(|failed| failed["predicate"].as_str()) {
+                Some("timeout") => "timeout",
+                Some("spawn_failed") => "spawn_failed",
+                Some("canceled") => "canceled",
+                _ => "expect_failed",
+            };
+            if skip.is_none() {
+                for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
+                    let detail = result["detail"].as_str().unwrap_or_default().to_string();
+                    self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": number, "predicate": result["predicate"], "detail": detail }))?;
+                    self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
+                }
+            }
+            atomic_write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
+
+            let mut attempt = json!({ "attempt": number, "status": status });
+            if let Some(reason) = &reason {
+                attempt["reason"] = json!(reason);
+            }
+            attempt["started_at"] = json!(started_at);
+            attempt["finished_at"] = json!(iso(now_ms()));
+            attempt["exit_code"] = json!(exit_code);
+            attempts.push(attempt);
+        }
+
+        let mut record = json!({
+            "id": step_id,
+            "index": common.index,
+            "kind": "run",
+            "key": short_hash(&[&self.lock_hash, job_id, step_id, &serde_json::to_string(step).unwrap_or_default()])[..16],
+            "status": status,
+            "tree_id": tree_fingerprint(root),
+            "anchor_kind": self.anchor_kind,
+            "tree_before": tree_before,
+            "inputs_fingerprint": tree_before,
+            "inputs_origin": "tree",
+        });
+        if let Some(reason) = &reason {
+            record["reason"] = json!(reason);
+        }
+        if matches!(status, "failed" | "canceled") {
+            record["cause"] = json!(cause);
+        }
+        record["attempts"] = Value::Array(attempts);
+        // Выходы, которые шаг добавил или сменил, записываются и в его запись.
+        let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: Vec::new() };
+        let violation = match parse_job_outputs(job_id, &fs::read_to_string(run.job_dir.join("outputs.env")).unwrap_or_default(), &policy) {
+            Ok(incoming) => {
+                let mut state = self.state();
+                let known = state.records.get(job_id).and_then(|record| record["outputs"].as_object()).cloned().unwrap_or_default();
+                let published: Map<String, Value> = incoming.into_iter().filter(|(key, value)| known.get(key) != Some(value)).collect();
+                if !published.is_empty() {
+                    let mut outputs = known;
+                    outputs.extend(published.clone());
+                    if let Some(job_record) = state.records.get_mut(job_id) {
+                        job_record["outputs"] = Value::Object(outputs);
+                    }
+                    record["outputs"] = Value::Object(published);
+                }
+                None
+            }
+            Err(violation) => Some(violation),
+        };
+        atomic_write(&step_dir.join("step.json"), &document(&record))?;
+        steps.push(record);
+        self.record_steps(job_id, steps)?;
+
+        let mut event = json!({ "kind": "step.finished", "job": job_id, "step": step_id, "attempt": number, "status": status });
+        if let Some(reason) = &reason {
+            event["reason"] = json!(reason);
+        }
+        self.event(event)?;
+        let tail = reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"));
+        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка {number}){tail} — 0 токенов, —, {}s", started.elapsed().as_secs()));
+        self.refresh("running")?;
+        if let Some(violation) = violation {
+            return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
+        }
+        Ok(StepDone { status, reason, cause })
+    }
+
+    /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.
+    fn evaluate_step(&self, expect: &[Predicate], exit_code: Option<i32>, cwd: &Path, env: &IndexMap<String, String>) -> Vec<Value> {
+        if expect.is_empty() {
+            return self.evaluate(&[Predicate::ExitCode { value: Num(0.0) }], exit_code, cwd, env);
+        }
+        self.evaluate(expect, exit_code, cwd, env)
+    }
+
+    /// Проверки по порядку объявления.
+    pub(crate) fn evaluate(&self, expect: &[Predicate], exit_code: Option<i32>, cwd: &Path, env: &IndexMap<String, String>) -> Vec<Value> {
+        let mut results = Vec::new();
+        for predicate in expect {
+            match predicate {
+                Predicate::ExitCode { value } => {
+                    let passed = exit_code.map(f64::from) == Some(value.0);
+                    let mut result = json!({ "predicate": "exit_code", "passed": passed, "hard": true, "expected": value, "actual": exit_code });
+                    if !passed {
+                        result["detail"] = json!(format!("код возврата {} вместо {}", exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string()), js_number(value.0)));
+                    }
+                    results.push(result);
+                }
+                Predicate::FileExists { path } => {
+                    let passed = cwd.join(path).exists();
+                    let mut result = json!({ "predicate": "file_exists", "passed": passed, "hard": true, "expected": path });
+                    if !passed {
+                        result["detail"] = json!(format!("файл не найден: {path}"));
+                    }
+                    results.push(result);
+                }
+                Predicate::Cmd { command } => {
+                    let output = Command::new("/bin/sh").arg("-c").arg(command).current_dir(cwd).env_clear().envs(env).stdin(Stdio::null()).output();
+                    let status = output.as_ref().ok().and_then(|output| output.status.code());
+                    let passed = status == Some(0);
+                    let mut result = json!({ "predicate": "cmd", "passed": passed, "hard": true, "expected": command, "actual": status });
+                    if !passed {
+                        let all = output.map(|output| format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))).unwrap_or_default();
+                        result["detail"] = json!(format!("{command}:\n{}", all.trim()));
+                    }
+                    results.push(result);
+                }
+                _ => {}
+            }
+        }
+        results
+    }
+}

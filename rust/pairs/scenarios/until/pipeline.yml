@@ -1,0 +1,29 @@
+version: 1
+kind: pipeline
+name: until
+fail_fast: false
+jobs:
+  grow:
+    until:
+      max_iterations: 4
+      check:
+        - cmd: 'test "$(wc -l < grown.txt | tr -d " ")" -ge 3'
+    steps:
+      - id: add
+        run: [sh, -c, 'echo "итерация $${BURNEX_ITERATION:-нет}" >> grown.txt']
+      - id: show
+        run: [sh, -c, 'wc -l < grown.txt | tr -d " "']
+  never:
+    until:
+      max_iterations: 2
+      check:
+        - file_exists: no-such-file.txt
+    steps:
+      - id: idle
+        run: echo idle
+  after:
+    needs: [never]
+    on: failure
+    steps:
+      - id: note
+        run: echo noted

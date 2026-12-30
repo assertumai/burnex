@@ -47,17 +47,19 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
     let args: Vec<String> = fs::read_to_string(scenario.join("args")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
 
     // Окружение пустое и одинаковое: события журнала зависят от переменных процесса.
-    let output = Command::new(&executor[0])
-        .args(&executor[1..])
-        .args(["run", "pipeline.yml"])
-        .args(&args)
-        .current_dir(&project)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", &home)
-        .env("LANG", "C.UTF-8")
-        .output()
-        .unwrap_or_else(|error| panic!("не запущен исполнитель {executor:?}: {error}"));
+    let mut command = Command::new(&executor[0]);
+    command.args(&executor[1..]).args(["run", "pipeline.yml"]).args(&args).current_dir(&project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", &home).env("LANG", "C.UTF-8");
+    // Сценарий с файлом `cancel-after-ms` отменяется сигналом SIGTERM через названное время.
+    let cancel_after: Option<u64> = fs::read_to_string(scenario.join("cancel-after-ms")).ok().and_then(|text| text.trim().parse().ok());
+    let output = match cancel_after {
+        None => command.output(),
+        Some(delay) => command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().and_then(|child| {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            Command::new("kill").args(["-TERM", &child.id().to_string()]).status()?;
+            child.wait_with_output()
+        }),
+    }
+    .unwrap_or_else(|error| panic!("не запущен исполнитель {executor:?}: {error}"));
     let console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     let runs = home.join(".burnex/runs");
@@ -75,6 +77,16 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
     let norm = Normalizer { root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string() };
     let mut snapshot = BTreeMap::new();
     collect(&run_dir, &run_dir, &norm, &mut snapshot);
+    // Работы сценария с файлом `parallel` идут одновременно: порядок событий разных работ
+    // от исполнителя не зависит только внутри работы, поэтому события группируются по работам.
+    if scenario.join("parallel").exists()
+        && let Some(Value::Array(items)) = snapshot.get_mut("events.ndjson")
+    {
+        for item in items.iter_mut() {
+            item.as_object_mut().map(|fields| fields.remove("seq"));
+        }
+        items.sort_by_key(|item| item.get("job").and_then(Value::as_str).unwrap_or_default().to_string());
+    }
     Outcome { code: output.status.code().unwrap_or(-1), snapshot, console }
 }
 

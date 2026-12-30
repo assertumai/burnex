@@ -1,0 +1,38 @@
+version: 1
+kind: pipeline
+name: loops
+fail_fast: false
+loops:
+  polish:
+    jobs: [write, check]
+    max_iterations: 4
+  stuck:
+    jobs: [spin]
+    while: "jobs.spin.status == 'success'"
+    max_iterations: 2
+jobs:
+  write:
+    outputs: [round]
+    steps:
+      - id: draft
+        run: [sh, -c, 'echo "проход $BURNEX_LOOP_ITERATION из $BURNEX_LOOP_ITERATION_MAX ($BURNEX_LOOP)" >> draft.txt; echo "round=$BURNEX_LOOP_ITERATION" >> "$BURNEX_JOB_OUTPUTS"']
+  check:
+    needs: [write]
+    steps:
+      - id: enough
+        run: [sh, -c, 'echo "проверка раунда $NEEDS_WRITE_round"; test "$(wc -l < draft.txt | tr -d " ")" -ge 3']
+  spin:
+    steps:
+      - id: turn
+        run: echo turn
+  publish:
+    needs: [check]
+    steps:
+      - id: ship
+        run: [sh, -c, 'wc -l < draft.txt | tr -d " "']
+  mourn:
+    needs: [spin]
+    on: failure
+    steps:
+      - id: note
+        run: echo "цикл не сошёлся"

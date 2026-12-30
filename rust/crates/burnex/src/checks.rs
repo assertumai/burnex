@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use burnex_base::units::{format_columns, format_duration, format_money, format_tokens, js_number};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use burnex_document::config::merge::{Source, describe_source};
 use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
@@ -159,6 +162,12 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         return Ok(CONFIG_ERROR);
     }
     let runs_root = if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { burnex_home.join("runs") } else { resolved.runs_root()? };
+    // Первый SIGINT или SIGTERM просит прогон остановиться; второй обрывает процесс, как обычно.
+    let cancel = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register_conditional_default(signal, Arc::clone(&cancel))?;
+        signal_hook::flag::register(signal, Arc::clone(&cancel))?;
+    }
     burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded: &expanded,
         config: &resolved.config,
@@ -166,7 +175,8 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
-        progress: &mut |line| println!("{line}"),
+        progress: Box::new(|line| println!("{line}")),
+        cancel: &cancel,
     })
 }
 
