@@ -112,6 +112,10 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
                 push(&["--output-schema", &schema.to_string_lossy()]);
             }
             push(&["-c", "approval_policy=\"never\""]);
+            // Из прав codex переводит только режим песочницы; allow, deny и enforce он не исполняет.
+            if let Some(mode) = effective_permissions(invocation.permissions, config.permissions.as_ref()).and_then(|policy| policy.mode) {
+                push(&["-c", &format!("sandbox_mode={}", json!(mode))]);
+            }
             // Серверы шага — переопределениями `mcp_servers.<имя>.*`: флага с файлом серверов у `codex exec` нет.
             for (name, server) in invocation.mcp.into_iter().flatten().filter(|_| config.mcp) {
                 let bare = !name.is_empty() && name.chars().all(|sign| sign.is_ascii_alphanumeric() || sign == '_' || sign == '-');
@@ -451,7 +455,7 @@ fn read_refusal(record: &Value) -> Option<Refusal> {
 }
 
 /// Действующие права шага: объявленные им, иначе права бэкенда; строгость наследуется.
-fn effective_permissions(declared: Option<&Permissions>, base: Option<&Value>) -> Option<Permissions> {
+pub(crate) fn effective_permissions(declared: Option<&Permissions>, base: Option<&Value>) -> Option<Permissions> {
     let list = |value: &Value| value.as_array().map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
     let base = base.map(|base| Permissions { mode: base["mode"].as_str().map(str::to_string), allow: list(&base["allow"]), deny: list(&base["deny"]), enforce: base["enforce"].as_str().map(str::to_string) });
     let enforce = declared.and_then(|policy| policy.enforce.clone()).or_else(|| base.as_ref().and_then(|policy| policy.enforce.clone()));

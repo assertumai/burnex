@@ -1,0 +1,16 @@
+version: 1
+kind: pipeline
+name: codex-permissions
+agent: codex
+model: gpt-5
+jobs:
+  only:
+    steps:
+      - id: base
+        prompt: Права из конфигурации.
+      - id: own
+        prompt: Права шага.
+        permissions: { mode: workspace-write, allow: ['Bash(ls *)'], deny: [Write] }
+      - id: bare
+        prompt: Права без режима.
+        permissions: { allow: [Read] }

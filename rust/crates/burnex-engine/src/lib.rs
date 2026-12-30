@@ -128,7 +128,10 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                     let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent.as_str())) else { return at(&format!("бэкенд {agent}")) };
                     // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
                     if agent != "claude" {
-                        if permissions.is_some() || backend.permissions.is_some() {
+                        // Codex переводит режим песочницы; строгий режим и незнакомое имя режима движок отклоняет сам.
+                        let policy = backend::effective_permissions(permissions.as_deref(), backend.permissions.as_ref());
+                        let translated = agent == "codex" && policy.as_ref().is_none_or(|policy| policy.enforce.as_deref() != Some("strict") && policy.mode.as_deref().is_none_or(|mode| ["read-only", "workspace-write", "danger-full-access"].contains(&mode)));
+                        if policy.is_some() && !translated {
                             return at(&format!("права (permissions) у бэкенда {agent}"));
                         }
                         if effort.is_some() && !backend::capabilities(agent, backend).effort {

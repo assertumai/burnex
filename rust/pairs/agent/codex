@@ -22,6 +22,6 @@ process.stdin.on('end', () => {
     out({ type: 'turn.failed', error: { message: 'модель недоступна' } });
     process.exit(1);
   }
-  out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${args.filter((arg) => arg.startsWith('mcp_servers.')).map((arg) => ` | ${arg}`).join('')}` } });
+  out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=')).map((arg) => ` | ${arg}`).join('')}` } });
   out({ type: 'turn.completed', usage: { input_tokens: 1500, cached_input_tokens: 300, output_tokens: 40 } });
 });
