@@ -253,43 +253,52 @@ pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<Vec<Part>> {
     prepared.map(|()| parts)
 }
 
+/// Предстартовый отказ в виде, который печатается диагностикой: сообщение — первое предложение, остальное — подсказка.
+pub(crate) fn preflight(text: String, at: &str, file: &str) -> burnex_base::Fault {
+    let fault = match text.split_once(". ") {
+        Some((message, hint)) => burnex_base::Fault::new(message).hint(hint),
+        None => burnex_base::Fault::new(text),
+    };
+    fault.file(Some(file)).at(Some(at))
+}
+
 /// Пригоден ли объявленный состав вложенных репозиториев для прогона: те же отказы, что у предстартовой проверки движка.
 pub(crate) fn check_nested(pipeline: &Pipeline, cwd: &Path, nested: &[String]) -> Result<()> {
     if nested.is_empty() {
         return Ok(());
     }
     if let Some(job) = pipeline.jobs.iter().find(|job| job.workspace.mode == "copy") {
-        bail!("Работа {} объявляет режим copy, а вложенные репозитории объявлены составом дерева (project.nested_repos). Копия не содержит .git, и объявленная часть в ней была бы каталогом без репозитория. Уберите nested_repos или переведите работу в режим cwd либо worktree", job.id);
+        return Err(preflight(format!("Работа {} объявляет режим copy, а вложенные репозитории объявлены составом дерева (project.nested_repos). Копия не содержит .git, и объявленная часть в ней была бы каталогом без репозитория. Уберите nested_repos или переведите работу в режим cwd либо worktree", job.id), &format!("jobs.{}.workspace.mode", job.id), &job.source).into());
     }
     if !is_git_worktree(cwd) {
-        bail!("Корень рабочего дерева не является репозиторием git, а вложенные репозитории объявлены составом (project.nested_repos)");
+        return Err(preflight("Корень рабочего дерева не является репозиторием git, а вложенные репозитории объявлены составом (project.nested_repos)".to_string(), "project.nested_repos", &pipeline.file).into());
     }
     let uses_worktree = pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree");
     let has_commit = |dir: &Path| git_in(dir, &["rev-parse", "--verify", "HEAD"], &[]).is_ok();
     for relative in nested {
         let full = cwd.join(relative);
-        let Ok(meta) = fs::metadata(&full) else { bail!("Объявленный вложенный репозиторий не существует: {relative}. Проверьте путь в project.nested_repos — опечатку или несклонированный подмодуль") };
+        let Ok(meta) = fs::metadata(&full) else { return Err(preflight(format!("Объявленный вложенный репозиторий не существует: {relative}. Проверьте путь в project.nested_repos — опечатку или несклонированный подмодуль"), "project.nested_repos", &pipeline.file).into()) };
         if !meta.is_dir() || !is_git_worktree(&full) {
-            bail!("Объявленный вложенный репозиторий не является рабочим деревом git: {relative}. project.nested_repos называет каталог, который сам является отдельным git-репозиторием");
+            return Err(preflight(format!("Объявленный вложенный репозиторий не является рабочим деревом git: {relative}. project.nested_repos называет каталог, который сам является отдельным git-репозиторием"), "project.nested_repos", &pipeline.file).into());
         }
         // Часть без коммита корневой `add -A` встроить не умеет, если только корень её не игнорирует.
         if !has_commit(&full) && git_in(cwd, &["check-ignore", "-q", "--", relative], &[]).is_err() {
-            bail!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а корневой репозиторий его не игнорирует. Корневой git не умеет встроить такой каталог ссылкой на коммит и отказывает целиком. Сделайте в {relative} первый коммит или добавьте его в .gitignore корня");
+            return Err(preflight(format!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а корневой репозиторий его не игнорирует. Корневой git не умеет встроить такой каталог ссылкой на коммит и отказывает целиком. Сделайте в {relative} первый коммит или добавьте его в .gitignore корня"), "project.nested_repos", &pipeline.file).into());
         }
         let top = git_in(&full, &["rev-parse", "--show-toplevel"], &[])?;
         if fs::canonicalize(top.trim())? != fs::canonicalize(&full)? {
-            bail!("Объявленный вложенный репозиторий {relative} принадлежит репозиторию {}, а не собственному. project.nested_repos называет каталог собственного репозитория, а не подкаталог корневого", top.trim());
+            return Err(preflight(format!("Объявленный вложенный репозиторий {relative} принадлежит репозиторию {}, а не собственному. project.nested_repos называет каталог собственного репозитория, а не подкаталог корневого", top.trim()), "project.nested_repos", &pipeline.file).into());
         }
         if !uses_worktree {
             continue;
         }
         if !has_commit(&full) {
-            bail!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а режим worktree заводит его дерево из HEAD. git worktree add … HEAD невозможен в репозитории без коммита. Сделайте в {relative} первый коммит либо переведите работы в режим cwd");
+            return Err(preflight(format!("Объявленный вложенный репозиторий {relative} не имеет ни одного коммита, а режим worktree заводит его дерево из HEAD. git worktree add … HEAD невозможен в репозитории без коммита. Сделайте в {relative} первый коммит либо переведите работы в режим cwd"), "project.nested_repos", &pipeline.file).into());
         }
         // Запись gitlink (режим 160000) — не файл части: её корень вправе держать.
         let tracked = git_in(cwd, &["ls-files", "-s", "--", &format!("{relative}/")], &[]).is_ok_and(|listing| listing.split('\n').any(|line| !line.is_empty() && !line.starts_with("160000 ")));
         if tracked {
-            bail!("Корневой репозиторий отслеживает файлы по пути объявленного вложенного репозитория {relative}. Выкладка корня в режиме worktree займёт этот каталог, и git worktree add части откажет посреди подготовки. Уберите файлы части из индекса корня либо переведите работы в режим cwd");
+            return Err(preflight(format!("Корневой репозиторий отслеживает файлы по пути объявленного вложенного репозитория {relative}. Выкладка корня в режиме worktree займёт этот каталог, и git worktree add части откажет посреди подготовки. Уберите файлы части из индекса корня либо переведите работы в режим cwd"), "project.nested_repos", &pipeline.file).into());
         }
     }
     Ok(())

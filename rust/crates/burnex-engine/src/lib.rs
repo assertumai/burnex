@@ -553,7 +553,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let nested = options.config.project.nested_repos.as_deref().unwrap_or(&[]);
     let anchor_kind = Kind::detect(options.cwd, nested);
     if anchor_kind != Kind::Git && pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree") && !anchor::is_git_worktree(options.cwd) {
-        bail!("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git");
+        return Err(workspace::preflight("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git".to_string(), "workspace.mode", &pipeline.file).into());
     }
     workspace::check_nested(pipeline, options.cwd, nested)?;
     // Репозиторий без первого коммита записи не даёт.

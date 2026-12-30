@@ -257,6 +257,8 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         }),
         cancel: &cancel,
     })
+    // Предстартовый отказ — диагностика с местом и кодом ошибки конфигурации, как у проверки пайплайна.
+    .or_else(|error| error.downcast::<burnex_base::Fault>().map(refuse_at))
 }
 
 fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> i32 {
