@@ -282,6 +282,7 @@ impl Engine<'_> {
             (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found) },
             (None, StepBody::Run { .. }) => self.perform_run(&place)?,
             (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
+            (None, StepBody::Plugin { name, fields }) if name == "decision" => self.perform_decision(&place, fields)?,
             (None, other) => bail!("шаг вида {} исполнитель не ведёт", other.kind()),
         };
         if let Some(found) = exceeded.as_ref().filter(|found| status == "budget_exceeded" || found.run) {

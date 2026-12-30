@@ -107,7 +107,7 @@ impl Engine<'_> {
         if job.budget_exempt != Some(true) {
             scopes.push(Scope { name: "пайплайн".to_string(), reach: Reach::Run, limits: Limits::of(self.pipeline.budget.as_ref()), started: None });
         }
-        state.usage.check(&scopes, self.started.elapsed().as_millis() as f64)
+        state.usage.check(&scopes, &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64)
     }
 
     fn loop_scope(def: &Loop, started: Option<Instant>) -> Scope<'_> {
@@ -119,7 +119,7 @@ impl Engine<'_> {
     pub(crate) fn loop_exhausted(&self, def: &Loop) -> bool {
         let state = self.state();
         let scope = Self::loop_scope(def, state.loops.get(&def.id).and_then(|runtime| runtime.started));
-        state.usage.check(&[scope], self.started.elapsed().as_millis() as f64).is_some()
+        state.usage.check(&[scope], &|since| crate::active_ms(&state.waits, since.unwrap_or(self.started)) as f64).is_some()
     }
 }
 
@@ -231,7 +231,7 @@ impl UsageBook {
     }
 
     /// Первый перейдённый потолок среди областей, от ближней к дальней.
-    pub fn check(&self, scopes: &[Scope], run_elapsed_ms: f64) -> Option<Exceeded> {
+    pub fn check(&self, scopes: &[Scope], elapsed_since: &dyn Fn(Option<Instant>) -> f64) -> Option<Exceeded> {
         const PASS: u32 = 100_000;
         for scope in scopes {
             let within = |address: &Address| match &scope.reach {
@@ -250,10 +250,8 @@ impl UsageBook {
             if let Some(limit) = scope.limits.cost_micro_usd.filter(|limit| used.cost_micro_usd > *limit) {
                 return exceeded("cost", used.cost_micro_usd, limit);
             }
-            let elapsed = match scope.started.filter(|_| !run) {
-                Some(started) => started.elapsed().as_millis() as f64,
-                None => run_elapsed_ms,
-            };
+            // Время области идёт от её начала, у прогона — от его начала; ожидания решения вычтены.
+            let elapsed = elapsed_since(scope.started.filter(|_| !run));
             if let Some(limit) = scope.limits.wallclock_ms.filter(|limit| elapsed > *limit) {
                 return exceeded("wallclock", elapsed, limit);
             }

@@ -9,6 +9,7 @@ mod agent;
 mod anchor;
 mod backend;
 mod context;
+mod decision;
 mod job;
 mod prices;
 mod process;
@@ -25,7 +26,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use burnex_document::config::typed::Config;
@@ -182,6 +183,14 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                         return at("предикат schema у шага агента");
                     }
                 }
+                StepBody::Plugin { name, fields } if name == "decision" => {
+                    if let Some(what) = decision::unsupported(fields) {
+                        return at(what);
+                    }
+                    if !step.common.expect.is_empty() || step.common.attempts.max.0 > 1.0 {
+                        return at("проверки и повторы у шага decision");
+                    }
+                }
                 other => return at(&format!("шаг вида {}", other.kind())),
             }
             if matches!(&step.body, StepBody::Run { output_schema_path: Some(_), .. }) {
@@ -190,6 +199,25 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
     }
     None
+}
+
+/// Время с момента `since` за вычетом ожиданий решения: они могут перекрываться у параллельных работ.
+pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
+    let mut clipped: Vec<(Instant, Instant)> = waits.iter().map(|(start, end)| ((*start).max(since), *end)).filter(|(start, end)| end > start).collect();
+    clipped.sort();
+    let mut slept = Duration::ZERO;
+    let mut merged: Option<(Instant, Instant)> = None;
+    for (start, end) in clipped {
+        match &mut merged {
+            Some((_, merged_end)) if start <= *merged_end => *merged_end = (*merged_end).max(end),
+            _ => {
+                slept += merged.map_or(Duration::ZERO, |(start, end)| end - start);
+                merged = Some((start, end));
+            }
+        }
+    }
+    slept += merged.map_or(Duration::ZERO, |(start, end)| end - start);
+    since.elapsed().saturating_sub(slept).as_millis() as u64
 }
 
 /// Запись контекста, которую исполнитель не собирает: знание, `item_refs`, шаблон со скобками.
@@ -255,6 +283,10 @@ pub(crate) struct State<'a> {
     pub reported_denials: HashSet<String>,
     /// Диалоги, уже получившие контекст пайплайна и работы.
     pub context_sent: HashSet<String>,
+    /// Решения, которых прогон сейчас ждёт.
+    pub awaiting: Vec<Value>,
+    /// Отрезки ожидания решения: в бюджет времени они не входят.
+    pub waits: Vec<(Instant, Instant)>,
     /// Заметка о провале прошлого прогона, ещё не отданная шагу агента.
     pub failure_note: Option<String>,
     /// Сессии агентов прогона.
@@ -380,7 +412,7 @@ impl<'a> Engine<'a> {
     fn status_document(&self, state: &State, status: &str) -> Value {
         let pipeline = self.pipeline;
         let blocking = |status: Option<&str>| matches!(status, Some("failed" | "budget_exceeded"));
-        let used = state.usage.budget(self.started.elapsed().as_millis() as u64);
+        let used = state.usage.budget(active_ms(&state.waits, self.started));
         let mut budget = json!({ "tokens_used": used["tokens_used"] });
         if let Some(tokens) = pipeline.budget.as_ref().and_then(|limits| limits.tokens) {
             budget["tokens_limit"] = json!(tokens);
@@ -424,6 +456,9 @@ impl<'a> Engine<'a> {
         });
         if let Some(blocked) = blocked {
             document["resume"] = json!({ "command": format!("burnex resume {} --from {}", short_run_id(&self.run_id), self.resume_target(&blocked)), "blocked_by": blocked });
+        }
+        if !state.awaiting.is_empty() {
+            document["awaiting"] = json!(state.awaiting);
         }
         document["updated_at"] = json!(iso(now_ms()));
         document
@@ -580,7 +615,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commit,
-        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), context_sent: HashSet::new(), awaiting: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -631,7 +666,10 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         _ => 1,
     };
     engine.refresh(status)?;
-    let report = engine.state().usage.report(&run_id, engine.started.elapsed().as_millis() as u64);
+    let report = {
+        let state = engine.state();
+        state.usage.report(&run_id, active_ms(&state.waits, engine.started))
+    };
     let usage: UsageReport = serde_json::from_value(report).context("usage.json не подходит под схему журнала")?;
     engine.state().writer.write_usage(&usage)?;
     manifest["finished_at"] = json!(iso(now_ms()));

@@ -161,6 +161,8 @@ impl Normalizer {
                         let value = match key.as_str() {
                             "pid" => json!(0),
                             key if DURATIONS.contains(&key) => json!(0),
+                            // Имя ожидания решения — хеш от момента его начала.
+                            "wait_id" => json!("<wait>"),
                             key if HASHES.contains(&key) && (value.is_string() || value.is_object()) => json!("<hash>"),
                             _ => self.value(value),
                         };

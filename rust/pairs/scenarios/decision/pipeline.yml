@@ -1,0 +1,35 @@
+version: 1
+kind: pipeline
+name: decision
+fail_fast: false
+jobs:
+  ship:
+    steps:
+      - id: build
+        run: echo built
+      - id: approve
+        decision:
+          prompt: Выпускаем?
+          outcomes:
+            ok: continue
+            no: { effect: reject, label: Отклонить }
+          deadline: 1s
+          on_expire: ok
+      - id: release
+        run: echo released
+  stop:
+    steps:
+      - id: ask
+        decision:
+          prompt: Продолжать?
+          outcomes: { yes: continue, no: reject }
+          deadline: 1s
+          on_expire: no
+      - id: never
+        run: echo never
+  after:
+    needs: [stop]
+    on: failure
+    steps:
+      - id: note
+        run: echo noted

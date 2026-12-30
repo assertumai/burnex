@@ -154,6 +154,10 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
     for item in &pipeline.jobs {
+        // Решение, не применённое прошлым прогоном, движок переносит в новый; исполнитель этого не умеет.
+        if item.steps.iter().any(|step| matches!(step.body, StepBody::Plugin { .. })) {
+            return job("есть шаг decision", item);
+        }
         // Движок перенимает каталог дерева у исходного прогона; исполнитель этого не умеет.
         if item.workspace.mode != "cwd" {
             return job("работа идёт в отдельном дереве", item);
