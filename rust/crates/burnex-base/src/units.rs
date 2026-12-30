@@ -3,9 +3,36 @@
 
 use crate::Fault;
 
-/// Число так, как его печатает JavaScript: целое без дробной части.
+/// Число так, как его печатает JavaScript (`String(число)`): кратчайшая запись,
+/// от 1e21 и ниже 1e-6 — с порядком, ноль без знака.
 pub fn js_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e21 { format!("{value:.0}") } else { value.to_string() }
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    if value.is_infinite() {
+        return format!("{sign}Infinity");
+    }
+    // Кратчайшая запись, читаемая обратно в то же число: значащие цифры и порядок.
+    let shortest = format!("{:e}", value.abs());
+    let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let count = digits.len() as i32;
+    let body = if (count..=21).contains(&point) {
+        format!("{digits}{}", "0".repeat((point - count) as usize))
+    } else if (1..=21).contains(&point) {
+        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+    } else if (-5..=0).contains(&point) {
+        format!("0.{}{digits}", "0".repeat(-point as usize))
+    } else {
+        let tail = if count > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        format!("{}{tail}e{}{}", &digits[..1], if point > 0 { "+" } else { "-" }, (point - 1).abs())
+    };
+    format!("{sign}{body}")
 }
 
 /// `Number.prototype.toFixed`: точное десятичное значение числа, половина округляется от нуля.
@@ -23,6 +50,34 @@ pub fn to_fixed(value: f64, digits: usize) -> String {
     let (whole, fraction) = text.split_at(text.len() - digits);
     let sign = if value < 0.0 && scaled != 0 { "-" } else { "" };
     if digits == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
+}
+
+/// `Number(строка)`: пустая строка — ноль, допустимы `0x`, `0o`, `0b` и
+/// `Infinity` со знаком; всё прочее, что не десятичная запись, — NaN.
+pub fn js_to_number(text: &str) -> f64 {
+    let text = js_trim(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            let valid = !digits.is_empty() && digits.chars().all(|symbol| symbol.is_digit(radix));
+            return if valid { digits.chars().fold(0.0, |sum, symbol| sum * f64::from(radix) + f64::from(symbol.to_digit(radix).unwrap_or(0))) } else { f64::NAN };
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    // Десятичная запись: цифры, необязательная точка, необязательный порядок.
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent.strip_prefix(['+', '-']).unwrap_or(exponent))),
+        None => (unsigned, None),
+    };
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let shaped = digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty()) && exponent.is_none_or(|exponent| !exponent.is_empty() && digits(exponent));
+    if shaped { text.parse().unwrap_or(f64::NAN) } else { f64::NAN }
 }
 
 /// Число значением JSON: целое пишется целым, как в JSON из JavaScript.

@@ -54,3 +54,30 @@ fn job_outputs_answer_as_typescript_does() {
         assert_eq!(got, case["expected"], "файл выходов: {:?}", text.chars().take(60).collect::<String>());
     }
 }
+
+#[test]
+fn params_resolve_as_typescript_does() {
+    use burnex_base::units::{js_number, js_to_number};
+    use burnex_document::params::{ParamContext, resolve_params};
+
+    let vectors: Value = serde_json::from_str(include_str!("../../../vectors/params.json")).unwrap();
+    for case in vectors["numbers"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        assert_eq!(json!(js_number(js_to_number(text))), case["expected"], "Number({text:?})");
+    }
+    for case in vectors["printed"].as_array().unwrap() {
+        let bytes: Vec<u8> = serde_json::from_value(case["bits"].clone()).unwrap();
+        let value = f64::from_le_bytes(bytes.try_into().unwrap());
+        assert_eq!(json!(js_number(value)), case["expected"], "String({})", case["value"]);
+    }
+    let cases = vectors["cases"].as_array().unwrap();
+    assert!(cases.len() > 25);
+    for case in cases {
+        let context = ParamContext { file: "/work/file.yml", what: case["what"].as_str().unwrap(), owner: case["owner"].as_str() };
+        let got = match resolve_params(case["declared"].as_object().unwrap(), case["provided"].as_object().unwrap(), context) {
+            Ok(resolved) => json!({ "ok": resolved }),
+            Err(fault) => json!({ "error": fault }),
+        };
+        assert_eq!(got.to_string(), case["expected"].to_string(), "переданы: {}", case["provided"]);
+    }
+}

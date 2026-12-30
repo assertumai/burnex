@@ -9,6 +9,7 @@ pub mod glob;
 pub mod interpolate;
 pub mod load;
 pub mod outputs;
+pub mod params;
 pub mod schema;
 
 use serde_json::Value;

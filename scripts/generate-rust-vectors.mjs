@@ -39,6 +39,8 @@ import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
 import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
 
+import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
+
 /** Ответ функции либо её отказ: сообщение, место и подсказка — часть контракта. */
 function outcome(call) {
   try {
@@ -413,6 +415,31 @@ function loadVector([kind, document]) {
   return { kind, document, expected };
 }
 
+const declaredParams = {
+  change: { type: 'string', required: true },
+  title: { type: 'string', default: 'без названия' },
+  count: { type: 'int', default: 3 },
+  limit: { type: 'int' },
+  dry: { type: 'bool', default: false },
+  force: { type: 'bool', required: true },
+  textual: { type: 'int', default: '7' },
+  flag: { type: 'bool', default: 'TRUE' },
+  label: { type: 'string', default: 5 },
+};
+const paramCases = [
+  [declaredParams, { change: 'x', force: true }, 'inputs'], [declaredParams, { change: 'x', force: 'false' }, 'inputs'], [declaredParams, { change: 'x', force: 'True' }, 'with', 'jobs.build'],
+  [declaredParams, { change: 5, force: true, count: '12', limit: 4, dry: 'FALSE', title: true }, 'inputs'], [declaredParams, { force: true }, 'inputs'], [declaredParams, { force: true }, 'with', 'jobs.build'],
+  [declaredParams, { change: 'x' }, 'inputs'], [declaredParams, { change: 'x', force: 'да' }, 'inputs'], [declaredParams, { change: 'x', force: 1 }, 'inputs'], [declaredParams, { change: 'x', force: true, count: '1.5' }, 'inputs'],
+  [declaredParams, { change: 'x', force: true, count: 1.5 }, 'with', 'jobs.a'], [declaredParams, { change: 'x', force: true, count: 'много' }, 'inputs'], [declaredParams, { change: 'x', force: true, count: '' }, 'inputs'],
+  [declaredParams, { change: 'x', force: true, count: ' 42 ' }, 'inputs'], [declaredParams, { change: 'x', force: true, count: '0x10' }, 'inputs'], [declaredParams, { change: 'x', force: true, count: '1e3' }, 'inputs'],
+  [declaredParams, { change: 'x', force: true, count: '-0' }, 'inputs'], [declaredParams, { change: 'x', force: true, count: 'Infinity' }, 'inputs'], [declaredParams, { change: 'x', force: true, count: true }, 'inputs'],
+  [declaredParams, { change: 'x', force: true, unknown: 1 }, 'inputs'], [declaredParams, { change: 'x', force: true, unknown: 1 }, 'with', 'jobs.build'], [{}, { any: 1 }, 'inputs'], [{}, {}, 'inputs'],
+  [{ bad: { type: 'int', default: 'x' } }, {}, 'inputs'], [{ bad: { type: 'bool', default: 'x' } }, {}, 'with', 'jobs.z'], [{ big: { type: 'int' } }, { big: 1e21 }, 'inputs'], [{ big: { type: 'string' } }, { big: 1e21 }, 'inputs'],
+  [{ small: { type: 'string' } }, { small: 0.000001234 }, 'inputs'],
+];
+const numberTexts = ['', ' ', '0', '-0', '+5', '12', ' 12 ', '1.5', '.5', '5.', '1e3', '1E-2', '1e', 'e3', '0x10', '0X1f', '-0x10', '0b101', '0o17', '0b', 'Infinity', '-Infinity', '+Infinity', 'infinity', 'inf', 'NaN', 'nan',
+  '1_000', '1,5', '12abc', '--1', '1 2', '\n7\t', '\ufeff8', '00012', '1.2.3', '9007199254740993', '1e400', '0.1e1', '+.5e+1', '.', '+', '-', '0x', '٣'];
+
 /** Случаи разрешения конфигурации: файлы пользователя и проекта, флаги. */
 const resolveCases = [
   { name: 'только встроенные умолчания' },
@@ -485,6 +512,17 @@ const files = {
       ...pipelineDocs.map((document) => ({ schema: 'pipeline', document, ...verdict('pipeline', document) })),
       ...configDocs.map((document) => ({ schema: 'config', document, ...verdict('config', document) })),
     ],
+  },
+  'params.json': {
+    cases: paramCases.map(([declared, provided, what, owner]) => ({
+      declared,
+      provided,
+      what,
+      owner: owner ?? null,
+      expected: outcome(() => resolveParams(declared, provided, { file: '/work/file.yml', what, ...(owner === undefined ? {} : { owner }) })),
+    })),
+    printed: [0, -0, 1, -1, 0.1, 1.5, 123456789, 1e21, 1e20, 123456789012345680000, 1.5e21, 1e-6, 1e-7, 1.234e-7, 0.000001234, 5e-324, 1.7976931348623157e308, -2.5e-9, 100, 0.30000000000000004, 2 ** 53, 1 / 3, NaN, Infinity, -Infinity].map((value) => ({ value: Number.isFinite(value) ? value : String(value), bits: [...new Uint8Array(new Float64Array([value]).buffer)], expected: String(value) })),
+    numbers: numberTexts.map((text) => ({ text, expected: String(Number(text)) })),
   },
   'load.json': loadCases.map(loadVector),
   'config-resolve.json': resolveCases.map(resolveVector),
