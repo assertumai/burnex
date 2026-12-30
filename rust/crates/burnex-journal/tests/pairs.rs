@@ -34,10 +34,15 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
+/// `shared` — каталог, общий для обоих исполнителей: проект сценария лежит в нём по
+/// одному и тому же пути, иначе хеш замка и ключи шагов разойдутся из-за пути файла.
+fn run_scenario(executor: &[String], scenario: &Path, shared: &Path) -> Outcome {
     let work = tempfile::tempdir().unwrap();
     let root = work.path().canonicalize().unwrap();
-    let (home, project) = (root.join("home"), root.join("project"));
+    let (home, project) = (root.join("home"), shared.join("project"));
+    if project.exists() {
+        fs::remove_dir_all(&project).unwrap();
+    }
     copy_dir(scenario, &project);
     fs::create_dir_all(project.join(".burnex")).unwrap();
     fs::write(project.join(".burnex/config.yml"), "version: 1\n").unwrap();
@@ -66,23 +71,40 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
         }),
     }
     .unwrap_or_else(|error| panic!("не запущен исполнитель {executor:?}: {error}"));
-    let console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let mut console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 
     let runs = home.join(".burnex/runs");
-    let run_dir = fs::read_dir(&runs)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .flat_map(|key| fs::read_dir(key.path()).into_iter().flatten().flatten())
-        .map(|entry| entry.path())
-        .find(|path| path.is_dir() && !path.is_symlink());
-    let Some(run_dir) = run_dir else { panic!("исполнитель {executor:?} не оставил каталога прогона:\n{console}") };
+    let run_dirs = || -> Vec<PathBuf> {
+        fs::read_dir(&runs)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .flat_map(|key| fs::read_dir(key.path()).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && !path.is_symlink())
+            .collect()
+    };
+    let Some(mut run_dir) = run_dirs().into_iter().next() else { panic!("исполнитель {executor:?} не оставил каталога прогона:\n{console}") };
+    // Сценарий с файлом `resume` возобновляется (строки файла — аргументы команды), и сравнивается
+    // возобновлённый прогон. Перед возобновлением в доме появляется файл `second`: по нему шаг
+    // сценария отличает второй заход от первого.
+    let mut output = output;
+    let mut source = None;
+    if let Ok(text) = fs::read_to_string(scenario.join("resume")) {
+        fs::write(home.join("second"), "").unwrap();
+        let first = run_dir.file_name().unwrap().to_string_lossy().to_string();
+        output = Command::new(&executor[0]).args(&executor[1..]).arg("resume").args(text.lines()).arg(&first).current_dir(&project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", &home).env("LANG", "C.UTF-8").output().unwrap();
+        console = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let Some(resumed) = run_dirs().into_iter().find(|dir| *dir != run_dir) else { panic!("исполнитель {executor:?} не возобновил прогон:\n{console}") };
+        run_dir = resumed;
+        source = Some(first);
+    }
     let run_id = run_dir.file_name().unwrap().to_string_lossy().to_string();
     // Ключ проекта считается от его пути и у двух запусков во временных каталогах разный.
     let key = run_dir.parent().and_then(|dir| dir.file_name()).unwrap().to_string_lossy().to_string();
-    let norm = Normalizer { root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string(), key };
+    let norm = Normalizer { source, project: project.to_string_lossy().to_string(), root: root.to_string_lossy().to_string(), run_id: run_id.clone(), short: run_id.rsplit('-').next().unwrap().to_string(), key };
     let mut snapshot = BTreeMap::new();
     collect(&run_dir, &run_dir, &norm, &mut snapshot);
     // Работы сценария с файлом `parallel` идут одновременно: порядок событий разных работ
@@ -99,6 +121,9 @@ fn run_scenario(executor: &[String], scenario: &Path) -> Outcome {
 }
 
 struct Normalizer {
+    /// Прогон, который возобновляли.
+    source: Option<String>,
+    project: String,
     root: String,
     run_id: String,
     short: String,
@@ -109,11 +134,12 @@ struct Normalizer {
 const DROPPED: &[&str] = &["ts", "engine", "executor", "owner", "format"];
 const DURATIONS: &[&str] = &["wallclock_ms", "silent_ms", "wait_ms", "actual_ms"];
 /// Хеши считаются от вывода своей библиотеки и между исполнителями не совпадают.
-const HASHES: &[&str] = &["lock_hash", "key", "dirty_hash", "source_commits"];
+const HASHES: &[&str] = &["dirty_hash", "source_commits"];
 
 impl Normalizer {
     fn text(&self, text: &str) -> String {
-        let text = text.replace(&self.root, "<root>").replace(&self.run_id, "<run>").replace(&self.short, "<run>").replace(&self.key, "<key>");
+        let text = self.source.as_ref().map_or_else(|| text.to_string(), |source| text.replace(source, "<source>"));
+        let text = text.replace(&self.project, "<root>/project").replace(&self.root, "<root>").replace(&self.run_id, "<run>").replace(&self.short, "<run>").replace(&self.key, "<key>");
         mask_moments(&text)
     }
 
@@ -238,7 +264,9 @@ fn scenarios_give_the_same_run_directory_under_both_executors() {
     let mut failures = Vec::new();
     for scenario in &scenarios {
         let name = scenario.file_name().unwrap().to_string_lossy().to_string();
-        let (left, right) = (run_scenario(&first, scenario), run_scenario(&second, scenario));
+        let shared = tempfile::tempdir().unwrap();
+        let shared = shared.path().canonicalize().unwrap();
+        let (left, right) = (run_scenario(&first, scenario, &shared), run_scenario(&second, scenario, &shared));
         // Сценарий обязан быть прогоном, а не отказом разбора: иначе сравнивать нечего.
         assert!(left.snapshot.contains_key("status.json"), "{name}: прогона не было:\n{}", left.console);
         if left.code != right.code {

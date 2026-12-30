@@ -25,6 +25,8 @@ pub enum Call {
     Lint { target: Option<String>, inputs: Map<String, Value> },
     /// Прогон исполнителем на Rust: только по явной просьбе (`BURNEX_EXECUTOR=rust`).
     Run { target: Option<String>, inputs: Map<String, Value> },
+    /// Возобновление прогона, который вёл исполнитель на Rust: прогон Node возобновляет Node.
+    Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
     Config { flags: Vec<(String, Value)> },
     Schema { out: Option<String> },
 }
@@ -35,6 +37,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let mut inputs = Map::new();
     let mut flags = Vec::new();
     let mut out = None;
+    let (mut from, mut dry_run) = (None, false);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let (name, inline) = match arg.strip_prefix("--").map(|flag| flag.split_once('=')) {
@@ -48,7 +51,9 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
         };
         let mut value = || inline.clone().or_else(|| rest.next().cloned());
         match (command, name) {
-            ("lint" | "run", "input") => {
+            ("resume", "from") => from = Some(value()?),
+            ("resume", "dry-run") if inline.is_none() => dry_run = true,
+            ("lint" | "run", "input") | ("resume", "set") => {
                 let pair = value()?;
                 let (key, text) = pair.split_once('=')?;
                 inputs.insert(key.to_string(), Value::String(text.to_string()));
@@ -71,6 +76,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
             }
             if command == "run" { Call::Run { target, inputs } } else { Call::Lint { target, inputs } }
         }
+        "resume" => Call::Resume { run: positional.next(), inputs, from, dry_run },
         "config" => Call::Config { flags },
         "schema" => Call::Schema { out },
         _ => return None,
@@ -154,14 +160,60 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 
 /// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
 fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>) -> Result<i32> {
-    let Place { resolved, cwd, .. } = *place;
-    let target = target.unwrap_or_else(|| default_target(cwd));
+    let target = target.unwrap_or_else(|| default_target(place.cwd));
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(CONFIG_ERROR) };
     diagnostics.iter().for_each(print);
     if has_errors(&diagnostics) {
         return Ok(CONFIG_ERROR);
     }
-    let runs_root = if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { burnex_home.join("runs") } else { resolved.runs_root()? };
+    launch(place, burnex_home, node_bin, &expanded, None)
+}
+
+fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
+    if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Ok(burnex_home.join("runs")) } else { Ok(resolved.runs_root()?) }
+}
+
+fn refuse(message: String, hint: Option<String>) -> i32 {
+    print(&Diagnostic { severity: Severity::Error, message, file: None, at: None, hint });
+    CONFIG_ERROR
+}
+
+/// Возобновление прогона исполнителем на Rust. `None` — прогон вёл Node, он его и возобновляет.
+fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Option<&str>, call: (&Map<String, Value>, Option<&str>, bool)) -> Result<Option<i32>> {
+    use burnex_engine::resume::{Refusal, Source as Run, plan, unsupported};
+    let Place { resolved, cwd, engine, .. } = *place;
+    let (overrides, from, dry_run) = call;
+    let Ok(paths) = burnex_journal::resolve_run(&runs_root(resolved, burnex_home)?, &burnex_journal::find_project_root(cwd), run) else { return Ok(None) };
+    let Ok(source) = Run::read(&paths.dir) else { return Ok(None) };
+    if !source.led_by_rust() {
+        return Ok(None);
+    }
+    // Входы — те, с которыми шёл прошлый прогон; `--set` их переопределяет.
+    let mut inputs: Map<String, Value> = source.manifest["inputs"].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect();
+    inputs.extend(overrides.clone());
+    let Some((expanded, _)) = expand_and_lint(place, source.manifest["pipeline_file"].as_str().unwrap_or_default(), &inputs) else { return Ok(Some(CONFIG_ERROR)) };
+    if let Some(what) = unsupported(&expanded, &resolved.config, cwd) {
+        return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
+    }
+    let plan = match plan(&expanded, &source, cwd, from, &engine.to_string_lossy()) {
+        Ok(plan) => plan,
+        Err(error) => {
+            let refusal = error.downcast::<Refusal>()?;
+            return Ok(Some(refuse(refusal.message, refusal.hint)));
+        }
+    };
+    plan.describe().iter().for_each(|line| println!("{line}"));
+    if dry_run {
+        println!("пробный запуск: ничего не исполнено, прогон не создан");
+        return Ok(Some(0));
+    }
+    launch(place, burnex_home, node_bin, &expanded, Some(&plan)).map(Some)
+}
+
+/// Запустить прогон раскрытого пайплайна.
+fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>) -> Result<i32> {
+    let Place { resolved, cwd, .. } = *place;
+    let runs_root = runs_root(resolved, burnex_home)?;
     // Первый SIGINT или SIGTERM просит прогон остановиться; второй обрывает процесс, как обычно.
     let cancel = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -169,10 +221,12 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         signal_hook::flag::register(signal, Arc::clone(&cancel))?;
     }
     burnex_engine::run_pipeline(burnex_engine::RunOptions {
-        expanded: &expanded,
+        expanded,
+        resume,
         config: &resolved.config,
         project_root: &burnex_journal::find_project_root(cwd),
         cwd,
+        engine_root: &place.engine.to_string_lossy(),
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
@@ -308,6 +362,10 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
         Call::Run { target, inputs } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { anyhow::bail!("исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN") };
             run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs).map(Some)
+        }
+        Call::Resume { run, inputs, from, dry_run } => {
+            let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { return Ok(None) };
+            resume_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, run.as_deref(), (&inputs, from.as_deref(), dry_run))
         }
         Call::Config { .. } => {
             config_report(&resolved).iter().for_each(|line| println!("{line}"));

@@ -1,0 +1,432 @@
+//! Возобновление прогона: какие шаги прошлого прогона переносятся в новый,
+//! какие исполняются заново и к какому состоянию возвращается дерево.
+//!
+//! Умеет пайплайны, где все работы идут в рабочем каталоге проекта (режим `cwd`)
+//! репозитория git, без циклов и шагов агента: остальное называет
+//! [`unsupported`], и возобновление до начала отказывает.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use burnex_document::config::typed::Config;
+use burnex_document::graph::execution_order;
+use burnex_document::lock::{job_lock_hash, parse_lock, step_key};
+use burnex_document::model::{ExpandedPipeline, Job, Step, StepBody};
+use burnex_journal::short_run_id;
+use serde_json::Value;
+
+use crate::anchor::{Anchor, Anchorer, Kind};
+use crate::graph_of;
+
+/// Прогон, который возобновляют.
+pub struct Source {
+    pub run_id: String,
+    pub dir: PathBuf,
+    pub manifest: Value,
+    pub status: Value,
+}
+
+impl Source {
+    pub fn read(dir: &Path) -> Result<Self> {
+        let read = |name: &str| -> Result<Value> {
+            let file = dir.join(name);
+            serde_json::from_str(&fs::read_to_string(&file).with_context(|| format!("не прочитан {}", file.display()))?).with_context(|| format!("не разобран {}", file.display()))
+        };
+        let manifest = read("run.json")?;
+        Ok(Self { run_id: manifest["run_id"].as_str().unwrap_or_default().to_string(), dir: dir.to_path_buf(), status: read("status.json")?, manifest })
+    }
+
+    /// Вёл ли прогон исполнитель на Rust: чужой прогон он не возобновляет.
+    pub fn led_by_rust(&self) -> bool {
+        self.manifest["executor"].as_str() == Some("rust")
+    }
+}
+
+/// Отказ возобновления, который читает человек: сообщение и подсказка.
+#[derive(Debug)]
+pub struct Refusal {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn refuse<T>(message: String, hint: String) -> Result<T> {
+    Err(Refusal { message, hint: Some(hint) }.into())
+}
+
+pub(crate) enum Decision {
+    /// Шаг переносится: его запись из прошлого прогона.
+    Reuse(Value),
+    Rerun(String),
+    Skip(String),
+}
+
+pub(crate) struct StepPlan {
+    pub job: String,
+    pub step: String,
+    pub decision: Decision,
+}
+
+/// План возобновления.
+pub struct Plan {
+    pub(crate) source_run_id: String,
+    pub(crate) steps: Vec<StepPlan>,
+    /// К какому состоянию и какие пути дерева вернуть перед прогоном.
+    pub(crate) restore: Option<(Anchor, Vec<String>)>,
+    ignored_edits: Vec<String>,
+    from_scratch: bool,
+    /// Прошлый прогон оборвался на шаге: заметка об этом ждёт шага агента.
+    pub(crate) failure_note: bool,
+}
+
+impl Plan {
+    pub(crate) fn decision(&self, job: &str, step: &str) -> Option<&Decision> {
+        self.steps.iter().find(|plan| plan.job == job && plan.step == step).map(|plan| &plan.decision)
+    }
+
+    /// План строками, как его печатает команда.
+    pub fn describe(&self) -> Vec<String> {
+        let short = short_run_id(&self.source_run_id);
+        let width = self.steps.iter().map(|plan| plan.job.chars().count() + 1 + plan.step.chars().count()).max().unwrap_or(0);
+        let mut jobs: Vec<&String> = Vec::new();
+        for plan in &self.steps {
+            if !jobs.contains(&&plan.job) {
+                jobs.push(&plan.job);
+            }
+        }
+        let mut lines = Vec::new();
+        for job in jobs {
+            let steps: Vec<&StepPlan> = self.steps.iter().filter(|plan| &plan.job == job).collect();
+            let first_rerun = steps.iter().find_map(|plan| match &plan.decision {
+                Decision::Rerun(reason) => Some((&plan.step, reason)),
+                _ => None,
+            });
+            lines.push(if steps.iter().all(|plan| matches!(plan.decision, Decision::Reuse(_))) {
+                format!("{job}  переиспользуется из {short}")
+            } else if steps.iter().all(|plan| matches!(plan.decision, Decision::Skip(_))) {
+                format!("{job}  пропускается условием, как в прогоне {short}")
+            } else if steps.iter().all(|plan| matches!(plan.decision, Decision::Rerun(_))) {
+                format!("{job}  переисполняется — {}", first_rerun.map(|(_, reason)| reason.as_str()).unwrap_or_default())
+            } else {
+                let (step, reason) = first_rerun.map(|(step, reason)| (step.as_str(), reason.as_str())).unwrap_or_default();
+                format!("{job}  переисполняется частично, с шага {step} — {reason}")
+            });
+            for plan in steps {
+                let address = format!("{}/{}", plan.job, plan.step);
+                let address = format!("{address}{}", " ".repeat(width.saturating_sub(address.chars().count())));
+                lines.push(match &plan.decision {
+                    Decision::Reuse(_) => format!("  {address}  переиспользуется из {short}"),
+                    Decision::Skip(reason) => format!("  {address}  пропускается — {reason}"),
+                    Decision::Rerun(reason) => format!("  {address}  переисполняется — {reason}"),
+                });
+            }
+        }
+        if !self.ignored_edits.is_empty() {
+            lines.push(format!("--from игнорирует чужие правки выше точки: {}", list(&self.ignored_edits)));
+        }
+        if self.from_scratch {
+            lines.push("переиспользовать нечего: пайплайн исполняется с начала".to_string());
+        }
+        lines
+    }
+}
+
+/// Чего возобновление на Rust ещё не умеет в этом пайплайне, если такое есть.
+pub fn unsupported(expanded: &ExpandedPipeline, config: &Config, cwd: &Path) -> Option<String> {
+    let pipeline = &expanded.pipeline;
+    if let Some(what) = crate::unsupported(expanded, config) {
+        return Some(what);
+    }
+    if Kind::detect(cwd) != Kind::Git {
+        return Some("возобновление вне репозитория git".to_string());
+    }
+    if !pipeline.loops.is_empty() {
+        return Some("возобновление пайплайна с циклами (loops)".to_string());
+    }
+    let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
+    for item in &pipeline.jobs {
+        if item.workspace.mode != "cwd" {
+            return job("работа идёт в отдельном дереве", item);
+        }
+        if item.until.is_some() {
+            return job("работа объявляет until", item);
+        }
+        if item.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. })) {
+            return job("есть шаг агента", item);
+        }
+    }
+    None
+}
+
+fn list(paths: &[String]) -> String {
+    if paths.len() <= 3 { paths.join(", ") } else { format!("{} и ещё {}", paths[..3].join(", "), paths.len() - 3) }
+}
+
+/// Покрывает ли объявленный вход путь: сам файл либо каталог над ним.
+fn covers(entry: &str, path: &str) -> bool {
+    let entry = entry.strip_suffix('/').unwrap_or(entry);
+    path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn anchor_of(step: &Value, key: &str) -> Option<Anchor> {
+    let kind = if step["anchor_kind"].as_str() == Some("manifest") { Kind::Manifest } else { Kind::Git };
+    Some(Anchor { kind, id: step[key].as_str()?.to_string() })
+}
+
+fn steps_of(record: &Value) -> &[Value] {
+    record["steps"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Состояние, которым закончился прошлый прогон: последний якорь работы, закончившей позже всех.
+fn final_anchor(status: &Value) -> Option<Anchor> {
+    let mut jobs: Vec<&Value> = status["jobs"].as_array()?.iter().collect();
+    jobs.sort_by_key(|job| job["finished_at"].as_str().unwrap_or_default());
+    jobs.iter().rev().find_map(|job| steps_of(job).iter().rev().find_map(|step| anchor_of(step, "tree_id")))
+}
+
+/// Точка `--from`: работа целиком либо её шаг.
+struct From {
+    job: String,
+    step: Option<String>,
+}
+
+impl From {
+    fn parse(text: &str, expanded: &ExpandedPipeline) -> Result<Self> {
+        let from = match text.split_once('/') {
+            Some((job, step)) => Self { job: job.to_string(), step: Some(step.to_string()) },
+            None => Self { job: text.to_string(), step: None },
+        };
+        let jobs = &expanded.pipeline.jobs;
+        let Some(target) = jobs.iter().find(|job| job.id == from.job) else {
+            return refuse(format!("Работа {} в пайплайне не объявлена", from.job), format!("Доступны: {}", jobs.iter().map(|job| job.id.as_str()).collect::<Vec<_>>().join(", ")));
+        };
+        if let Some(step) = &from.step {
+            if !target.steps.iter().any(|item| &item.common.id == step) {
+                return refuse(format!("Работа {} не объявляет шаг {step}", from.job), format!("Шаги работы: {}", target.steps.iter().map(|item| item.common.id.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            if target.session == "shared" {
+                return refuse(
+                    format!("Работа {} объявляет session: shared — возобновление с отдельного шага невозможно", target.id),
+                    format!("Результат шага зависит от диалога, которого при частичном повторе нет. Укажите --from {}", target.id),
+                );
+            }
+            if target.attempts.max.0 > 1.0 {
+                return refuse(
+                    format!("Работа {} объявляет attempts.max > 1 — возобновление с отдельного шага невозможно", target.id),
+                    format!("Шаги попытки опираются на дерево, собранное предыдущими шагами той же попытки. Укажите --from {}", target.id),
+                );
+            }
+        }
+        Ok(from)
+    }
+
+    fn describe(&self) -> String {
+        match &self.step {
+            Some(step) => format!("{}/{step}", self.job),
+            None => self.job.clone(),
+        }
+    }
+}
+
+/// Что известно о дереве на момент возобновления.
+struct Tree<'a> {
+    anchorer: &'a Anchorer,
+    /// Пути, изменённые после прошлого прогона; `None` — установить не удалось, изменённым считается всё.
+    changed: Option<Vec<String>>,
+}
+
+impl Tree<'_> {
+    /// Пути, которые произвёл шаг прошлого прогона.
+    fn produced(&self, step: &Value) -> Option<Vec<String>> {
+        let (before, after) = (anchor_of(step, "tree_before")?, anchor_of(step, "tree_id")?);
+        self.anchorer.changed_paths(&before, &after).ok()
+    }
+
+    /// Чужие правки, задевшие входы шага: причина пересчёта и сами пути.
+    fn touched(&self, job: &Job, produced_after: &HashSet<String>) -> Option<(String, Vec<String>)> {
+        let Some(changed) = &self.changed else { return Some(("состояние дерева установить не удалось — считаем изменённым".to_string(), Vec::new())) };
+        let attributable: Vec<String> = changed.iter().filter(|path| !produced_after.contains(*path)).cloned().collect();
+        if attributable.is_empty() {
+            return None;
+        }
+        if job.inputs.is_empty() {
+            return Some((format!("дерево изменилось ({})", list(&attributable)), attributable));
+        }
+        let hit: Vec<String> = attributable.into_iter().filter(|path| job.inputs.iter().any(|entry| covers(entry, path))).collect();
+        (!hit.is_empty()).then(|| (format!("изменились входы шага ({})", list(&hit)), hit))
+    }
+
+    /// Результаты шага, тронутые после прошлого прогона.
+    fn clobbered(&self, step: &Value) -> Vec<String> {
+        let (Some(changed), Some(produced)) = (&self.changed, self.produced(step)) else { return Vec::new() };
+        changed.iter().filter(|path| produced.contains(path)).cloned().collect()
+    }
+}
+
+/// Построить план возобновления прогона `source` на раскрытом сегодня пайплайне.
+pub fn plan(expanded: &ExpandedPipeline, source: &Source, cwd: &Path, from: Option<&str>, engine_root: &str) -> Result<Plan> {
+    let pipeline = &expanded.pipeline;
+    let from = from.map(|text| From::parse(text, expanded)).transpose()?;
+    let state = std::env::temp_dir().join(format!("burnex-plan-{}", std::process::id()));
+    let anchorer = Anchorer::new(cwd, &state, Kind::Git, "plan", cwd)?;
+    // Файлы определения пайплайна правкой дерева не считаются: их изменение ловит ключ шага.
+    let definitions: HashSet<String> = std::iter::once(&pipeline.file).chain(pipeline.jobs.iter().map(|job| &job.source)).filter_map(|file| Path::new(file).strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).collect();
+    let changed = final_anchor(&source.status).and_then(|before| anchorer.changed_paths(&before, &anchorer.capture().ok()?).ok()).map(|paths| paths.into_iter().filter(|path| !definitions.contains(path)).collect());
+    let tree = Tree { anchorer: &anchorer, changed };
+    let built = build(expanded, source, &tree, from.as_ref(), engine_root);
+    drop(anchorer);
+    let _ = fs::remove_dir_all(&state);
+    Ok(built)
+}
+
+fn build(expanded: &ExpandedPipeline, source: &Source, tree: &Tree, from: Option<&From>, engine_root: &str) -> Plan {
+    let pipeline = &expanded.pipeline;
+    let order: Vec<&Job> = execution_order(&graph_of(pipeline)).iter().filter_map(|id| pipeline.jobs.iter().find(|job| &job.id == id)).collect();
+    let records = source.status["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let record_of = |job: &Job| records.iter().find(|record| record["id"].as_str() == Some(&job.id));
+
+    // Для каждого шага прошлого прогона — пути, произведённые им и шагами после него:
+    // такая правка дерева — след самого прогона, а не человека.
+    let mut produced_from: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut suffix: HashSet<String> = HashSet::new();
+    let past: Vec<(String, &Value)> = order.iter().filter_map(|job| record_of(job).map(|record| (job, record))).flat_map(|(job, record)| steps_of(record).iter().map(|step| (format!("{}/{}", job.id, step["id"].as_str().unwrap_or_default()), step))).collect();
+    for (address, step) in past.iter().rev() {
+        suffix.extend(tree.produced(step).unwrap_or_default());
+        produced_from.insert(address.clone(), suffix.clone());
+    }
+
+    let source_conditions: HashMap<String, Option<String>> = parse_lock(&fs::read_to_string(source.dir.join("pipeline.lock.yml")).unwrap_or_default()).jobs.into_iter().map(|job| (job.id, job.condition)).collect();
+    let inputs_before = source.status["inputs"].as_object();
+    let same_inputs = pipeline.inputs.keys().chain(inputs_before.into_iter().flat_map(|inputs| inputs.keys())).all(|key| pipeline.inputs.get(key) == inputs_before.and_then(|inputs| inputs.get(key)));
+
+    let mut steps: Vec<StepPlan> = Vec::new();
+    let mut ignored: HashSet<String> = HashSet::new();
+    let mut produced: HashSet<String> = HashSet::new();
+    let mut last_reused: Option<&Value> = None;
+    let mut poisoned: Option<String> = None;
+    let mut reached_from = false;
+    for job in &order {
+        let record = record_of(job);
+        let skipped_before = record.is_some_and(|record| record["status"].as_str() == Some("skipped") && record["skip"].as_str() == Some("condition") && steps_of(record).is_empty());
+        if skipped_before && poisoned.is_none() && same_inputs && job.condition.is_some() && source_conditions.get(&job.id) == Some(&job.condition) && from.is_none_or(|from| from.job != job.id) {
+            let reason = format!("пропущена условием, как в прошлом прогоне ({})", job.condition.as_deref().unwrap_or_default());
+            steps.extend(job.steps.iter().map(|step| StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision: Decision::Skip(reason.clone()) }));
+            continue;
+        }
+        for step in &job.steps {
+            let previous = record.and_then(|record| steps_of(record).iter().find(|item| item["id"].as_str() == Some(&step.common.id)));
+            let address = format!("{}/{}", job.id, step.common.id);
+            let is_from_point = from.is_some_and(|from| from.job == job.id && from.step.as_ref().is_none_or(|id| id == &step.common.id));
+            reached_from |= is_from_point;
+            let question = Question { job, step, previous, poisoned: poisoned.as_deref(), from, is_above: from.is_some() && !reached_from, is_from_point, produced_after: produced_from.get(&address), engine_root };
+            let (reason, edits) = question.invalidation(expanded, tree);
+            ignored.extend(edits);
+            let decision = match (reason, previous) {
+                (None, Some(previous)) if previous["status"].as_str() == Some("success") => {
+                    produced.extend(tree.produced(previous).unwrap_or_default());
+                    last_reused = Some(previous);
+                    Decision::Reuse(previous.clone())
+                }
+                // Оборванный шаг продолжил бы сессию агента; шагов агента здесь нет, поэтому он исполняется заново.
+                (None, Some(_)) => Decision::Rerun("в прошлом прогоне шаг завершился: canceled".to_string()),
+                (reason, _) => Decision::Rerun(reason.unwrap_or_default()),
+            };
+            if !matches!(decision, Decision::Reuse(_)) && poisoned.is_none() {
+                poisoned = Some(format!("пересчитан {address}"));
+            }
+            steps.push(StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision });
+        }
+    }
+
+    // Работа с общей сессией или с повторами — единица повтора целиком.
+    for job in &pipeline.jobs {
+        if job.session != "shared" && job.attempts.max.0 <= 1.0 {
+            continue;
+        }
+        if !steps.iter().any(|plan| plan.job == job.id && matches!(plan.decision, Decision::Rerun(_))) {
+            continue;
+        }
+        let reason = if job.session == "shared" {
+            "работа объявляет session: shared — единицей повтора является работа целиком"
+        } else {
+            "работа объявляет attempts.max > 1 — шаги попытки опираются на дерево предыдущих шагов этой же попытки"
+        };
+        for plan in steps.iter_mut().filter(|plan| plan.job == job.id && !matches!(plan.decision, Decision::Rerun(_))) {
+            plan.decision = Decision::Rerun(reason.to_string());
+        }
+    }
+
+    let any_reuse = steps.iter().any(|plan| matches!(plan.decision, Decision::Reuse(_)));
+    let mut restorable: Vec<String> = produced.into_iter().filter(|path| !ignored.contains(path)).collect();
+    restorable.sort();
+    let restore = last_reused.and_then(|step| anchor_of(step, "tree_id")).filter(|_| any_reuse && !restorable.is_empty()).map(|anchor| (anchor, restorable));
+    let mut ignored_edits: Vec<String> = ignored.into_iter().collect();
+    ignored_edits.sort();
+    let failure_note = records.iter().filter(|job| matches!(job["status"].as_str(), Some("failed" | "canceled"))).take(1).any(|job| steps_of(job).iter().any(|step| !matches!(step["status"].as_str(), Some("success" | "skipped"))));
+    Plan { source_run_id: source.run_id.clone(), steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note }
+}
+
+/// Вопрос о шаге: переносится ли его прошлый результат.
+struct Question<'a> {
+    job: &'a Job,
+    step: &'a Step,
+    previous: Option<&'a Value>,
+    poisoned: Option<&'a str>,
+    from: Option<&'a From>,
+    /// Шаг выше точки `--from`: чужие правки дерева его не задевают.
+    is_above: bool,
+    is_from_point: bool,
+    produced_after: Option<&'a HashSet<String>>,
+    engine_root: &'a str,
+}
+
+impl Question<'_> {
+    /// Причина пересчёта шага, если она есть, и чужие правки, которые `--from` оставляет без внимания.
+    fn invalidation(&self, expanded: &ExpandedPipeline, tree: &Tree) -> (Option<String>, Vec<String>) {
+        let reason = |text: String| (Some(text), Vec::new());
+        let Some(previous) = self.previous else { return reason("в прошлом прогоне шага не было".to_string()) };
+        let status = previous["status"].as_str().unwrap_or_default();
+        if status != "success" && status != "canceled" {
+            return reason(format!("в прошлом прогоне шаг завершился: {status}"));
+        }
+        if !previous["anchor_missing"].is_null() {
+            return reason("нет якоря состояния дерева — переиспользовать нечего".to_string());
+        }
+        if let Some(poisoned) = self.poisoned {
+            return reason(poisoned.to_string());
+        }
+        if let (false, true, Some(from)) = (self.is_above, self.is_from_point, self.from) {
+            return reason(format!("указано --from {}", from.describe()));
+        }
+        let key = step_key(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), None, self.engine_root);
+        let key_changed = previous["key"].as_str() != Some(&key);
+        let nothing = HashSet::new();
+        let touched = tree.touched(self.job, self.produced_after.unwrap_or(&nothing));
+        let clobbered = tree.clobbered(previous);
+        if self.is_above {
+            if key_changed {
+                return reason("изменилось определение шага, промпт или бэкенд".to_string());
+            }
+            let mut edits: Vec<String> = touched.map(|(_, paths)| paths).unwrap_or_default();
+            edits.extend(clobbered);
+            return (None, edits);
+        }
+        if let Some((text, _)) = touched {
+            return reason(text);
+        }
+        if !clobbered.is_empty() {
+            return reason(format!("результат шага тронут после завершения прогона ({})", list(&clobbered)));
+        }
+        (key_changed.then(|| "изменилось определение шага, промпт или бэкенд".to_string()), Vec::new())
+    }
+}

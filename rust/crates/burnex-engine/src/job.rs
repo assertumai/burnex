@@ -137,6 +137,14 @@ impl Engine<'_> {
         outcome
     }
 
+    /// Служебное действие прогона вне работ: отказ записывается событием и прогон не останавливает.
+    pub(crate) fn bookkeep_run(&self, operation: &str, action: impl FnOnce() -> Result<()>) -> Result<()> {
+        match action() {
+            Ok(()) => Ok(()),
+            Err(error) => self.event(json!({ "kind": "bookkeeping.failed", "operation": operation, "detail": format!("{error:#}") })),
+        }
+    }
+
     /// Служебное действие: его отказ записывается событием и работу не останавливает.
     pub(crate) fn bookkeep<T>(&self, job: &str, step: Option<&str>, operation: &str, action: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
         match action() {

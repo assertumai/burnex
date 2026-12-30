@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
 use burnex_document::lint::{describe_script_unresolved, name_glob_matches};
+use burnex_document::lock::{job_lock_hash, step_key};
 use burnex_document::model::{Predicate, ScriptOutcome, Step, StepBody};
 use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
 use burnex_journal::atomic_write;
@@ -16,7 +17,8 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::anchor::Anchor;
+use crate::anchor::{Anchor, Kind};
+use crate::resume::Decision;
 use crate::job::{JobRun, Trail};
 use crate::process::{Ended, Spawn, run_process};
 use crate::{Engine, document, make_dir};
@@ -234,6 +236,16 @@ impl Engine<'_> {
         let (job_id, step_id) = (&run.job.id, &common.id);
         let step_dir = Self::step_dir(run, step);
         make_dir(&step_dir)?;
+        // Возобновление: план решает о шаге в первой попытке работы.
+        let planned = self.resume.filter(|_| run.attempt.is_none_or(|attempt| attempt <= 1)).and_then(|plan| plan.decision(job_id, step_id));
+        match planned {
+            Some(Decision::Reuse(previous)) => return self.reuse_step(run, &step_dir, previous, steps, trail),
+            Some(Decision::Skip(_)) => {
+                let reason = format!("план возобновления считал работу {job_id} пропущенной условием, как в прошлом прогоне, а условие выполнилось — возобновите без переноса пропуска: burnex resume --from {job_id}");
+                return Ok(StepDone { status: "violation", reason: Some(reason), cause: "expect_failed" });
+            }
+            _ => {}
+        }
         let root = &run.cwd;
         let tree_before = trail.last.clone();
         // Отпечаток входов: объявленные входы работы либо всё дерево.
@@ -259,8 +271,12 @@ impl Engine<'_> {
             atomic_write(&step_dir.join("diff.patch"), &patch)?;
         }
         // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
-        let key_source = json!({ "lock": self.lock_hash, "job": job_id, "step": step, "inputs": fingerprint.as_ref().map(|(value, _)| value) });
-        let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": hex(&Sha256::digest(key_source.to_string().as_bytes()))[..16], "status": status });
+        let backend_command = match &step.body {
+            StepBody::Agent { agent, .. } => self.config.backends.get(agent).map(|backend| backend.command.as_str()),
+            _ => None,
+        };
+        let key = step_key(&job_lock_hash(self.pipeline, run.job, self.engine_root), job_id, step, fingerprint.as_ref().map(|(value, _)| value.as_str()), backend_command, self.engine_root);
+        let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": key, "status": status });
         match &tree_after {
             Some(anchor) => {
                 record["tree_id"] = json!(anchor.id);
@@ -324,6 +340,31 @@ impl Engine<'_> {
             return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
         }
         Ok(StepDone { status, reason, cause })
+    }
+
+    /// Перенести шаг прошлого прогона: его запись, выходы и состояние дерева после него.
+    fn reuse_step(&self, run: &JobRun, step_dir: &Path, previous: &Value, steps: &mut Vec<Value>, trail: &mut Trail) -> Result<StepDone> {
+        let job_id = &run.job.id;
+        let source = self.resume.map(|plan| plan.source_run_id.as_str()).unwrap_or_default();
+        let mut record = previous.clone();
+        record["reused_from"] = json!(source);
+        atomic_write(&step_dir.join("step.json"), &document(&record))?;
+        self.event(json!({ "kind": "step.reused", "job": job_id, "step": record["id"], "source": source }))?;
+        if let Some(outputs) = record["outputs"].as_object() {
+            self.update_record(job_id, |job| {
+                let mut known = job["outputs"].as_object().cloned().unwrap_or_default();
+                known.extend(outputs.clone());
+                job["outputs"] = Value::Object(known);
+            });
+        }
+        if let Some(id) = record["tree_id"].as_str() {
+            let kind = if record["anchor_kind"].as_str() == Some("manifest") { Kind::Manifest } else { Kind::Git };
+            trail.last = Some(Anchor { kind, id: id.to_string() });
+        }
+        steps.push(record);
+        self.record_steps(job_id, steps)?;
+        self.refresh("running")?;
+        Ok(StepDone { status: "success", reason: None, cause: "" })
     }
 
     /// Окружение попытки шага; о вычеркнутой переменной прогон сообщает однажды.

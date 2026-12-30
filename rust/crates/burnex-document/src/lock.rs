@@ -431,6 +431,22 @@ pub fn job_lock_hash(pipeline: &Pipeline, job: &Job, engine_root: &str) -> Strin
     short_hash(&job_lock_material(pipeline, job, engine_root))
 }
 
+/// Ключ шага: по нему возобновление узнаёт, что шаг, его входы и бэкенд те же.
+/// `job_lock` — хеш определения работы, `backend_command` — команда бэкенда шага агента.
+pub fn step_key(job_lock: &str, job_id: &str, step: &Step, inputs: Option<&str>, backend_command: Option<&str>, engine_root: &str) -> String {
+    let mut plain = serde_json::to_value(step).unwrap_or_default();
+    // Имя профиля — справочное поле: исполнения оно не меняет.
+    if let Some(fields) = plain.as_object_mut() {
+        fields.shift_remove("profile");
+    }
+    let backend = match &step.body {
+        StepBody::Agent { agent, model, .. } => serde_json::json!({ "name": agent, "command": backend_command, "model": model }),
+        _ => Value::Null,
+    };
+    let material = serde_json::json!({ "lock": job_lock, "job": job_id, "step": normalize_package_paths(&plain, engine_root), "inputs": inputs, "backend": backend, "upstream": [] });
+    short_hash(&material.to_string())
+}
+
 /// Хеш определения всего пайплайна — отпечаток прогона в манифесте.
 pub fn pipeline_lock_hash(pipeline: &Pipeline) -> String {
     short_hash(&serialize_lock(pipeline))

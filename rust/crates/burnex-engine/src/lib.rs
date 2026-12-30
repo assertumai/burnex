@@ -9,6 +9,7 @@ mod agent;
 mod anchor;
 mod job;
 mod process;
+pub mod resume;
 mod scheduler;
 mod step;
 mod trees;
@@ -44,6 +45,10 @@ pub struct RunOptions<'a> {
     pub project_root: &'a Path,
     /// Каталог, из которого запущен прогон: рабочее дерево режима `cwd`.
     pub cwd: &'a Path,
+    /// Корень поставки движка: пути его ресурсов входят в ключи шагов переносимой формой.
+    pub engine_root: &'a str,
+    /// План возобновления, если прогон продолжает прошлый.
+    pub resume: Option<&'a resume::Plan>,
     pub runs_root: &'a Path,
     /// Значение `BURNEX_BIN` для шагов: чем шаг зовёт движок.
     pub bin_path: &'a str,
@@ -57,6 +62,16 @@ pub struct RunOptions<'a> {
 
 fn needs_all(job: &Job) -> bool {
     job.needs.as_str() == Some("all")
+}
+
+/// Граф работ пайплайна.
+pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
+    let nodes: Vec<JobNode> = pipeline
+        .jobs
+        .iter()
+        .map(|job| JobNode { id: job.id.clone(), needs: if needs_all(job) { Needs::All(AllMarker::All) } else { Needs::Jobs(job.needs.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()) } })
+        .collect();
+    build_graph(&nodes).0
 }
 
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
@@ -226,6 +241,8 @@ pub(crate) struct Engine<'a> {
     pub lock_hash: String,
     /// Каталог, из которого запущен прогон.
     pub cwd: &'a Path,
+    pub engine_root: &'a str,
+    pub resume: Option<&'a resume::Plan>,
     pub anchor_kind: Kind,
     /// Коммит проекта на момент запуска, если проект — репозиторий git.
     source_commit: Option<String>,
@@ -343,9 +360,13 @@ impl<'a> Engine<'a> {
             "lock_hash": self.lock_hash,
             "status": status,
             "workspace": workspace_record(pipeline),
+            "resumed_from": self.resume.map(|plan| &plan.source_run_id),
             "inputs": pipeline.inputs,
             "jobs": state.records.values().collect::<Vec<_>>(),
         });
+        if self.resume.is_none() {
+            document.as_object_mut().map(|fields| fields.shift_remove("resumed_from"));
+        }
         if !pipeline.loops.is_empty() {
             document["loops"] = pipeline.loops.iter().filter_map(|def| state.loops.get(&def.id).map(|runtime| Self::loop_record(def, runtime))).collect();
         }
@@ -441,12 +462,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     if let Some(what) = unsupported(expanded, options.config) {
         bail!("исполнитель на Rust пока не умеет: {what}. Запустите прогон без BURNEX_EXECUTOR=rust");
     }
-    let nodes: Vec<JobNode> = pipeline
-        .jobs
-        .iter()
-        .map(|job| JobNode { id: job.id.clone(), needs: if needs_all(job) { Needs::All(AllMarker::All) } else { Needs::Jobs(job.needs.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()) } })
-        .collect();
-    let (graph, _) = build_graph(&nodes);
+    let graph = graph_of(pipeline);
     let anchor_kind = Kind::detect(options.cwd);
     if anchor_kind != Kind::Git && pipeline.jobs.iter().any(|job| job.workspace.mode == "worktree") {
         bail!("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git");
@@ -478,6 +494,9 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     if let Some(commit) = &source_commit {
         manifest["source_commits"] = json!({ ".": commit });
     }
+    if let Some(plan) = options.resume {
+        manifest["resumed_from"] = json!(plan.source_run_id);
+    }
     let typed: RunManifest = serde_json::from_value(manifest.clone()).context("run.json не подходит под схему журнала")?;
     writer.write_manifest(&typed)?;
 
@@ -501,6 +520,8 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         run_dir,
         lock_hash,
         cwd: options.cwd,
+        engine_root: options.engine_root,
+        resume: options.resume,
         anchor_kind,
         source_commit,
         state: Mutex::new(State { writer, records, loops, reported_denials: HashSet::new(), sessions: agent::Sessions::default(), usage: usage::UsageBook::default(), progress }),
@@ -510,10 +531,21 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     engine.say(&format!("прогон: начат — {}", pipeline.name));
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;
+    // Дерево возвращается к состоянию последнего перенесённого шага: только пути, которые произвели перенесённые шаги.
+    if let Some((anchor, paths)) = options.resume.and_then(|plan| plan.restore.as_ref()) {
+        engine.bookkeep_run("восстановление дерева по якорю", || {
+            anchor::Anchorer::new(options.cwd, &engine.run_dir.join("anchors"), anchor_kind, "resume", options.cwd)?.restore_paths(anchor, paths)?;
+            engine.event(json!({ "kind": "tree.restored", "anchor": anchor.id, "path": options.cwd.to_string_lossy() }))
+        })?;
+    }
 
     let scheduled = scheduler::schedule(&engine);
     engine.with_trees(|trees, context| trees.dispose_unused(context))?;
     let status = scheduled?;
+    // Заметку о прошлом провале получает шаг агента; здесь таких шагов нет.
+    if options.resume.is_some_and(|plan| plan.failure_note) {
+        engine.event(json!({ "kind": "resume.note_undelivered", "detail": "в плане возобновления нет переисполняемых агентских шагов" }))?;
+    }
     let exit_code = match status {
         "success" | "skipped" => 0,
         "budget_exceeded" => 3,
