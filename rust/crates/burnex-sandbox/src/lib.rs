@@ -23,12 +23,15 @@ use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 wasmtime::component::bindgen!({
-    path: "../../wit",
-    world: "command",
+    path: "../../sdk/wit",
+    world: "parts",
     imports: { default: async },
+    exports: { default: async },
 });
 
-use burnex::kernel::http;
+use burnex::kernel::{http, log, store};
+
+pub use burnex::kernel::web::{Request as WebRequest, Response as WebResponse};
 
 /// Шаг часов движка: так часто вычисление в пакете уступает управление.
 const TICK: Duration = Duration::from_millis(10);
@@ -61,6 +64,8 @@ struct Call {
     manifest: Arc<PackageManifest>,
     /// Папка пакета.
     dir: Arc<PathBuf>,
+    /// Ключ пакета на этой машине: по нему лежат его данные и журнал.
+    key: Arc<str>,
     /// Пакеты от исходного вызова до вызвавшего этот.
     chain: Vec<String>,
     /// Срок на всю цепочку: вложенный вызов не живёт дольше исходного.
@@ -91,6 +96,39 @@ impl http::Host for State {
     }
 }
 
+/// В интерфейсе `web` только типы запроса и ответа endpoint.
+impl burnex::kernel::web::Host for State {}
+
+impl log::Host for State {
+    async fn write(&mut self, level: log::Level, message: String) {
+        let level = match level {
+            log::Level::Debug => "debug",
+            log::Level::Info => "info",
+            log::Level::Warn => "warn",
+            log::Level::Error => "error",
+        };
+        self.inner.kernel.package_log(&self.call.key, level, &message);
+    }
+}
+
+impl store::Host for State {
+    async fn get(&mut self, key: String) -> Option<String> {
+        self.inner.kernel.store_get(&self.call.key, &key).ok().flatten()
+    }
+
+    async fn set(&mut self, key: String, value: String) -> Result<(), String> {
+        self.inner.kernel.store_set(&self.call.key, &key, Some(&value)).map_err(|error| format!("{error:#}"))
+    }
+
+    async fn delete(&mut self, key: String) {
+        let _ = self.inner.kernel.store_set(&self.call.key, &key, None);
+    }
+
+    async fn keys(&mut self) -> Vec<String> {
+        self.inner.kernel.store_keys(&self.call.key).unwrap_or_default()
+    }
+}
+
 /// Файл компонента на диске: по времени и размеру видно, что его заменили.
 type Stamp = (SystemTime, u64);
 
@@ -105,6 +143,7 @@ struct Import {
 struct Compiled {
     manifest: Arc<PackageManifest>,
     dir: Arc<PathBuf>,
+    key: Arc<str>,
     pre: InstancePre<State>,
     stamp: Stamp,
     imports: Vec<Import>,
@@ -157,25 +196,38 @@ impl Sandbox {
         self.inner.compiled(package, &snapshot).map(drop)
     }
 
-    /// Исполнить часть пакета: команду, шаг или endpoint. Вход и выход — строки.
+    /// Исполнить команду или шаг пакета. Вход и выход — строки.
     pub async fn run(&self, package: &str, kind: PartKind, part: &str, input: &str) -> Result<String> {
+        ensure!(kind != PartKind::Endpoint, "endpoint вызывается запросом, а не строкой");
+        let output = self
+            .invoke(package, kind, part, async |bindings, store| match kind {
+                PartKind::Step => bindings.call_step(store, part, input).await,
+                _ => bindings.call_command(store, part, input).await,
+            })
+            .await?;
+        output.map_err(|error| anyhow!(error))
+    }
+
+    /// Вызвать endpoint пакета.
+    pub async fn endpoint(&self, package: &str, name: &str, request: &WebRequest) -> Result<WebResponse> {
+        self.invoke(package, PartKind::Endpoint, name, async |bindings, store| bindings.call_endpoint(store, name, request).await).await
+    }
+
+    async fn invoke<T>(&self, package: &str, kind: PartKind, part: &str, call_part: impl AsyncFnOnce(&Parts, &mut Store<State>) -> wasmtime::Result<T>) -> Result<T> {
         self.inner.kernel.target(package, kind, part)?;
         let _permit = self.inner.permits.acquire().await.context("песочница остановлена")?;
         let snapshot = self.inner.kernel.snapshot()?;
         let compiled = self.inner.compiled(package, &snapshot)?;
         let limit = Duration::from_millis(compiled.manifest.limits.call_ms);
-        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0 };
+        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0 };
         let mut store = self.inner.store(&compiled, call.clone());
         let work = async {
             let instance = compiled.pre.instantiate_async(&mut store).await?;
-            let run = instance.get_typed_func::<(&str, &str), (Result<String, String>,)>(&mut store, "run")?;
-            run.call_async(&mut store, (part, input)).await
+            let bindings = Parts::new(&mut store, &instance)?;
+            call_part(&bindings, &mut store).await
         };
         let outcome = tokio::time::timeout_at(call.deadline.into(), work).await;
-        match self.inner.settle(&call, &store, outcome)? {
-            (Ok(output),) => Ok(output),
-            (Err(error),) => Err(anyhow!(error)),
-        }
+        self.inner.settle(&call, &store, outcome)
     }
 }
 
@@ -307,7 +359,7 @@ impl Inner {
         let component = self.component(key, file).with_context(|| format!("пакет «{name}» не загружен"))?;
         let mut linker: Linker<State> = Linker::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| anyhow!("{error}"))?;
-        http::add_to_linker::<State, HasSelf<State>>(&mut linker, |state| state).map_err(|error| anyhow!("{error}"))?;
+        Parts::add_to_linker::<State, HasSelf<State>>(&mut linker, |state| state).map_err(|error| anyhow!("{error}"))?;
 
         let mut imports = Vec::new();
         for (import, item) in component.component_type().imports(&self.engine) {
@@ -352,7 +404,7 @@ impl Inner {
                 }
             }
         }
-        Ok(Compiled { manifest, dir: Arc::new(dir.to_path_buf()), pre, stamp, imports, exports })
+        Ok(Compiled { manifest, dir: Arc::new(dir.to_path_buf()), key: Arc::from(key), pre, stamp, imports, exports })
     }
 
     /// Компонент пакета. Скомпилированный вид лежит в домашнем каталоге и берётся оттуда,
@@ -421,6 +473,6 @@ async fn call_package(inner: Weak<Inner>, caller: Call, target: String, interfac
     let own = Instant::now() + Duration::from_millis(compiled.manifest.limits.call_ms);
     let mut chain = caller.chain.clone();
     chain.push(from.name.clone());
-    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1 };
+    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1 };
     inner.call_export(compiled, call, &interface, &function, params, results).await
 }

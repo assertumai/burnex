@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use burnex_kernel::{HttpRequest, HttpResponse, Kernel, MockTransport, PartKind, Paths, Transport};
-use burnex_sandbox::Sandbox;
+use burnex_sandbox::{Sandbox, WebRequest};
 
 fn rust_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -235,4 +235,25 @@ async fn enabling_checks_types_and_reuses_compiled_code() {
     // Второй процесс берёт готовый скомпилированный компонент.
     let again = Sandbox::new(bench.kernel.clone()).unwrap();
     assert_eq!(again.run("versioned", PartKind::Command, "tag", "").await.unwrap(), "broken");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn package_has_steps_endpoints_and_memory_only_through_the_kernel() {
+    let bench = Bench::new(None, "");
+    bench.install("fixtures/probe", None, |text| text);
+    // Экземпляр живёт один вызов: счётчик растёт только потому, что лежит в хранилище ядра.
+    assert_eq!(bench.run("probe", "count", "").await.unwrap(), "1");
+    assert_eq!(bench.run("probe", "count", "").await.unwrap(), "2");
+    let log = std::fs::read_to_string(bench.home.path().join("kernel/logs/probe.log")).unwrap();
+    assert!(log.lines().count() == 2 && log.contains(" info счётчик 2"));
+
+    assert_eq!(bench.sandbox.run("probe", PartKind::Step, "echo", "{}").await.unwrap(), "шаг echo получил {}");
+    // Шаг и команда объявляются отдельно: команда не вызывается как шаг.
+    assert!(bench.sandbox.run("probe", PartKind::Step, "ok", "").await.is_err());
+
+    let request = WebRequest { method: "POST".into(), path: "a/b".into(), query: "x=1".into(), headers: vec![], body: b"body".to_vec() };
+    let response = bench.sandbox.endpoint("probe", "echo", &request).await.unwrap();
+    assert_eq!((response.status, String::from_utf8(response.body).unwrap()), (201, "POST echo/a/b?x=1 body".to_string()));
+    assert_eq!(response.headers, [("x-probe".to_string(), "1".to_string())]);
+    assert!(bench.sandbox.endpoint("probe", "secret", &request).await.is_err());
 }

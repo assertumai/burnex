@@ -1,0 +1,72 @@
+package burnex:kernel@0.1.0;
+
+/// Единственный путь пакета в сеть. Пакет называет подключение, ядро проверяет
+/// права и адрес и само подставляет авторизацию: токена пакет не видит.
+interface http {
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    fetch: func(connection: string, req: request) -> result<response, string>;
+}
+
+/// Журнал пакета. Вывода в терминал у пакета нет.
+interface log {
+    enum level { debug, info, warn, error }
+
+    write: func(level: level, message: string);
+}
+
+/// Данные пакета между вызовами. Экземпляр пакета живёт один вызов,
+/// всё, что нужно помнить дольше, лежит здесь. Хранилище у каждого пакета своё.
+interface store {
+    get: func(key: string) -> option<string>;
+    set: func(key: string, value: string) -> result<_, string>;
+    delete: func(key: string);
+    keys: func() -> list<string>;
+}
+
+/// Запрос к endpoint пакета и его ответ.
+interface web {
+    record request {
+        method: string,
+        /// Путь после имени endpoint, без ведущей косой черты.
+        path: string,
+        /// Строка запроса без знака вопроса.
+        query: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+}
+
+/// Пакет с кодом. Имя части приходит первым аргументом; какие части есть,
+/// объявляет манифест, и необъявленную ядро не вызывает.
+world parts {
+    use web.{request, response};
+
+    import http;
+    import log;
+    import store;
+
+    /// Команда: `burnex package <пакет> <команда> [вход]`. Вход и выход — строки, по соглашению JSON.
+    export command: func(name: string, input: string) -> result<string, string>;
+    /// Шаг пайплайна.
+    export step: func(name: string, input: string) -> result<string, string>;
+    /// Endpoint демона: `/api/packages/<пакет>/<имя>`.
+    export endpoint: func(name: string, req: request) -> response;
+}

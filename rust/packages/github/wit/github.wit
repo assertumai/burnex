@@ -21,6 +21,6 @@ interface client {
 }
 
 world github {
-    include burnex:kernel/command@0.1.0;
+    include burnex:kernel/parts@0.1.0;
     export client;
 }

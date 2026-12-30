@@ -1,7 +1,7 @@
-wit_bindgen::generate!({ path: ["../../wit", "wit"], world: "burnex:github/github@0.1.0", generate_all });
+wit_bindgen::generate!({ path: ["../../sdk/wit", "wit"], world: "burnex:github/github@0.1.0", generate_all });
 
 use base64::Engine as _;
-use burnex::kernel::http::{Request, fetch};
+use burnex::kernel::http::{self, fetch};
 use exports::burnex::github::client::{Guest as Client, Pr};
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let response = fetch(
         "github",
-        &Request {
+        &http::Request {
             method: method.to_string(),
             url: format!("{API}{path}"),
             headers: vec![("accept".to_string(), "application/vnd.github+json".to_string())],
@@ -110,37 +110,58 @@ fn pr_json(pr: &Pr) -> Value {
     json!({ "number": pr.number, "url": pr.url, "title": pr.title, "repo": pr.repo, "role": pr.role })
 }
 
+fn args(input: &str) -> Result<Value, String> {
+    serde_json::from_str(input).map_err(|error| format!("вход не JSON: {error}"))
+}
+
+/// Ветка, файл и PR одним вызовом: общий путь команды `push` и шага `create-pr`.
+fn push(input: &str) -> Result<Pr, String> {
+    let args = args(input)?;
+    let (repo, branch, base) = (text(&args, "repo"), text(&args, "branch"), text(&args, "base"));
+    Github::create_branch(repo.clone(), branch.clone(), base.clone())?;
+    Github::put_file(repo.clone(), branch.clone(), text(&args, "path"), text(&args, "content"), text(&args, "title"))?;
+    Github::create_pr(repo, text(&args, "title"), branch, base)
+}
+
+fn json_response(status: u16, body: Value) -> Response {
+    Response { status, headers: vec![("content-type".to_string(), "application/json".to_string())], body: body.to_string().into_bytes() }
+}
+
 impl Guest for Github {
-    fn run(command: String, input: String) -> Result<String, String> {
-        match command.as_str() {
+    fn command(name: String, input: String) -> Result<String, String> {
+        match name.as_str() {
             "whoami" => Github::whoami(),
             "version" => Ok(VERSION.to_string()),
-            // Шаг пайплайна: ветка, файл и PR одним вызовом.
-            "create-pr" => {
-                let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
-                let (repo, branch, base) = (text(&args, "repo"), text(&args, "branch"), text(&args, "base"));
-                Github::create_branch(repo.clone(), branch.clone(), base.clone())?;
-                Github::put_file(repo.clone(), branch.clone(), text(&args, "path"), text(&args, "content"), text(&args, "title"))?;
-                let pr = Github::create_pr(repo, text(&args, "title"), branch, base)?;
-                Ok(json!({ "number": pr.number, "url": pr.url, "made_by": VERSION }).to_string())
-            }
             "pulls" => Ok(Value::Array(Github::my_pulls()?.iter().map(pr_json).collect()).to_string()),
-            "push" => {
-                let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
-                let (repo, branch, base) = (text(&args, "repo"), text(&args, "branch"), text(&args, "base"));
-                Github::create_branch(repo.clone(), branch.clone(), base.clone())?;
-                Github::put_file(repo.clone(), branch.clone(), text(&args, "path"), text(&args, "content"), text(&args, "title"))?;
-                let pr = Github::create_pr(repo, text(&args, "title"), branch, base)?;
-                Ok(pr_json(&pr).to_string())
-            }
+            "push" => Ok(pr_json(&push(&input)?).to_string()),
             "cleanup" => {
-                let args: Value = serde_json::from_str(&input).map_err(|e| format!("вход не JSON: {e}"))?;
+                let args = args(&input)?;
                 let repo = text(&args, "repo");
                 Github::close_pr(repo.clone(), args["number"].as_u64().unwrap_or(0) as u32)?;
                 Github::delete_branch(repo, text(&args, "branch"))?;
                 Ok("PR закрыт, ветка удалена".to_string())
             }
             other => Err(format!("неизвестная команда {other}")),
+        }
+    }
+
+    fn step(name: String, input: String) -> Result<String, String> {
+        match name.as_str() {
+            "create-pr" => {
+                let pr = push(&input)?;
+                Ok(json!({ "number": pr.number, "url": pr.url, "made_by": VERSION }).to_string())
+            }
+            other => Err(format!("неизвестный шаг {other}")),
+        }
+    }
+
+    fn endpoint(name: String, _request: Request) -> Response {
+        match name.as_str() {
+            "pulls" => match Github::my_pulls() {
+                Ok(pulls) => json_response(200, Value::Array(pulls.iter().map(pr_json).collect())),
+                Err(error) => json_response(502, json!({ "error": error })),
+            },
+            other => json_response(404, json!({ "error": format!("неизвестный endpoint {other}") })),
         }
     }
 }

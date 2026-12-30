@@ -1,7 +1,7 @@
 //! Пакет вне пакета github. Создаёт PR чужой библиотекой: сам в сеть не
 //! ходит и подключения не просит.
 
-wit_bindgen::generate!({ path: ["../../wit", "../../packages/github/wit", "../versioned/wit", "wit"], world: "burnex:caller/script@0.1.0", generate_all });
+wit_bindgen::generate!({ path: ["../../sdk/wit", "../../packages/github/wit", "../versioned/wit", "wit"], world: "burnex:caller/script@0.1.0", generate_all });
 
 use burnex::github::client;
 use serde_json::{Value, json};
@@ -13,7 +13,15 @@ fn text(value: &Value, key: &str) -> String {
 }
 
 impl Guest for Caller {
-    fn run(command: String, input: String) -> Result<String, String> {
+    fn step(name: String, _: String) -> Result<String, String> {
+        Err(format!("неизвестный шаг {name}"))
+    }
+
+    fn endpoint(_: String, _: Request) -> Response {
+        Response { status: 404, headers: vec![], body: vec![] }
+    }
+
+    fn command(command: String, input: String) -> Result<String, String> {
         match command.as_str() {
             "tag" => Ok(format!("caller видит {}", burnex::versioned::api::tag())),
             "whoami" => Ok(format!("скрипт видит аккаунт {}", client::whoami()?)),

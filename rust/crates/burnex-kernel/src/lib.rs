@@ -11,6 +11,7 @@ mod net;
 mod paths;
 mod registry;
 mod state;
+mod storage;
 mod tokens;
 
 pub use access::{AccessLog, Verdict};

@@ -16,7 +16,7 @@ use crate::is_slug;
 pub const RESERVED_NAMES: &[&str] = &["burnex", "stepcast", "builtin"];
 
 /// Слова после `burnex package`, которые разбирает ядро. Пакет так назвать нельзя.
-pub const KERNEL_WORDS: &[&str] = &["list", "new", "add", "enable", "disable", "remove", "info"];
+pub const KERNEL_WORDS: &[&str] = &["list", "new", "add", "enable", "disable", "remove", "info", "build", "mock"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
