@@ -1,0 +1,29 @@
+version: 1
+kind: pipeline
+name: resume-loops
+loops:
+  polish:
+    jobs: [write, check]
+    max_iterations: 3
+jobs:
+  prepare:
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > made.txt']
+  write:
+    needs: [prepare]
+    steps:
+      - id: add
+        run: [sh, -c, 'echo строка >> text.txt']
+  check:
+    needs: [write]
+    steps:
+      - id: enough
+        run: [sh, -c, 'test "$(wc -l < text.txt | tr -d " ")" -ge 2']
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']
+  finish:
+    needs: [check]
+    steps:
+      - id: done
+        run: [sh, -c, 'cat text.txt made.txt']

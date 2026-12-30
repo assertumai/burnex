@@ -2,7 +2,7 @@
 //! какие исполняются заново и к какому состоянию возвращается дерево.
 //!
 //! Умеет пайплайны, где все работы идут в рабочем каталоге проекта (режим `cwd`),
-//! в репозитории git и вне его, с шагами агента, без циклов: остальное называет
+//! в репозитории git и вне его, с шагами агента, циклами и `until` у работы с общей сессией: остальное называет
 //! [`unsupported`], а продолжение оборванной сессии агента — сам план; возобновление
 //! до начала отказывает.
 
@@ -90,6 +90,8 @@ pub struct Plan {
     pub(crate) failure_note: Option<String>,
     /// Работа, чей шаг агента получит заметку: первая с переисполняемым шагом агента.
     pub(crate) failure_note_job: Option<String>,
+    /// Циклы, перенесённые целиком, и число проходов, которым они закончились в прошлом прогоне.
+    pub(crate) reused_loops: HashMap<String, u32>,
 }
 
 impl Plan {
@@ -150,16 +152,15 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if let Some(what) = crate::unsupported(expanded, config) {
         return Some(what);
     }
-    if !pipeline.loops.is_empty() {
-        return Some("возобновление пайплайна с циклами (loops)".to_string());
-    }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
     for item in &pipeline.jobs {
+        // Движок перенимает каталог дерева у исходного прогона; исполнитель этого не умеет.
         if item.workspace.mode != "cwd" {
             return job("работа идёт в отдельном дереве", item);
         }
-        if item.until.is_some() {
-            return job("работа объявляет until", item);
+        // Работа с общей сессией повторяется целиком, и её until идёт с первой итерации; пошаговый перенос внутри until исполнитель не ведёт.
+        if item.until.is_some() && item.session != "shared" {
+            return job("работа объявляет until без общей сессии", item);
         }
     }
     None
@@ -409,6 +410,29 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
         }
     }
 
+    // Цикл — единица повтора целиком: он переносится, только если сошёлся и все его шаги переносятся.
+    let mut reused_loops: HashMap<String, u32> = HashMap::new();
+    for def in &pipeline.loops {
+        if !steps.iter().any(|plan| def.jobs.contains(&plan.job)) {
+            continue;
+        }
+        let record = source.status["loops"].as_array().and_then(|loops| loops.iter().find(|item| item["id"].as_str() == Some(&def.id)));
+        let reusable = steps.iter().filter(|plan| def.jobs.contains(&plan.job)).all(|plan| !matches!(plan.decision, Decision::Rerun(_)));
+        let cause = match record {
+            Some(record) if record["verdict"] == "done" && reusable => {
+                reused_loops.insert(def.id.clone(), record["iterations"].as_u64().and_then(|count| u32::try_from(count).ok()).unwrap_or(1));
+                continue;
+            }
+            None => format!("в исходном прогоне цикла {} не было", def.id),
+            Some(record) if record["verdict"] != "done" => format!("цикл {} в исходном прогоне завершился: {}", def.id, record["verdict"].as_str().or(record["status"].as_str()).unwrap_or_default()),
+            Some(_) => format!("в цикле {} есть шаг, который переисполняется", def.id),
+        };
+        let reason = format!("{cause} — единицей повтора является цикл целиком, он начинается с первого прохода");
+        for plan in steps.iter_mut().filter(|plan| def.jobs.contains(&plan.job) && !matches!(plan.decision, Decision::Rerun(_))) {
+            plan.decision = Decision::Rerun(reason.clone());
+        }
+    }
+
     let any_reuse = steps.iter().any(|plan| matches!(plan.decision, Decision::Reuse(_)));
     let mut restorable: Vec<String> = produced.into_iter().filter(|path| !ignored.contains(path)).collect();
     restorable.sort();
@@ -417,7 +441,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     ignored_edits.sort();
     let agentic = |plan: &StepPlan| pipeline.jobs.iter().filter(|job| job.id == plan.job).flat_map(|job| &job.steps).any(|step| step.common.id == plan.step && matches!(step.body, StepBody::Agent { .. }));
     let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan)).map(|plan| plan.job.clone());
-    Plan { source_run_id: source.run_id.clone(), steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job }
+    Plan { source_run_id: source.run_id.clone(), steps, restore, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
 }
 
 /// Вопрос о шаге: переносится ли его прошлый результат.

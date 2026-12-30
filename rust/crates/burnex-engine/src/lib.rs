@@ -242,6 +242,8 @@ struct LoopRuntime {
     started: Option<Instant>,
     /// Каталоги и якоря участников прошлого прохода: из них берётся дерево точки входа.
     previous: IndexMap<String, Completed>,
+    /// В цикле исполнялся хотя бы один шаг: перенесённым целиком он уже не считается.
+    executed: bool,
 }
 
 /// Изменяемое состояние прогона: журнал и записи о работах. Доступ — под замком.
@@ -454,6 +456,12 @@ impl<'a> Engine<'a> {
     pub(crate) fn pass_finished(&self, id: &str, iteration: u32, goes_on: bool) -> Result<()> {
         self.event(json!({ "kind": "loop.pass.finished", "loop": id, "iteration": iteration, "continue": goes_on }))?;
         self.refresh("running")
+    }
+
+    /// Число проходов цикла, перенесённого из прошлого прогона целиком.
+    pub(crate) fn reused_loop(&self, id: &str) -> Option<u32> {
+        let iterations = *self.resume?.reused_loops.get(id)?;
+        (!self.state().loops.get(id).is_some_and(|state| state.executed)).then_some(iterations)
     }
 
     pub(crate) fn loop_finished(&self, outcome: &LoopOutcome) -> Result<()> {

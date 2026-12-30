@@ -104,6 +104,8 @@ struct Verdict {
     status: &'static str,
     reason: Option<String>,
     cause: Option<&'static str>,
+    /// Число проходов перенесённого цикла — из прошлого прогона, а не из этого.
+    iterations: Option<u32>,
 }
 
 impl<'a> Scheduler<'_, 'a> {
@@ -213,7 +215,7 @@ impl<'a> Scheduler<'_, 'a> {
     fn verdict_of(&self, index: usize) -> Result<Option<Verdict>> {
         let state = &self.loops[index];
         let outcomes: Vec<&Outcome> = state.pass_outcomes.values().collect();
-        let verdict = |verdict, status, reason: Option<String>, cause| Ok(Some(Verdict { verdict, status, reason, cause }));
+        let verdict = |verdict, status, reason: Option<String>, cause| Ok(Some(Verdict { verdict, status, reason, cause, iterations: None }));
         if self.engine.canceled() || outcomes.iter().any(|outcome| outcome.status == "canceled") {
             return verdict("canceled", "canceled", Some("прогон отменён".to_string()), Some("canceled"));
         }
@@ -222,6 +224,9 @@ impl<'a> Scheduler<'_, 'a> {
         }
         if let Some(unrunnable) = outcomes.iter().find(|outcome| is_unrunnable(outcome.cause)) {
             return verdict("exhausted", "failed", unrunnable.reason.clone(), unrunnable.cause);
+        }
+        if let Some(iterations) = self.engine.reused_loop(&state.def.id) {
+            return Ok(Some(Verdict { verdict: "done", status: "success", reason: Some("цикл переиспользован из прошлого прогона".to_string()), cause: None, iterations: Some(iterations) }));
         }
         if self.stopping && (outcomes.iter().any(|outcome| outcome.skip == Some("halted")) || self.keeps_going(index)?) {
             return verdict("exhausted", "failed", Some("прогон остановлен после отказа (fail_fast)".to_string()), None);
@@ -252,7 +257,7 @@ impl<'a> Scheduler<'_, 'a> {
 
         state.finished = true;
         let last = std::mem::take(&mut state.pass_outcomes);
-        let outcome = LoopOutcome { id: state.def.id.clone(), iterations: state.iteration, verdict: verdict.verdict, status: verdict.status, reason: verdict.reason, cause: verdict.cause };
+        let outcome = LoopOutcome { id: state.def.id.clone(), iterations: verdict.iterations.unwrap_or(state.iteration), verdict: verdict.verdict, status: verdict.status, reason: verdict.reason, cause: verdict.cause };
         engine.loop_finished(&outcome)?;
         let fail_fast = engine.pipeline.fail_fast;
         let stops = |status: &str, cause: Option<&str>| is_failure(status) && (fail_fast || is_unrunnable(cause));

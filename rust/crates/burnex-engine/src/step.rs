@@ -251,8 +251,8 @@ impl Engine<'_> {
         let (job_id, step_id) = (&run.job.id, &common.id);
         let step_dir = Self::step_dir(run, step);
         make_dir(&step_dir)?;
-        // Возобновление: план решает о шаге в первой попытке работы.
-        let planned = self.resume.filter(|_| run.attempt.is_none_or(|attempt| attempt <= 1)).and_then(|plan| plan.decision(job_id, step_id));
+        // Возобновление: план решает о шаге в первой попытке работы и в первом проходе цикла.
+        let planned = self.resume.filter(|_| run.attempt.is_none_or(|attempt| attempt <= 1) && run.pass.is_none_or(|pass| pass.iteration == 1)).and_then(|plan| plan.decision(job_id, step_id));
         match planned {
             Some(Decision::Reuse(previous)) => return self.reuse_step(run, &step_dir, previous, steps, trail),
             Some(Decision::Skip(_)) => {
@@ -269,6 +269,9 @@ impl Engine<'_> {
             ([], Some(anchor)) => Some((anchor.id.clone(), "tree")),
             (declared, _) => Some((hash_paths(root, declared), "declared")),
         };
+        if let Some(pass) = run.pass {
+            self.state().loops.entry(pass.loop_id.clone()).or_default().executed = true;
+        }
         self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
         self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
         let started = std::time::Instant::now();

@@ -1,0 +1,24 @@
+version: 1
+kind: pipeline
+name: resume-until
+jobs:
+  prepare:
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > made.txt']
+  grow:
+    needs: [prepare]
+    until:
+      max_iterations: 4
+      check:
+        - cmd: 'test "$(wc -l < grown.txt | tr -d " ")" -ge 2'
+    steps:
+      - id: add
+        run: [sh, -c, 'echo строка >> grown.txt']
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']
+  finish:
+    needs: [grow]
+    steps:
+      - id: done
+        run: [sh, -c, 'cat grown.txt made.txt']
