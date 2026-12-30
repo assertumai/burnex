@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use burnex_document::config::resolve::{ProjectFile, ResolveOptions, resolve_config};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
+use burnex_document::lint::{LintOptions, adapters, lint_pipeline};
 use burnex_document::lock::{job_lock_material, parse_lock, serialize_lock};
 use burnex_document::model::ExpandedPipeline;
 use serde_json::{Map, Value, json};
@@ -47,28 +48,39 @@ fn expand_case(case: &Value, engine: &str) -> Value {
     let outcome = (|| {
         let resolved = resolve_config(&ResolveOptions { cwd: work.clone(), home: home.clone(), global_path: None, project: ProjectFile::default(), flags: Vec::new() })?;
         let work = work.to_string_lossy();
-        expand_pipeline(&ExpandOptions {
+        let expanded = expand_pipeline(&ExpandOptions {
             pipeline_path: &format!("{work}/pipeline.yml"),
             config: &resolved.config,
             inputs: case.get("inputs").and_then(Value::as_object).unwrap_or(&Map::new()),
             engine_root: engine,
             home: &home.to_string_lossy(),
             project_root: Some(&work),
-        })
+        })?;
+        let lint = lint_of(&expanded, &resolved, &work);
+        Ok::<_, burnex_base::Fault>((expanded, lint))
     })();
-    let lock = outcome.as_ref().ok().map(|expanded| lock_of(expanded, engine));
+    let lock = outcome.as_ref().ok().map(|(expanded, _)| lock_of(expanded, engine));
+    let lint = outcome.as_ref().ok().map(|(_, lint)| mask(lint, &root, engine));
     let got = match outcome {
-        Ok(expanded) => json!({ "ok": expanded }),
+        Ok((expanded, _)) => json!({ "ok": expanded }),
         Err(fault) => json!({ "error": fault }),
     };
-    json!({ "expected": mask(&got, &root, engine), "lock": lock.map(|lock| mask(&lock, &root, engine)) })
+    json!({ "expected": mask(&got, &root, engine), "lock": lock.map(|lock| mask(&lock, &root, engine)), "lint": lint })
 }
 
 /// Текст замка и, по работам, текст, от которого берётся хеш работы.
+fn lint_of(expanded: &ExpandedPipeline, resolved: &burnex_document::config::resolve::Resolved, cwd: &str) -> Value {
+    let adapters = adapters(&resolved.shipped_plugins);
+    json!(lint_pipeline(expanded, &LintOptions { config: &resolved.config, cwd: Some(cwd), adapters: &adapters }))
+}
+
 fn lock_of(expanded: &ExpandedPipeline, engine: &str) -> Value {
     let pipeline = &expanded.pipeline;
     let materials: Map<String, Value> = pipeline.jobs.iter().map(|job| (job.id.clone(), json!(steady(&job_lock_material(pipeline, job, engine))))).collect();
     let yaml = serialize_lock(pipeline);
+    if std::env::var("DUMP_LOCK").is_ok() {
+        eprintln!("{yaml}");
+    }
     json!({ "yaml": steady(&yaml), "read": parse_lock(&yaml), "materials": materials })
 }
 
@@ -140,7 +152,8 @@ fn pipelines_expand_as_typescript_does() {
             continue;
         }
         let got = expand_case(case, &engine);
-        if let Some(difference) = common::diff(&got["expected"], &case["expected"]).or_else(|| lock_diff(&got["lock"], case.get("lock").unwrap_or(&Value::Null))) {
+        let lint = || common::diff(&got["lint"], case.get("lint").unwrap_or(&Value::Null)).map(|difference| format!("lint: {difference}"));
+        if let Some(difference) = common::diff(&got["expected"], &case["expected"]).or_else(|| lock_diff(&got["lock"], case.get("lock").unwrap_or(&Value::Null))).or_else(lint) {
             failures.push(format!("{name}: {difference}"));
         }
     }
@@ -154,11 +167,13 @@ fn expand_repo(path: &str, inputs: &Map<String, Value>, engine: &str) -> (Value,
     let cwd = burnex_document::expand::find_project_root(Path::new(&pipeline).parent().unwrap().to_str().unwrap());
     let outcome = (|| {
         let resolved = resolve_config(&ResolveOptions { cwd: PathBuf::from(&cwd), home: home.path().to_path_buf(), global_path: None, project: ProjectFile::default(), flags: Vec::new() })?;
-        expand_pipeline(&ExpandOptions { pipeline_path: &pipeline, config: &resolved.config, inputs, engine_root: engine, home: &home.path().to_string_lossy(), project_root: Some(&cwd) })
+        let expanded = expand_pipeline(&ExpandOptions { pipeline_path: &pipeline, config: &resolved.config, inputs, engine_root: engine, home: &home.path().to_string_lossy(), project_root: Some(&cwd) })?;
+        let lint = lint_of(&expanded, &resolved, &cwd);
+        Ok::<_, burnex_base::Fault>((expanded, lint))
     })();
-    let lock = outcome.as_ref().ok().map(|expanded| lock_of(expanded, engine));
+    let lock = outcome.as_ref().ok().map(|(expanded, _)| lock_of(expanded, engine));
     let got = match outcome {
-        Ok(expanded) => json!({ "ok": expanded, "lock": lock }),
+        Ok((expanded, lint)) => json!({ "ok": expanded, "lock": lock, "lint": lint }),
         Err(fault) => json!({ "error": fault }),
     };
     (got, home.path().to_string_lossy().into_owned())
@@ -175,7 +190,9 @@ fn repository_pipelines_expand_as_typescript_does() {
         let got = mask(&serde_json::from_str(&serde_json::to_string(&got).unwrap().replace(&home, "<home>")).unwrap(), "\u{0}", &engine);
         let (mut got, lock) = (got.clone(), got["lock"].clone());
         got.as_object_mut().unwrap().remove("lock");
-        if let Some(difference) = common::diff(&got, &case["expected"]).or_else(|| lock_diff(&lock, &case["lock"])) {
+        let lint = got.as_object_mut().unwrap().remove("lint").unwrap_or(Value::Null);
+        let lint = || common::diff(&lint, &case["lint"]).map(|difference| format!("lint: {difference}"));
+        if let Some(difference) = common::diff(&got, &case["expected"]).or_else(|| lock_diff(&lock, &case["lock"])).or_else(lint) {
             failures.push(format!("{path}: {difference}"));
         }
     }

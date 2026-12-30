@@ -338,7 +338,7 @@ fn shared_objects(pipeline: &Pipeline, tree: &Value) -> Vec<Vec<String>> {
         if same || (default_tree && tree.pointer(&format!("{at}/workspace")).map(|value| value.to_string()).as_deref() == Some(&own)) {
             workspace.push(format!("{at}/workspace"));
         }
-        if Arc::ptr_eq(&job.context_upstream, &pipeline.context_upstream) {
+        if pipeline.context_upstream.is_array() && Arc::ptr_eq(&job.context_upstream, &pipeline.context_upstream) {
             context.push(format!("{at}/context_upstream"));
         }
         let mut permissions: Vec<String> = job.permissions.iter().map(|_| format!("{at}/permissions")).collect();

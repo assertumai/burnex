@@ -44,6 +44,8 @@ import { jobLockHash, jobToPlain, pipelineLockHash, pipelineToPlain, serializeLo
 import { readLock } from '../dist/src/parts/pipeline/document/lockRead.js';
 import { forStepHash } from '../dist/src/parts/pipeline/document/model.js';
 import { normalizePackagePaths, portableForm } from '../dist/src/parts/pipeline/document/packagePaths.js';
+import { buildPublishedSchemas, pluginPredicateEntries, pluginStepKindEntries } from '../dist/src/parts/pipeline/document/published-schema.js';
+import { lintPipeline } from '../dist/src/parts/pipeline/domain/lint.js';
 import { displayInputs } from '../dist/src/parts/pipeline/document/displayInputs.js';
 import { findProjectRoot } from '../dist/src/parts/pipeline/run/journal/paths.js';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
@@ -611,7 +613,84 @@ const REVIEW_STRATEGY = (name, extra = '') => `version: 1\nkind: review-strategy
 const SCHEMA = JSON.stringify({ type: 'object', properties: { verdict: { type: 'string' } } });
 const REVIEW_JOB = (ref, extra = '') => P(`name: rv\njobs:\n  work:\n    steps:\n      - id: impl\n        prompt: Сделай\n      - id: rv\n        review: ${ref}\n        prompt: Проверь\n        output_schema: ./out.schema.json\n${extra}`);
 const CODEX = `plugins:\n  - burnex/backends/codex\n`;
+const S = (id, rest = 'run: [make]') => `      - id: ${id}\n        ${rest}\n`;
+const J = (id, head = '', steps = S('go')) => `  ${id}:\n${head}    steps:\n${steps}`;
+const lintCases = [
+  { name: 'lint: граф — неизвестная, цикл, недостижимая, лишняя зависимость', body: `jobs:\n${J('a', '    needs: [nope]\n')}${J('b', '    needs: [c]\n')}${J('c', '    needs: [b]\n')}${J('d', '    needs: [c]\n')}${J('e')}${J('f', '    needs: [e]\n')}${J('g', '    needs: [e, f]\n')}` },
+  {
+    name: 'lint: секреты — провайдер, параметры, неиспользуемый, общая переменная, столкновение с env, подстановка',
+    body: `env:\n  TOKEN: x\n  OTHER: \${env.TOKEN}\nsecrets:\n  ghost: { provider: vault, env: GHOST }\n  bad: { provider: keychain, env: BAD }\n  one: { provider: env-file, env: TOKEN, path: ./secrets.env, key: A }\n  two: { provider: env-file, env: TOKEN, path: ./secrets.env, key: B }\njobs:\n${J('a', '    env: { TOKEN: y }\n', S('go', 'run: [make]\n        env: { TOKEN: z }\n        secrets: [one]'))}`,
+  },
+  {
+    name: 'lint: учётные данные бэкенда и судья без адаптера',
+    files: { 'home/.burnex/config.yml': 'backends:\n  claude:\n    credentials:\n      KEY: { provider: vault }\n      OTHER: { provider: keychain }\n  local: { command: local-llm }\n  plain: { command: plain, structured_output: false }\n' },
+    body: `jobs:\n${J('a', '', S('ask', 'prompt: Сделай\n        expect:\n          - judge: Хорошо ли?\n            agent: local\n          - judge: А так?\n            agent: plain\n          - judge: Точно?\n            agent: nobody'))}`,
+  },
+  { name: 'lint: подстановка несуществующей работы в поле пайплайна', body: `env:\n  A: \${jobs.ghost.output}\n  B: \${jobs.ghost.status}\n  C: \${jobs.build-x.output}\njobs:\n${J('build-a')}${J('build-b')}` },
+  {
+    name: 'lint: группы сессий — until, попытки, порядок, деревья, режимы',
+    body: `workspace: { mode: worktree, trees: [main, side] }\njobs:\n${J('a', '    session_group: g\n    until: { check: [{ cmd: "true" }], max_iterations: 2 }\n    attempts: { max: 3 }\n', S('p', 'prompt: Раз'))}${J('b', '    session_group: g\n    workspace: { tree: side }\n', S('p', 'prompt: Два'))}${J('c', '    session_group: g\n    needs: [a]\n    workspace: { mode: cwd }\n', S('p', 'prompt: Три'))}${J('d', '    session_group: g\n    needs: [c]\n    workspace: { tree: own }\n', S('p', 'prompt: Четыре'))}`,
+  },
+  { name: 'lint: группа сессий при scope: job', body: `workspace: { mode: copy, scope: job }\njobs:\n${J('a', '    session_group: g\n', S('p', 'prompt: Раз'))}${J('b', '    session_group: g\n    needs: [a]\n', S('p', 'prompt: Два'))}` },
+  {
+    name: 'lint: циклы — участники, пересечение, needs all, путь, входы, while',
+    body: `jobs:\n${J('a')}${J('b', '    needs: [a]\n    if: inputs.x\n')}${J('mid', '    needs: [a]\n')}${J('c', '    needs: [mid]\n')}${J('x')}${J('y')}${J('last', '    needs: all\n')}\ninputs:\n  x: { type: bool, default: true }\nloops:\n  first:\n    jobs: [a, b, c, ghost, a]\n    max_iterations: 3\n    while: jobs.b.output == 'again' and jobs.x.status == 'done' and loop.turn > 1 and inputs.x and jobs.a.data.k == 1 and loop.iteration < 2\n  second:\n    jobs: [c, x, y, last]\n    max_iterations: 2\n    cost: 100\n    wallclock: 100h\n    while: 'jobs.x.output =='\n`,
+  },
+  {
+    name: 'lint: дорожки и условия работ',
+    body: `inputs:\n  flag: { type: bool, default: false }\nconcurrency: 1\njobs:\n${J('a', '    lane: Bad_Lane\n    data: [k]\n')}${J('b', '    lane: all\n    needs: [a]\n    context_upstream: [a]\n    env: { V: "\${jobs.a.output}", W: "\${jobs.c.data.left}" }\n    if: jobs.a.status == \'done\' and jobs.c.data.left == 1\n')}${J('c', '    lane: left\n    if: inputs.nope and jobs.ghost.status == \'done\' and jobs.a.data.zz == 1 and jobs.d.output == 1 and secrets.x and run.id and (jobs.a.data.k\n')}${J('d', '    if: inputs.flag and jobs.a.data.k == 2\n')}`,
+  },
+  { name: 'lint: условие ссылается мимо зависимостей при concurrency > 1', body: `concurrency: 2\nbudget: { tokens: 1000 }\njobs:\n${J('a')}${J('b', "    if: jobs.a.status == 'done'\n    on: always\n")}${J('c', '    on: failure\n    budget_exempt: true\n', S('p', 'prompt: Почини'))}${J('d', '    budget_exempt: true\n')}` },
+  {
+    name: 'lint: подстановки работы — чужие, свои данные, ключи данных, display',
+    body: `jobs:\n${J('a', '    data: [url]\n    display: { title: "\${jobs.a.data.url} \${jobs.a.data.none} \${jobs.ghost.data.x} \${jobs.a.output} \${run.id}" }\n    env: { SELF: "\${jobs.a.data.url}", ALSO: "\${jobs.a.data.url}" }\n')}${J('b', '    needs: [a]\n    env: { A: "\${jobs.a.data.url}", B: "\${jobs.a.data.miss}", C: "\${jobs.ghost.output}", D: "\${jobs.c.output}", E: "\${jobs.build-x.output}" }\n')}${J('c')}${J('build-y')}`,
+  },
+  {
+    name: 'lint: выходы работ и ссылки NEEDS',
+    body: `env_deny: ["*_SECRET"]\nsecrets:\n  s: { provider: env-file, env: API_KEY, path: ./s.env, key: K }\njobs:\n${J('up-a', '    outputs: [dir, dir, MY_SECRET, API_KEY]\n')}${J('up_a', '    outputs: [dir]\n')}${J('far', '    outputs: [v]\n')}${J('mid', '    needs: [far]\n')}${J('use', '    needs: [up-a, up_a, mid]\n    until: { check: [{ cmd: "test $NEEDS_FAR_V" }], max_iterations: 2 }\n', S('one', 'run: echo $NEEDS_UP_A_DIR $${NEEDS_UP_A_NONE} $NEEDS_MID_X $NEEDS_ZZZ_Y\n        secrets: [s]') + S('two', 'run: [echo, $NEEDS_MID_Q]\n        expect: [{ cmd: "test $NEEDS_NOBODY_K" }]'))}`,
+  },
+  { name: 'lint: больше 32 выходов', body: `jobs:\n${J('a', `    outputs: [${Array.from({ length: 33 }, (_, i) => `k${i}`).join(', ')}]\n`)}` },
+  {
+    name: 'lint: env под запретом, код пропуска, оболочка, вывод работы в строке run',
+    body: `env_deny: ["AWS_*", "*TOKEN*"]\nskip_exit_code: 3\njobs:\n${J('a')}${J('b', '    needs: [a]\n    env: { AWS_KEY: x, FINE: y }\n', S('one', 'run: echo ${jobs.a.output}\n        env: { MY_TOKEN_X: z }\n        shell: []\n        expect: [{ exit_code: 3 }]') + S('two', 'run: [echo, "${jobs.a.output}"]\n        skip_exit_code: 5\n        expect: [{ exit_code: 5 }, { exit_code: 0 }]'))}`,
+  },
+  {
+    name: 'lint: права strict, MCP и структурированный вывод по бэкендам',
+    files: {
+      'work/.burnex/config.yml': 'plugins: [burnex/backends/codex, burnex/backends/copilot]\n',
+      'home/.burnex/config.yml': 'backends:\n  claude: { permissions: { enforce: strict, allow: [Read] } }\n  codex: { structured_output: false }\n  copilot: { mcp: true, strict_permissions: true }\n  raw: { command: raw, structured_output: false, mcp: false, strict_permissions: false }\n  off: { command: off, enabled: false }\n',
+      'work/o.json': SCHEMA,
+    },
+    body: `mcp:\n  docs: { command: [npx, docs] }\njobs:\n${J('a', '    permissions: { mode: acceptEdits, enforce: strict, allow: [Read, mcp__docs] }\n    mcp:\n      own: { command: [npx, own] }\n', S('claude', 'prompt: Раз\n        output_schema: ./o.json') + S('own', 'prompt: Два\n        permissions: { mode: bypassPermissions, enforce: strict }\n        mcp:\n          third: { command: [npx, third] }') + S('copilot', 'prompt: Три\n        agent: copilot') + S('raw', 'prompt: Четыре\n        agent: raw\n        output_schema: ./o.json') + S('codex', 'prompt: Пять\n        agent: codex\n        output_schema: ./o.json') + S('off', 'prompt: Шесть\n        agent: off') + S('ghost', 'prompt: Семь\n        agent: ghost'))}${J('b', '', S('default', 'prompt: Восемь') + S('copilot', 'prompt: Девять\n        agent: copilot\n        output_schema: ./o.json\n        permissions: { enforce: strict }') + S('raw', 'prompt: Десять\n        agent: raw\n        permissions: { enforce: strict, mode: auto }'))}`,
+  },
+  {
+    name: 'lint: шаг decision — исходы, срок, истечение, timeout и попытки',
+    body: `jobs:\n${J('a', '', S('empty', 'decision: { prompt: Что делать?, outcomes: {} }') + S('late', 'decision:\n          prompt: Решай\n          outcomes: { ok: continue, again: { effect: restart }, no: reject }\n          deadline: 4h\n          on_expire: again\n        timeout: 10m\n        attempts: { max: 2 }') + S('lost', 'decision:\n          prompt: Решай\n          outcomes: { ok: continue }\n          deadline: скоро\n          on_expire: ghost') + S('open', 'decision:\n          prompt: Решай\n          outcomes: { ok: continue }\n          deadline: 2d'))}`,
+  },
+  {
+    name: 'lint: потолки и расписания',
+    files: { 'home/.burnex/config.yml': 'limits: { tokens: 1000, cost: 1, wallclock: 1h, concurrency: 2 }\n' },
+    body: `concurrency: 4\nworkspace: { mode: cwd }\nbudget: { tokens: 5000, cost: 5, wallclock: 2h }\ntriggers:\n  schedule:\n    - cron: "0 9 * * 1-5"\n      timezone: Europe/Moscow\n    - cron: "0 9 * *"\n    - cron: "0 9 * * *"\n      timezone: Mars/Olympus\n    - cron: "0 0 31 2 *"\n    - cron: "0 9 * * *"\n      timezone: UTC\n    - cron: "0 9 * * *"\n      timezone: america/new_york\njobs:\n${J('a', '    budget: { tokens: 2000, cost: 2, wallclock: 90m }\n', S('p', 'prompt: Раз\n        budget: { cost: 3 }'))}${J('b', '    needs: [a]\n')}\nloops:\n  l:\n    jobs: [a, b]\n    max_iterations: 2\n    cost: 9\n    wallclock: 3h\n`,
+  },
+  {
+    name: 'lint: деревья — голова, наследование, общий каталог без порядка, имплементатор из другого дерева',
+    files: { 'work/.burnex/review-strategies/team.yml': REVIEW_STRATEGY('team', 'mode: defend\n'), 'work/out.schema.json': SCHEMA },
+    body: `workspace: { mode: worktree, trees: [main, side, third] }\njobs:\n${J('root', '', S('do', 'prompt: Сделай'))}${J('s1', '    needs: [root]\n    workspace: { tree: side }\n')}${J('s2', '    needs: [root]\n    workspace: { tree: side, inherit: root }\n')}${J('t1', '    needs: [root, s1]\n    workspace: { tree: third }\n')}${J('t2', '    needs: [t1]\n    workspace: { tree: third, inherit: t1 }\n')}${J('own1', '    needs: [root]\n    workspace: { tree: own, inherit: ghost }\n')}${J('own2', '    needs: [root]\n    workspace: { tree: own, inherit: s1 }\n')}${J('own3', '    workspace: { tree: own, inherit: root }\n')}${J('own4', '    needs: [root]\n    workspace: { tree: own, inherit: none }\n', S('rv', 'review: team\n        prompt: Проверь\n        output_schema: ./out.schema.json\n        implementer: root.do'))}${J('cw', '    needs: [root]\n    workspace: { mode: cwd, inherit: root }\n')}${J('main2')}`,
+  },
+  {
+    name: 'lint: вложенные репозитории при режиме copy и путь копии',
+    files: { 'work/.burnex/config.yml': 'project:\n  nested_repos: [parts/a]\n' },
+    body: `workspace: { mode: copy }\njobs:\n${J('a')}${J('b', '    workspace: { mode: cwd }\n')}`,
+  },
+  {
+    name: 'lint: контекст без агентских шагов, предикаты без структуры, until с попытками',
+    files: { 'work/a.md': 'текст', 'work/judge.schema.json': SCHEMA },
+    body: `jobs:\n${J('a', '    context: [./a.md, ./docs/*.md, ./none.md]\n    attempts: { max: 2 }\n    until:\n      max_iterations: 3\n      check:\n        - schema: ./none.schema.json\n        - script: ./none.sh\n', S('one', 'run: [make]\n        attempts: { max: 2 }') + S('two', 'run: [make]'))}${J('b', '', S('p', 'prompt: Раз\n        expect:\n          - judge: Хорошо?\n          - schema: ./judge.schema.json'))}${J('c', '', S('p', 'prompt: Два\n        expect:\n          - judge: Хорошо?'))}`,
+  },
+].map((entry) => ({ name: entry.name, files: { ...entry.files, 'work/pipeline.yml': P(entry.body) } }));
+
 const expandCases = [
+  ...lintCases,
   { name: 'простой run', files: { 'work/pipeline.yml': P(RUN) } },
   {
     name: 'общие объекты замка и строки, требующие кавычек',
@@ -1305,6 +1384,7 @@ async function expandVector(entry) {
         .replaceAll(engine, '<engine>'),
     );
   let lock;
+  let lint;
   try {
     const expected = await outcomeAsync(async () => {
       const { resolved, registry } = await resolveWithPlugins({ cwd: work, home }, {});
@@ -1316,9 +1396,10 @@ async function expandVector(entry) {
         scriptRoots: { project: work, home, builtin: join(engine, 'src', 'builtin', 'scripts') },
       });
       lock = lockOf(expanded.pipeline);
+      lint = lintPipeline(expanded, { config: resolved.config, cwd: work, registry });
       return plain(expanded);
     });
-    return { ...entry, expected: mask(expected), ...(lock === undefined ? {} : { lock: mask(lock) }) };
+    return { ...entry, expected: mask(expected), ...(lock === undefined ? {} : { lock: mask(lock), lint: mask(lint) }) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1358,14 +1439,16 @@ async function repoVector(path) {
         .replaceAll(engine, '<engine>'),
     );
   let lock;
+  let lint;
   try {
     const expected = await outcomeAsync(async () => {
       const { resolved, registry } = await resolveWithPlugins({ cwd, home }, {});
       const expanded = expandPipeline({ pipelinePath, config: resolved.config, registry, inputs, scriptRoots: { project: cwd, home, builtin: join(engine, 'src', 'builtin', 'scripts') } });
       lock = lockOf(expanded.pipeline);
+      lint = lintPipeline(expanded, { config: resolved.config, cwd, registry });
       return plain(expanded);
     });
-    return { path, cwd: mask(cwd), inputs, expected: mask(expected), lock: mask(lock) };
+    return { path, cwd: mask(cwd), inputs, expected: mask(expected), lock: mask(lock), lint: mask(lint) };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -1498,6 +1581,35 @@ files['../crates/burnex-document/schemas/config.shipped.json'] = {
     backends: Object.fromEntries(Object.entries(entry.plugin.backends ?? {}).map(([name, backend]) => [name, backend.defaults ?? {}])),
   })),
 };
+// Состав реестра, от которого зависят проверки lint: что умеет адаптер каждого
+// бэкенда при включённых флагах конфигурации, схемы провайдеров секретов и
+// публикуемые схемы документа.
+{
+  const root = mkdtempSync(join(tmpdir(), 'burnex-registry-'));
+  try {
+    const names = BUNDLED_BACKENDS.flatMap((entry) => Object.keys(entry.plugin.backends ?? {}));
+    mkdirSync(join(root, '.burnex'), { recursive: true });
+    writeFileSync(
+      join(root, '.burnex', 'config.yml'),
+      `plugins:\n${BUNDLED_BACKENDS.map((entry) => `  - ${entry.specifier}\n`).join('')}backends:\n${['claude', ...names].map((name) => `  ${name}: { structured_output: true, strict_permissions: true, mcp: true }\n`).join('')}`,
+    );
+    const { resolved, registry } = await resolveWithPlugins({ cwd: root, home: root }, {});
+    const builtin = builtinRegistry();
+    files['../crates/burnex-document/schemas/lint-registry.json'] = {
+      backends: Object.fromEntries(
+        [...registry.backends.entries()].map(([name, contribution]) => {
+          const capabilities = contribution.create(resolved.config.backends[name]).capabilities;
+          return [name, { structuredOutput: capabilities.structuredOutput, strictPermissions: capabilities.strictPermissions, mcp: capabilities.mcp, schemaFromText: capabilities.schemaFromText === true }];
+        }),
+      ),
+      builtinBackends: [...builtin.backends.keys()],
+      secretProviders: Object.fromEntries([...builtin.secretProviders.entries()].map(([name, provider]) => [name, provider.schema])),
+      published: buildPublishedSchemas(pluginPredicateEntries(builtin), pluginStepKindEntries(builtin), nativeStepKindNames(builtin), nativePredicateNames(builtin)),
+    };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 files['../crates/burnex-document/schemas/config.rules.json'] = {
   unionLists: UNION_LIST_KEYS,
   tightenOnly: TIGHTEN_ONLY_KEYS,

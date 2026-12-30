@@ -93,6 +93,8 @@ pub struct Resolved {
     pub config: Config,
     /// Модули ключа `plugins`, которые Rust исполнить не может.
     pub foreign_plugins: Vec<String>,
+    /// Поставляемые модули ключа `plugins`, принятые в расчёт.
+    pub shipped_plugins: Vec<String>,
     cwd: PathBuf,
     home: PathBuf,
 }
@@ -174,9 +176,13 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     };
     global.iter().chain(&project).for_each(&mut listed);
     let mut foreign_plugins = Vec::new();
+    let mut shipped_plugins = Vec::new();
     for module in plugins {
         match SHIPPED.backends.iter().find(|shipped| shipped.specifier == module) {
-            Some(shipped) => layers.push(Layer { source: Source::Plugin { name: shipped.plugin.clone() }, values: serde_json::json!({ "backends": shipped.backends }) }),
+            Some(shipped) => {
+                layers.push(Layer { source: Source::Plugin { name: shipped.plugin.clone() }, values: serde_json::json!({ "backends": shipped.backends }) });
+                shipped_plugins.push(module);
+            }
             None => foreign_plugins.push(module),
         }
     }
@@ -196,5 +202,5 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     }
     let merged = merge_layers(&layers, &RULES.merge)?;
     let config = build_config(&merged, &options.cwd.to_string_lossy(), &options.home.to_string_lossy(), &global_path.to_string_lossy())?;
-    Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, cwd: options.cwd.clone(), home: options.home.clone() })
+    Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, shipped_plugins, cwd: options.cwd.clone(), home: options.home.clone() })
 }

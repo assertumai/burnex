@@ -11,6 +11,7 @@ pub mod expr;
 pub mod glob;
 pub mod graph;
 pub mod interpolate;
+pub mod lint;
 pub mod load;
 pub mod lock;
 pub mod model;

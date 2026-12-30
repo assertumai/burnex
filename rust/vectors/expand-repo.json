@@ -6599,7 +6599,51 @@
     "merge": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"self-improve-memory\",\"file\":\"<engine>/.burnex/pipelines/self-improve-memory.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"worktree\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"knowledge\",\"selector\":{\"kind\":\"index\"}},{\"kind\":\"text\",\"text\":\"Это репозиторий самого stepcast: движок петли — тот же код, который она\\nправит. Сгенерированное в dist/ не трогать: оно пересобирается сборкой.\\nПроверяй код только той командой, которую называет твоя работа: пункт\\nочереди мог назвать вложенный репозиторий, и проверка корня его кода не\\nпроверяет вовсе. Если эта команда — корневая npm run check, её части\\nможно гонять по отдельности: npm run typecheck, npm run lint,\\nnpm run test:only. Ни npm run build, ни npm test не вызывай напрямую,\\nчто бы ни правил: они пересобирают dist/ и могут нарушить бегущий\\nпроцесс stepcast.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"wallclock\":\"4h\",\"rate_limit_pct\":80,\"on_exceed\":\"stop\"},\"concurrency\":2,\"fail_fast\":false},\"job\":{\"id\":\"merge\",\"description\":\"Наложить дорожки по очереди, проверить и закоммитить зелёную\",\"source\":\"<engine>/.burnex/jobs/merge.yml\",\"needs\":[\"remember-a\",\"remember-b\"],\"on\":\"always\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"merge-lanes\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"if [ -n \\\"\\\" ]; then ONTO=\\\"--onto \\\"; else ONTO=\\\"\\\"; fi; \\\"$BURNEX_BIN\\\" merge-lanes \\\"$BURNEX_RUN_ID\\\" --lanes all $ONTO --check \\\"npm install --no-audit --no-fund && npm run check\\\"\"]}]}}",
     "finalize": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"self-improve-memory\",\"file\":\"<engine>/.burnex/pipelines/self-improve-memory.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"worktree\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"knowledge\",\"selector\":{\"kind\":\"index\"}},{\"kind\":\"text\",\"text\":\"Это репозиторий самого stepcast: движок петли — тот же код, который она\\nправит. Сгенерированное в dist/ не трогать: оно пересобирается сборкой.\\nПроверяй код только той командой, которую называет твоя работа: пункт\\nочереди мог назвать вложенный репозиторий, и проверка корня его кода не\\nпроверяет вовсе. Если эта команда — корневая npm run check, её части\\nможно гонять по отдельности: npm run typecheck, npm run lint,\\nnpm run test:only. Ни npm run build, ни npm test не вызывай напрямую,\\nчто бы ни правил: они пересобирают dist/ и могут нарушить бегущий\\nпроцесс stepcast.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"wallclock\":\"4h\",\"rate_limit_pct\":80,\"on_exceed\":\"stop\"},\"concurrency\":2,\"fail_fast\":false},\"job\":{\"id\":\"finalize\",\"description\":\"Проставить failed пунктам дорожек, чей исход ещё не проставлен\",\"source\":\"<engine>/.burnex/jobs/finalize.yml\",\"needs\":\"all\",\"on\":\"always\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"settle\",\"index\":1,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"\\\"$BURNEX_BIN\\\" backlog settle --run-dir \\\"$BURNEX_RUN_DIR\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "warning",
+    "message": "У шага remember-a/draft единственный предикат — changed_only",
+    "file": "<engine>/.burnex/jobs/remember.yml",
+    "at": "jobs.remember-a.steps.0.expect",
+    "hint": "Он проверяет границы изменений, но не факт работы: шаг, не сделавший ничего, его пройдёт"
+   },
+   {
+    "severity": "warning",
+    "message": "У шага remember-b/draft единственный предикат — changed_only",
+    "file": "<engine>/.burnex/jobs/remember.yml",
+    "at": "jobs.remember-b.steps.0.expect",
+    "hint": "Он проверяет границы изменений, но не факт работы: шаг, не сделавший ничего, его пройдёт"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы implement-a есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement.yml",
+    "at": "jobs.implement-a.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix-review-a есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/fix-review.yml",
+    "at": "jobs.fix-review-a.budget",
+    "hint": "Худший случай: до 4 исполнений шагов (2 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы implement-b есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement.yml",
+    "at": "jobs.implement-b.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix-review-b есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/fix-review.yml",
+    "at": "jobs.fix-review-b.budget",
+    "hint": "Худший случай: до 4 исполнений шагов (2 итераций)"
+   }
+  ]
  },
  {
   "path": ".burnex/pipelines/self-improve.yml",
@@ -14371,7 +14415,51 @@
     "merge": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"self-improve\",\"file\":\"<engine>/.burnex/pipelines/self-improve.yml\",\"inputs\":{\"item\":\"\",\"onto\":\"\"},\"workspace\":{\"mode\":\"worktree\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"text\",\"text\":\"Это репозиторий самого stepcast: движок петли — тот же код, который она\\nправит. Сгенерированное в dist/ не трогать: оно пересобирается сборкой.\\nПроверяй код только той командой, которую называет твоя работа: пункт\\nочереди мог назвать вложенный репозиторий, и проверка корня его кода не\\nпроверяет вовсе. Движок этого прогона зафиксирован снимком в каталоге\\nпрогона: пересборка dist/ в дереве его не подменяет, и npm run build или\\nnpm test внутри объявленной проверки безопасны для идущего прогона.\\nЕсли эта команда — корневая npm run check, её части можно гонять по\\nотдельности ради скорости: npm run typecheck, npm run lint,\\nnpm run test:only — но итоговое утверждение о зелёной проверке делай по\\nполной команде.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"wallclock\":\"4h\",\"rate_limit_pct\":80,\"on_exceed\":\"stop\"},\"concurrency\":2,\"fail_fast\":false},\"job\":{\"id\":\"merge\",\"description\":\"Наложить дорожки по очереди, проверить и закоммитить зелёную\",\"source\":\"<engine>/.burnex/jobs/merge.yml\",\"needs\":[\"verify-a\",\"verify-b\",\"verify-express-a\",\"verify-express-b\"],\"on\":\"always\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"merge-lanes\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"if [ -n \\\"\\\" ]; then ONTO=\\\"--onto \\\"; else ONTO=\\\"\\\"; fi; \\\"$BURNEX_BIN\\\" merge-lanes \\\"$BURNEX_RUN_ID\\\" --lanes all $ONTO --check \\\"npm install --no-audit --no-fund && npm run check\\\"\"]}]}}",
     "finalize": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"self-improve\",\"file\":\"<engine>/.burnex/pipelines/self-improve.yml\",\"inputs\":{\"item\":\"\",\"onto\":\"\"},\"workspace\":{\"mode\":\"worktree\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"text\",\"text\":\"Это репозиторий самого stepcast: движок петли — тот же код, который она\\nправит. Сгенерированное в dist/ не трогать: оно пересобирается сборкой.\\nПроверяй код только той командой, которую называет твоя работа: пункт\\nочереди мог назвать вложенный репозиторий, и проверка корня его кода не\\nпроверяет вовсе. Движок этого прогона зафиксирован снимком в каталоге\\nпрогона: пересборка dist/ в дереве его не подменяет, и npm run build или\\nnpm test внутри объявленной проверки безопасны для идущего прогона.\\nЕсли эта команда — корневая npm run check, её части можно гонять по\\nотдельности ради скорости: npm run typecheck, npm run lint,\\nnpm run test:only — но итоговое утверждение о зелёной проверке делай по\\nполной команде.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"wallclock\":\"4h\",\"rate_limit_pct\":80,\"on_exceed\":\"stop\"},\"concurrency\":2,\"fail_fast\":false},\"job\":{\"id\":\"finalize\",\"description\":\"Проставить failed пунктам дорожек, чей исход ещё не проставлен\",\"source\":\"<engine>/.burnex/jobs/finalize.yml\",\"needs\":\"all\",\"on\":\"always\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"settle\",\"index\":1,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"\\\"$BURNEX_BIN\\\" backlog settle --run-dir \\\"$BURNEX_RUN_DIR\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "warning",
+    "message": "У работы implement-a есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement.yml",
+    "at": "jobs.implement-a.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix-review-a есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/fix-review.yml",
+    "at": "jobs.fix-review-a.budget",
+    "hint": "Худший случай: до 4 исполнений шагов (2 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы implement-express-a есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement-express.yml",
+    "at": "jobs.implement-express-a.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы implement-b есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement.yml",
+    "at": "jobs.implement-b.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix-review-b есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/fix-review.yml",
+    "at": "jobs.fix-review-b.budget",
+    "hint": "Худший случай: до 4 исполнений шагов (2 итераций)"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы implement-express-b есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/.burnex/jobs/implement-express.yml",
+    "at": "jobs.implement-express-b.budget",
+    "hint": "Худший случай: до 12 исполнений шагов (4 итераций)"
+   }
+  ]
  },
  {
   "path": "examples/acceptance/burnex.yml",
@@ -14695,7 +14783,8 @@
     "цикл": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"acceptance-until\",\"file\":\"<engine>/examples/acceptance/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"40k\",\"wallclock\":\"10m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"цикл\",\"description\":\"Работа, которой нужно ровно два захода до выполнения условия\",\"source\":\"<engine>/examples/acceptance/burnex.yml\",\"needs\":[\"готовит\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"30k\",\"on_exceed\":\"stop\"},\"steps\":[{\"id\":\"отмечается\",\"index\":1,\"timeout\":\"2m\",\"expect\":[{\"kind\":\"matches\",\"pattern\":\"/готов/i\"}],\"attempts\":{\"max\":1},\"agent\":\"claude\",\"model\":\"sonnet\",\"session\":\"default\",\"prompt\":\"Ответь ровно одним словом: готово\"},{\"id\":\"считает\",\"index\":2,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"echo $(( $(cat .burnex-счётчик) + 1 )) > .burnex-счётчик\"]}]}}",
     "без-цикла": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"acceptance-until\",\"file\":\"<engine>/examples/acceptance/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"40k\",\"wallclock\":\"10m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"без-цикла\",\"description\":\"Контрольная работа: уровня iter-N у неё быть не должно\",\"source\":\"<engine>/examples/acceptance/burnex.yml\",\"needs\":[\"цикл\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"один-раз\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"echo\",\"ok\"]}]}}"
    }
-  }
+  },
+  "lint": []
  },
  {
   "path": "examples/codex/burnex.yml",
@@ -14976,7 +15065,37 @@
     "отвечает": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"acceptance-codex\",\"file\":\"<engine>/examples/codex/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"400k\",\"wallclock\":\"10m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"отвечает\",\"description\":\"Структурированный вывод по схеме и судья на Codex\",\"source\":\"<engine>/examples/codex/burnex.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"200k\",\"on_exceed\":\"stop\"},\"steps\":[{\"id\":\"по-схеме\",\"index\":1,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"schema\",\"path\":\"<engine>/examples/codex/schemas/answer.json\"},{\"kind\":\"judge\",\"claim\":\"Ответ называет голубой или синий цвет\",\"hard\":true,\"agent\":\"codex\"}],\"attempts\":{\"max\":1},\"agent\":\"codex\",\"session\":\"default\",\"prompt\":\"Какого цвета ясное дневное небо? Ответь по схеме: word — одно слово, confidence — уверенность в процентах. Инструменты не используй.\",\"output_schema\":\"<engine>/examples/codex/schemas/answer.json\",\"permissions\":{\"mode\":\"read-only\"}}]}}",
     "продолжает": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"acceptance-codex\",\"file\":\"<engine>/examples/codex/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"400k\",\"wallclock\":\"10m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"продолжает\",\"description\":\"Два шага в общей сессии — второй ссылается на сказанное в первом\",\"source\":\"<engine>/examples/codex/burnex.yml\",\"needs\":[\"отвечает\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"200k\",\"on_exceed\":\"stop\"},\"steps\":[{\"id\":\"загадывает\",\"index\":1,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"matches\",\"pattern\":\"/запомнил/i\"}],\"attempts\":{\"max\":1},\"agent\":\"codex\",\"session\":\"default\",\"prompt\":\"Запомни кодовое слово: сельдерей. Ответь ровно одним словом: запомнил. Инструменты не используй.\",\"permissions\":{\"mode\":\"read-only\"}},{\"id\":\"вспоминает\",\"index\":2,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"matches\",\"pattern\":\"/сельдерей/i\"}],\"attempts\":{\"max\":1},\"agent\":\"codex\",\"session\":\"default\",\"prompt\":\"Какое кодовое слово я просил запомнить? Ответь ровно одним словом. Инструменты не используй.\",\"permissions\":{\"mode\":\"read-only\"}}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага отвечает/по-схеме",
+    "file": "<engine>/examples/codex/burnex.yml",
+    "at": "jobs.отвечает.steps.0.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   },
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд судьи codex у шага отвечает/по-схеме",
+    "file": "<engine>/examples/codex/burnex.yml",
+    "at": "jobs.отвечает.steps.0.expect.1.agent",
+    "hint": "Настроены: claude"
+   },
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага продолжает/загадывает",
+    "file": "<engine>/examples/codex/burnex.yml",
+    "at": "jobs.продолжает.steps.0.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   },
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага продолжает/вспоминает",
+    "file": "<engine>/examples/codex/burnex.yml",
+    "at": "jobs.продолжает.steps.1.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   }
+  ]
  },
  {
   "path": "examples/copilot/burnex.yml",
@@ -15117,7 +15236,16 @@
    "materials": {
     "пишет": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"acceptance-copilot\",\"file\":\"<engine>/examples/copilot/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"wallclock\":\"10m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"пишет\",\"description\":\"Создаёт файл и отвечает двумя абзацами\",\"source\":\"<engine>/examples/copilot/burnex.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"файл-и-ответ\",\"index\":1,\"timeout\":\"5m\",\"expect\":[{\"kind\":\"file_exists\",\"path\":\"notes.txt\"}],\"attempts\":{\"max\":1},\"agent\":\"copilot\",\"session\":\"default\",\"prompt\":\"Создай в текущем каталоге файл notes.txt с одной строкой «привет». Затем ответь ровно двумя абзацами, разделёнными пустой строкой: в первом скажи, что создал, во втором — что записал в файл.\"}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд copilot у шага пишет/файл-и-ответ",
+    "file": "<engine>/examples/copilot/burnex.yml",
+    "at": "jobs.пишет.steps.0.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   }
+  ]
  },
  {
   "path": "examples/decision/burnex.yml",
@@ -15402,7 +15530,16 @@
     "gate": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"decision-gate\",\"file\":\"<engine>/examples/decision/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"gate\",\"description\":\"Согласовать план с человеком, прежде чем применять\",\"source\":\"<engine>/examples/decision/burnex.yml\",\"needs\":[\"check\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"approve\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"decision\":{\"prompt\":\"Применить план из check к рабочему дереву?\",\"outcomes\":{\"approve\":\"continue\",\"deny\":{\"effect\":\"reject\",\"label\":\"Отклонить\"},\"redo\":{\"effect\":\"restart\",\"label\":\"Проверить заново\"}},\"deadline\":\"1h\",\"on_expire\":\"deny\"}}]}}",
     "apply": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"decision-gate\",\"file\":\"<engine>/examples/decision/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"apply\",\"description\":\"Применить согласованный план\",\"source\":\"<engine>/examples/decision/burnex.yml\",\"needs\":[\"gate\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"run-apply\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"echo \\\"применено\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "warning",
+    "message": "У пайплайна нет бюджета",
+    "file": "<engine>/examples/decision/burnex.yml",
+    "at": "budget",
+    "hint": "Повторы будут ограничены только attempts.max"
+   }
+  ]
  },
  {
   "path": "examples/discuss/burnex.yml",
@@ -15775,7 +15912,16 @@
     "design": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"discuss-example\",\"file\":\"<engine>/examples/discuss/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"design\",\"description\":\"Обсуждение подхода к ограничению частоты входа\",\"source\":\"<engine>/examples/discuss/burnex.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"output\":{\"from\":\"discuss\"},\"steps\":[{\"id\":\"discuss\",\"index\":1,\"timeout\":\"15m\",\"budget\":{\"tokens\":\"1.2M\",\"on_exceed\":\"stop\"},\"attempts\":{\"max\":1},\"discuss\":{\"ref\":\"./strategy.yml\",\"name\":\"strategy\",\"layer\":\"explicit\",\"path\":\"<engine>/examples/discuss/strategy.yml\",\"fingerprint\":\"sha256:70d3ef9ded9ab1c135bcb94746f3e3e5684ec045fc2ce2d7ebbd1b48e17bf259\",\"rounds\":1},\"prompt\":\"Спроектируй ограничение частоты попыток входа для небольшого HTTP-сервиса на Node.js:\\nне больше 5 неудачных попыток за 15 минут на пару «пользователь + IP», после чего вход\\nблокируется до конца окна. Сервис запускается в 2–4 экземплярах за балансировщиком,\\nобщего хранилища, кроме PostgreSQL, нет. Кода в каталоге нет — нужно решение, а не реализация.\\n\",\"output_schema\":\"stepcast-package:schema/design-doc.schema.json#sha256:2066ba6337b89579\",\"permissions\":{\"allow\":[\"Read\"]},\"participants\":[{\"id\":\"pragmatist\",\"agent\":\"codex\",\"focus\":\"Минимум новых сущностей, самое простое решение, которое выдержит требования\"},{\"id\":\"skeptic\",\"agent\":\"claude\",\"model\":\"sonnet\",\"focus\":\"Отказы, конкурентный доступ, обратная совместимость и то, что сломается первым\"}],\"author\":{\"id\":\"author\",\"agent\":\"claude\",\"model\":\"sonnet\",\"prompt\":\"Своди честно; отклонённые варианты участников не теряй.\"},\"aggregator\":{\"id\":\"aggregator\",\"agent\":\"claude\",\"model\":\"sonnet\"}}]}}",
     "report": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"discuss-example\",\"file\":\"<engine>/examples/discuss/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"report\",\"source\":\"<engine>/examples/discuss/burnex.yml\",\"needs\":[\"design\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"echo\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"printf \\\"agreed=%s\\\\n\\\" \\\"${jobs.design.output.agreed}\\\"\"]},{\"id\":\"html\",\"index\":2,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"node \\\"$BURNEX_BIN\\\" render design \\\"$BURNEX_ARTIFACTS/design.json\\\" --format html --out \\\"$BURNEX_ARTIFACTS/design.html\\\"\"]},{\"id\":\"design-md\",\"index\":3,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"node \\\"$BURNEX_BIN\\\" render design \\\"$BURNEX_ARTIFACTS/design.json\\\" --format openspec --out \\\"$BURNEX_ARTIFACTS/design.md\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага design/discuss/pragmatist",
+    "file": "<engine>/examples/discuss/burnex.yml",
+    "at": "jobs.design.steps.0.discuss",
+    "hint": "Профили: default. Бэкенды: claude"
+   }
+  ]
  },
  {
   "path": "examples/home/burnex.en.yml",
@@ -16081,7 +16227,30 @@
     "review": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"fix-review-ship\",\"file\":\"<engine>/examples/home/burnex.en.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"review\",\"source\":\"<engine>/examples/home/burnex.en.yml\",\"needs\":[\"fix\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"check\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"schema\",\"path\":\"<engine>/examples/home/schemas/review.json\"}],\"attempts\":{\"max\":1},\"agent\":\"codex\",\"session\":\"default\",\"prompt\":\"Check the fix diff for regressions or tests that were worked around.\",\"output_schema\":\"<engine>/examples/home/schemas/review.json\",\"permissions\":{\"mode\":\"read-only\"}}]}}",
     "ship": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"fix-review-ship\",\"file\":\"<engine>/examples/home/burnex.en.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"ship\",\"source\":\"<engine>/examples/home/burnex.en.yml\",\"needs\":[\"review\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"approve\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"decision\":{\"prompt\":\"Accept the fix?\",\"outcomes\":{\"approve\":\"continue\",\"deny\":\"reject\"}}}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "warning",
+    "message": "У шага fix/repair единственный предикат — changed_only",
+    "file": "<engine>/examples/home/burnex.en.yml",
+    "at": "jobs.fix.steps.0.expect",
+    "hint": "Он проверяет границы изменений, но не факт работы: шаг, не сделавший ничего, его пройдёт"
+   },
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага review/check",
+    "file": "<engine>/examples/home/burnex.en.yml",
+    "at": "jobs.review.steps.0.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/examples/home/burnex.en.yml",
+    "at": "jobs.fix.budget",
+    "hint": "Худший случай: до 3 исполнений шагов (3 итераций)"
+   }
+  ]
  },
  {
   "path": "examples/home/burnex.yml",
@@ -16387,7 +16556,30 @@
     "review": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"fix-review-ship\",\"file\":\"<engine>/examples/home/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"review\",\"source\":\"<engine>/examples/home/burnex.yml\",\"needs\":[\"fix\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"check\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"schema\",\"path\":\"<engine>/examples/home/schemas/review.json\"}],\"attempts\":{\"max\":1},\"agent\":\"codex\",\"session\":\"default\",\"prompt\":\"Проверь дифф починки — нет ли регрессий и обхода тестов?\",\"output_schema\":\"<engine>/examples/home/schemas/review.json\",\"permissions\":{\"mode\":\"read-only\"}}]}}",
     "ship": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"fix-review-ship\",\"file\":\"<engine>/examples/home/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"ship\",\"source\":\"<engine>/examples/home/burnex.yml\",\"needs\":[\"review\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"approve\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"decision\":{\"prompt\":\"Принять починку?\",\"outcomes\":{\"approve\":\"continue\",\"deny\":\"reject\"}}}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "warning",
+    "message": "У шага fix/repair единственный предикат — changed_only",
+    "file": "<engine>/examples/home/burnex.yml",
+    "at": "jobs.fix.steps.0.expect",
+    "hint": "Он проверяет границы изменений, но не факт работы: шаг, не сделавший ничего, его пройдёт"
+   },
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага review/check",
+    "file": "<engine>/examples/home/burnex.yml",
+    "at": "jobs.review.steps.0.agent",
+    "hint": "Профили: default. Бэкенды: claude"
+   },
+   {
+    "severity": "warning",
+    "message": "У работы fix есть цикл until, но нет собственного бюджета",
+    "file": "<engine>/examples/home/burnex.yml",
+    "at": "jobs.fix.budget",
+    "hint": "Худший случай: до 3 исполнений шагов (3 итераций)"
+   }
+  ]
  },
  {
   "path": "examples/minimal/burnex.yml",
@@ -16747,7 +16939,8 @@
     "verify": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"minimal\",\"file\":\"<engine>/examples/minimal/burnex.yml\",\"inputs\":{\"topic\":\"<topic>\"},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"text\",\"text\":\"Отвечай кратко и по-русски. Ничего не записывай на диск без прямой просьбы.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"200k\",\"wallclock\":\"15m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"verify\",\"description\":\"Проверить, что выход работы пригоден к использованию\",\"source\":\"<engine>/examples/minimal/burnex.yml\",\"needs\":[\"research\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"check\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"test -s \\\"$BURNEX_ARTIFACTS/research.json\\\"\"]}]}}",
     "triage": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"minimal\",\"file\":\"<engine>/examples/minimal/burnex.yml\",\"inputs\":{\"topic\":\"<topic>\"},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"text\",\"text\":\"Отвечай кратко и по-русски. Ничего не записывай на диск без прямой просьбы.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"200k\",\"wallclock\":\"15m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"triage\",\"description\":\"Разбор отказа\",\"source\":\"<engine>/examples/minimal/burnex.yml\",\"needs\":\"all\",\"on\":\"failure\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"explain\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"echo \\\"прогон $BURNEX_RUN_ID завершился отказом, см. status.json\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": []
  },
  {
   "path": "examples/packages/hello/pipelines/greet.yml",
@@ -16880,7 +17073,23 @@
    "materials": {
     "greet": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"hello-greet\",\"file\":\"<engine>/examples/packages/hello/pipelines/greet.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"greet\",\"source\":\"<engine>/examples/packages/hello/pipelines/greet.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"say\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"script\":\"greet\",\"input\":{\"name\":\"мир\"},\"unresolved\":{\"reason\":\"step_not_found\",\"name\":\"greet\",\"searched\":[\"<engine>/.burnex/steps/greet\",\"<home>/.burnex/steps/greet\",\"stepcast-package:src/builtin/steps/greet\"]},\"uses\":{\"name\":\"greet\"}}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Шаг greet/say: переиспользуемый шаг greet не найден ни в одном слое",
+    "file": "<engine>/examples/packages/hello/pipelines/greet.yml",
+    "at": "jobs.greet.steps.0.uses",
+    "hint": "Искали: <engine>/.burnex/steps/greet, <home>/.burnex/steps/greet, <engine>/src/builtin/steps/greet"
+   },
+   {
+    "severity": "warning",
+    "message": "У пайплайна нет бюджета",
+    "file": "<engine>/examples/packages/hello/pipelines/greet.yml",
+    "at": "budget",
+    "hint": "Повторы будут ограничены только attempts.max"
+   }
+  ]
  },
  {
   "path": "examples/review/burnex-defend.yml",
@@ -17264,7 +17473,16 @@
     "review": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"review-defend-example\",\"file\":\"<engine>/examples/review/burnex-defend.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"review\",\"description\":\"Реализация, два ревьюера, защита находок имплементатором, вердикт агрегатора\",\"source\":\"<engine>/examples/review/burnex-defend.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"output\":{\"from\":\"review-diff\"},\"steps\":[{\"id\":\"implement\",\"index\":1,\"timeout\":\"5m\",\"expect\":[{\"kind\":\"file_exists\",\"path\":\"login.ts\"}],\"attempts\":{\"max\":1},\"agent\":\"claude\",\"model\":\"sonnet\",\"session\":\"default\",\"prompt\":\"Создай в текущем каталоге файл login.ts с функцией\\n\\n  export function login(user: string, password: string): boolean\\n\\nОна проверяет пользователя запросом через глобальный `db.run(sql, params)` и пишет\\nотладочную строку входа в console.log. Ничего больше не создавай и не запускай.\\nВ конце ответа кратко перечисли принятые решения.\\n\",\"permissions\":{\"mode\":\"acceptEdits\",\"allow\":[\"Read\",\"Write\",\"Edit\"]}},{\"id\":\"review-diff\",\"index\":2,\"timeout\":\"10m\",\"budget\":{\"tokens\":\"1.2M\",\"on_exceed\":\"stop\"},\"attempts\":{\"max\":1},\"review\":{\"ref\":\"./strategy-defend.yml\",\"name\":\"strategy-defend\",\"fingerprint\":\"sha256:de7918c34e9c7eb488301535f6dea732063ad3e807fe805373104bc1776713c3\",\"mode\":\"defend\",\"defend\":{\"rounds\":2}},\"implementer\":\"review.implement\",\"prompt\":\"Проведи ревью файла login.ts в текущем каталоге. Прочитай его, другие файлы не нужны.\\n\",\"output_schema\":\"<engine>/examples/review/schemas/verdict.json\",\"permissions\":{\"allow\":[\"Read\",\"Grep\",\"Glob\"]},\"reviewers\":[{\"id\":\"security\",\"agent\":\"codex\",\"focus\":\"Границы доверия, секреты в логах, инъекции\"},{\"id\":\"tests\",\"agent\":\"claude\",\"model\":\"sonnet\",\"focus\":\"Тестируемость и сопровождаемость: можно ли проверить функцию без настоящей базы, понятны ли ошибки.\\n\"}],\"aggregator\":{\"id\":\"aggregator\",\"agent\":\"claude\",\"model\":\"sonnet\",\"prompt\":\"Вердикт request_changes, если в итоге есть хотя бы одна находка critical или major.\"},\"defender\":{\"id\":\"defender\",\"agent\":\"claude\",\"model\":\"sonnet\",\"prompt\":\"Защищай решения, опираясь на код; принимай только доказанное.\"}}]}}",
     "report": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"review-defend-example\",\"file\":\"<engine>/examples/review/burnex-defend.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"30m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"report\",\"source\":\"<engine>/examples/review/burnex-defend.yml\",\"needs\":[\"review\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"echo\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"printf \\\"%s\\\\n\\\" \\\"${jobs.review.output.verdict}\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага review/review-diff/security",
+    "file": "<engine>/examples/review/burnex-defend.yml",
+    "at": "jobs.review.steps.1.review",
+    "hint": "Профили: default. Бэкенды: claude"
+   }
+  ]
  },
  {
   "path": "examples/review/burnex.yml",
@@ -17564,7 +17782,16 @@
     "review": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"review-example\",\"file\":\"<engine>/examples/review/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"600k\",\"wallclock\":\"15m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"review\",\"description\":\"Два независимых ревьюера и агрегатор, сводящий вердикт\",\"source\":\"<engine>/examples/review/burnex.yml\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"output\":{\"from\":\"review-diff\"},\"steps\":[{\"id\":\"review-diff\",\"index\":1,\"timeout\":\"5m\",\"budget\":{\"tokens\":\"400k\",\"on_exceed\":\"stop\"},\"attempts\":{\"max\":1},\"review\":{\"ref\":\"./strategy.yml\",\"name\":\"strategy\",\"fingerprint\":\"sha256:57640bca8eecd2995cca0601871e6d25609aaed5c93ca61d73a240eb87be6bc9\",\"mode\":\"independent\"},\"prompt\":\"Проведи ревью функции ниже. Инструменты не используй — весь код перед тобой.\\n\\n```ts\\nexport function login(user: string, password: string): boolean {\\n  console.log(\\\"login \\\" + user + \\\" \\\" + password);\\n  const query = \\\"SELECT * FROM users WHERE name = '\\\" + user + \\\"' AND pass = '\\\" + password + \\\"'\\\";\\n  return db.run(query).length > 0;\\n}\\n```\\n\",\"output_schema\":\"<engine>/examples/review/schemas/verdict.json\",\"permissions\":{\"allow\":[\"Read\",\"Grep\",\"Glob\"]},\"reviewers\":[{\"id\":\"security\",\"agent\":\"codex\",\"focus\":\"Границы доверия, секреты в логах, инъекции\"},{\"id\":\"tests\",\"agent\":\"claude\",\"model\":\"sonnet\",\"focus\":\"Тестируемость и сопровождаемость: можно ли проверить функцию без настоящей базы, понятны ли ошибки.\\n\"}],\"aggregator\":{\"id\":\"aggregator\",\"agent\":\"claude\",\"model\":\"sonnet\",\"prompt\":\"Вердикт request_changes, если есть хотя бы одна находка critical или major.\"}}]}}",
     "report": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"review-example\",\"file\":\"<engine>/examples/review/burnex.yml\",\"inputs\":{},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"600k\",\"wallclock\":\"15m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"report\",\"source\":\"<engine>/examples/review/burnex.yml\",\"needs\":[\"review\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"echo\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"run\":[\"sh\",\"-c\",\"printf \\\"%s\\\\n\\\" \\\"${jobs.review.output.verdict}\\\"\"]}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Неизвестный бэкенд codex у шага review/review-diff/security",
+    "file": "<engine>/examples/review/burnex.yml",
+    "at": "jobs.review.steps.0.review",
+    "hint": "Профили: default. Бэкенды: claude"
+   }
+  ]
  },
  {
   "path": "examples/target-state/openspec-change.yml",
@@ -18489,7 +18716,15 @@
     "archive": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"openspec-change\",\"file\":\"<engine>/examples/target-state/openspec-change.yml\",\"inputs\":{\"change\":\"<change>\",\"skip_review\":false},\"workspace\":{\"mode\":\"cwd\"},\"env\":{\"NODE_ENV\":\"test\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"path\",\"path\":\"AGENTS.md\",\"mode\":\"auto\"},{\"kind\":\"text\",\"text\":\"Сгенерированные файлы в build/ не трогать.\\nТесты запускаются только через npm test.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"90m\",\"rate_limit_pct\":80,\"on_exceed\":\"wait\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"archive\",\"description\":\"Синхронизировать спеки и заархивировать change\",\"source\":\"<engine>/examples/target-state/openspec-change.yml\",\"needs\":[\"review\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"sync\",\"index\":1,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"npx\",\"openspec\",\"sync\",\"<change>\"]},{\"id\":\"archive\",\"index\":2,\"timeout\":\"3m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":[\"npx\",\"openspec\",\"archive\",\"<change>\"]}]}}",
     "triage": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"openspec-change\",\"file\":\"<engine>/examples/target-state/openspec-change.yml\",\"inputs\":{\"change\":\"<change>\",\"skip_review\":false},\"workspace\":{\"mode\":\"cwd\"},\"env\":{\"NODE_ENV\":\"test\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context\":[{\"kind\":\"path\",\"path\":\"AGENTS.md\",\"mode\":\"auto\"},{\"kind\":\"text\",\"text\":\"Сгенерированные файлы в build/ не трогать.\\nТесты запускаются только через npm test.\\n\"}],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"1.5M\",\"wallclock\":\"90m\",\"rate_limit_pct\":80,\"on_exceed\":\"wait\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"triage\",\"description\":\"Разбор отказа — что именно не сошлось и почему\",\"source\":\"<engine>/examples/target-state/openspec-change.yml\",\"needs\":\"all\",\"on\":\"failure\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"output\":{\"from\":\"analyze\",\"schemaPath\":\"<engine>/examples/target-state/schemas/triage.json\"},\"budget\":{\"tokens\":\"120k\",\"on_exceed\":\"stop\"},\"steps\":[{\"id\":\"analyze\",\"index\":1,\"timeout\":\"10m\",\"context\":[{\"kind\":\"path\",\"path\":\"${run.dir}/status.json\",\"mode\":\"inline\"}],\"expect\":[{\"kind\":\"schema\",\"path\":\"<engine>/examples/target-state/schemas/triage.json\"}],\"attempts\":{\"max\":1},\"agent\":\"claude\",\"model\":\"sonnet\",\"session\":\"default\",\"prompt\":\"Прогон завершился отказом. В контексте — status.json с состоянием всех работ.\\n\\nОпредели, что именно не сошлось: дефект реализации, неверная спека, кривой\\nпромпт или проблема окружения. Верни разбор по схеме с одной гипотезой причины\\nи конкретным следующим действием.\\n\",\"prompt_source\":\"<engine>/examples/target-state/prompts/triage.md\",\"output_schema\":\"<engine>/examples/target-state/schemas/triage.json\"}]}}"
    }
-  }
+  },
+  "lint": [
+   {
+    "severity": "error",
+    "message": "Файл контекста не найден: <engine>/AGENTS.md",
+    "file": "<engine>/examples/target-state/openspec-change.yml",
+    "at": "context.0"
+   }
+  ]
  },
  {
   "path": "src/builtin/pipelines/migrate-widgets.yml",
@@ -18745,6 +18980,7 @@
     "survey": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"migrate-widgets\",\"file\":\"stepcast-package:src/builtin/pipelines/migrate-widgets.yml#sha256:9fcec98dbca1b323\",\"inputs\":{\"widget\":\"\"},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"400k\",\"wallclock\":\"20m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"survey\",\"description\":\"Снять состав виджетов проекта, их голые импорты и версию таблицы общих модулей\",\"source\":\"stepcast-package:src/builtin/pipelines/jobs/survey.yml#sha256:fb10ec15b0d5932a\",\"needs\":[],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"output\":{\"from\":\"overview\",\"schemaPath\":\"stepcast-package:src/builtin/pipelines/schemas/survey.json#sha256:b8bc0d30c4234125\"},\"steps\":[{\"id\":\"overview\",\"index\":1,\"timeout\":\"30m\",\"expect\":[{\"kind\":\"exit_code\",\"value\":0}],\"attempts\":{\"max\":1},\"run\":\"node \\\"$BURNEX_BIN\\\" widgets --json\"}]}}",
     "migrate": "{\"shared\":{\"version\":1,\"kind\":\"pipeline.lock\",\"name\":\"migrate-widgets\",\"file\":\"stepcast-package:src/builtin/pipelines/migrate-widgets.yml#sha256:9fcec98dbca1b323\",\"inputs\":{\"widget\":\"\"},\"workspace\":{\"mode\":\"cwd\"},\"env_deny\":[\"*_TOKEN\",\"*_SECRET\",\"*_PASSWORD\",\"*_KEY\",\"*_CREDENTIALS\",\"AWS_*\",\"KUBECONFIG\"],\"context_upstream\":\"all\",\"budget\":{\"tokens\":\"400k\",\"wallclock\":\"20m\",\"on_exceed\":\"stop\"},\"concurrency\":1,\"fail_fast\":true},\"job\":{\"id\":\"migrate\",\"description\":\"Прогнать виджеты через смену таблицы общих модулей и поставить исправленные версии в очередь предложений\",\"source\":\"stepcast-package:src/builtin/pipelines/jobs/migrate.yml#sha256:93e41d6fdf5091f2\",\"needs\":[\"survey\"],\"on\":\"success\",\"session\":\"shared\",\"workspace\":{\"mode\":\"cwd\"},\"context_upstream\":\"all\",\"steps\":[{\"id\":\"agent\",\"index\":1,\"timeout\":\"30m\",\"attempts\":{\"max\":1},\"agent\":\"claude\",\"model\":\"sonnet\",\"session\":\"default\",\"prompt\":\"# Миграция виджетов\\n\\nТаблица общих модулей витрины сменилась. Обзор состава виджетов проекта —\\nвывод работы `survey` (`burnex widgets --json`) — уже дан тебе результатом\\nпредшествующей работы: у каждого виджета названы его файл, голые\\nспецификаторы, которые он импортирует, и — если он устарел — имена, которых\\nдействующая таблица больше не несёт.\\n\\n## Какие виджеты трогать\\n\\nВход `widget` этого запуска — \\\"\\\" (пустая строка значит, что\\nвход не назван).\\n\\n- Если вход назвал конкретный id — работай только с ним, даже если\\n  сканирование импортов не считает его устаревшим (таблица могла не поменять\\n  сам специфик, а сменить смысл внутри оставшегося имени — это сканирование\\n  не ловит).\\n- Если вход равен `all` — обойди все виджеты проекта.\\n- Если вход пуст — обойди только те, что обзор назвал устаревшими.\\n- Обзора без единого подходящего виджета достаточно, чтобы завершить работу\\n  без единого вызова `propose`.\\n\\n## Что делать с каждым виджетом\\n\\n1. Прочитай файл виджета (путь — из обзора).\\n2. Поправь голые импорты, которых таблица больше не несёт, — заметки о смене\\n   имени (текст рядом с каждым устаревшим именем в обзоре) говорят, на что\\n   заменить. Больше в файле ничего не трогай: одна правка — одна причина.\\n3. Запиши исправленный файл целиком в `$BURNEX_SCRATCH/<id>.tsx` — не в\\n   рабочее дерево: `Edit`/`Write` над ним у этого шага нет вовсе, дверь в\\n   кабинет — только команда `propose`.\\n4. Поставь исправленную версию в очередь — ровно этой формой вызова:\\n\\n   ```\\n   node \\\"$BURNEX_BIN\\\" propose .burnex/widgets/<id>.tsx --from \\\"$BURNEX_SCRATCH/<id>.tsx\\\" --reason \\\"<что изменилось и почему>\\\"\\n   ```\\n\\n   Движок зовётся через `node \\\"$BURNEX_BIN\\\"`, а не голым `stepcast`: у\\n   движка прогона исполняемый бит не гарантирован, в `PATH` его может не быть\\n   вовсе (движок этого прогона — снимок в каталоге прогона), и право шага\\n   выписано ровно на эту форму — другая будет отклонена.\\n\\n   По разу на файл. Причина — короткая, по существу: какое имя ушло и чем\\n   заменено.\\n\\nНичего, кроме `propose`, кабинет не меняет. Диф решит человек на экране\\n«Предложения» — твоя задача заканчивается постановкой в очередь.\\n\",\"prompt_source\":\"stepcast-package:src/builtin/pipelines/prompts/migrate-widgets.md#sha256:0d6ca76bd88e0659\",\"permissions\":{\"allow\":[\"Read\",\"Write(${run.scratch}/**)\",\"Bash(node \\\"$BURNEX_BIN\\\" propose *)\",\"Bash(burnex propose *)\"],\"enforce\":\"strict\"}}]}}"
    }
-  }
+  },
+  "lint": []
  }
 ]
