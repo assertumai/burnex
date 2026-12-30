@@ -1,0 +1,60 @@
+version: 1
+kind: pipeline
+name: checks
+fail_fast: false
+jobs:
+  text:
+    steps:
+      - id: found
+        run: [sh, -c, 'echo "Итог: 12 тестов, отказов 0"']
+        expect:
+          - matches: /итог:\s+\d+/i
+          - not_matches: отказов [1-9]
+      - id: forbidden
+        run: [sh, -c, 'echo "warning: deprecated"; echo "ok"']
+        expect:
+          - matches: ^ok$
+          - not_matches: /WARNING/i
+  multiline:
+    steps:
+      - id: anchored
+        run: [sh, -c, 'echo first; echo ok']
+        expect:
+          - matches: /^ok$/m
+          - matches: (?<=fir)st
+  bounds:
+    steps:
+      - id: inside
+        run: [sh, -c, 'mkdir -p src/deep; echo a > src/deep/a.txt; echo b > notes.md']
+        expect:
+          - changed_only: ["src/**", "*.md"]
+      - id: outside
+        run: [sh, -c, 'mkdir -p other; echo c > other/c.txt; echo d > src/d.txt; echo e > top.txt']
+        expect:
+          - changed_only: ["src/**", "t?p.txt"]
+  structured:
+    steps:
+      - id: no-output
+        run: echo plain
+        expect:
+          - schema: schema.json
+  scripted:
+    steps:
+      - id: accepts
+        run: [sh, -c, 'echo good']
+        expect:
+          - script: verify.sh
+      - id: rejects
+        run: [sh, -c, 'echo bad']
+        attempts: { max: 2 }
+        expect:
+          - script: verify.sh
+          - script: plain-fail.sh
+  until-script:
+    until:
+      max_iterations: 3
+      check:
+        - script: counted.sh
+    steps:
+      - id: tick
+        run: [sh, -c, 'echo x >> ticks.txt']

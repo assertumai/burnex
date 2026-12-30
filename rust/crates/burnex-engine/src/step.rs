@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use burnex_base::units::{Num, js_number};
-use burnex_document::lint::name_glob_matches;
-use burnex_document::model::{Predicate, Step, StepBody};
+use burnex_document::lint::{describe_script_unresolved, name_glob_matches};
+use burnex_document::model::{Predicate, ScriptOutcome, Step, StepBody};
 use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
@@ -30,7 +30,59 @@ pub(crate) struct StepDone {
 
 /// Умеет ли исполнитель эту проверку.
 pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
-    matches!(predicate, Predicate::ExitCode { .. } | Predicate::Cmd { .. } | Predicate::FileExists { .. })
+    match predicate {
+        // Память проекта и судья — дело шагов агентов.
+        Predicate::KnowledgeValid | Predicate::Judge { .. } => false,
+        Predicate::Matches { pattern } | Predicate::NotMatches { pattern } => compile(pattern).is_some(),
+        _ => true,
+    }
+}
+
+/// Регулярное выражение правил ECMAScript: `/тело/флаги` либо голое тело.
+fn compile(pattern: &str) -> Option<regress::Regex> {
+    let (body, flags) = match pattern.strip_prefix('/').and_then(|rest| rest.rsplit_once('/')) {
+        Some((body, flags)) if flags.chars().all(|flag| flag.is_ascii_lowercase()) => (body, flags),
+        _ => (pattern, ""),
+    };
+    // `g` на первую проверку не влияет; привязку `y` и индексы `d` исполнитель не ведёт.
+    if flags.chars().any(|flag| !"gimsu".contains(flag)) {
+        return None;
+    }
+    regress::Regex::with_flags(body, flags.replace('g', "").as_str()).ok()
+}
+
+/// Подходит ли путь под глоб границ: `**` — любая глубина, `*` и `?` — внутри одного имени.
+fn glob_matches(glob: &str, path: &str) -> bool {
+    fn step(glob: &[char], path: &[char]) -> bool {
+        match glob {
+            [] => path.is_empty(),
+            ['*', '*', rest @ ..] => {
+                let rest = rest.strip_prefix(&['/']).unwrap_or(rest);
+                (0..=path.len()).any(|skip| step(rest, &path[skip..]))
+            }
+            ['*', rest @ ..] => (0..=path.len()).take_while(|skip| *skip == 0 || path[skip - 1] != '/').any(|skip| step(rest, &path[skip..])),
+            ['?', rest @ ..] => path.first().is_some_and(|char| *char != '/') && step(rest, &path[1..]),
+            [char, rest @ ..] => path.first() == Some(char) && step(rest, &path[1..]),
+        }
+    }
+    step(&glob.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+}
+
+/// Что видят проверки: исход процесса, его вывод и место вызова.
+pub(crate) struct Check<'c> {
+    pub exit_code: Option<i32>,
+    /// Стандартный вывод процесса.
+    pub text: &'c str,
+    pub cwd: &'c Path,
+    pub env: &'c IndexMap<String, String>,
+    /// Пути, изменённые за шаг; `None` — состояние дерева снять не удалось.
+    pub changed: Option<Vec<String>>,
+    /// Каталог шага либо работы: в нём ложатся подкаталоги `script-N`.
+    pub dir: &'c Path,
+    pub attempt: u32,
+    pub timeout: Duration,
+    /// Сквозной счётчик вызовов предиката `script`.
+    pub calls: &'c mut u32,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -196,6 +248,7 @@ impl Engine<'_> {
         let mut attempts: Vec<Value> = Vec::new();
         let (mut status, mut reason, mut cause) = ("failed", None, "expect_failed");
         let mut number = 0;
+        let mut script_calls = 0;
         while number < max && status == "failed" {
             number += 1;
             let (env, denied) = self.step_env(run, Some(step), Some(&step_dir), number);
@@ -234,7 +287,12 @@ impl Engine<'_> {
                 Ended::Exited(_) => {
                     // Проверки видят окружение первой попытки, как у движка.
                     let check_env = if number == 1 { env } else { self.step_env(run, Some(step), Some(&step_dir), 1).0 };
-                    self.evaluate_step(&common.expect, exit_code, root, &check_env)
+                    let text = fs::read(step_dir.join(format!("stdout{suffix}.log"))).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+                    // Изменённые пути нужны только проверке границ.
+                    let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
+                    let changed = tree_before.as_ref().filter(|_| bounded).and_then(|before| trail.changed_since(before));
+                    let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: &step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls };
+                    self.evaluate_step(&common.expect, check)?
                 }
             };
             let failed = results.iter().find(|result| result["passed"] == false && result["hard"] == true);
@@ -341,34 +399,58 @@ impl Engine<'_> {
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.
-    fn evaluate_step(&self, expect: &[Predicate], exit_code: Option<i32>, cwd: &Path, env: &IndexMap<String, String>) -> Vec<Value> {
+    fn evaluate_step(&self, expect: &[Predicate], check: Check) -> Result<Vec<Value>> {
         if expect.is_empty() {
-            return self.evaluate(&[Predicate::ExitCode { value: Num(0.0) }], exit_code, cwd, env);
+            return self.evaluate(&[Predicate::ExitCode { value: Num(0.0) }], check);
         }
-        self.evaluate(expect, exit_code, cwd, env)
+        self.evaluate(expect, check)
     }
 
     /// Проверки по порядку объявления.
-    pub(crate) fn evaluate(&self, expect: &[Predicate], exit_code: Option<i32>, cwd: &Path, env: &IndexMap<String, String>) -> Vec<Value> {
+    pub(crate) fn evaluate(&self, expect: &[Predicate], check: Check) -> Result<Vec<Value>> {
+        let Check { exit_code, cwd, env, .. } = check;
         let mut results = Vec::new();
+        // Результат проверки: подробность пишется только у непрошедшей.
+        let verdict = |name: &str, passed: bool, expected: Value, detail: &dyn Fn() -> String| {
+            let mut result = json!({ "predicate": name, "passed": passed, "hard": true, "expected": expected });
+            if !passed {
+                result["detail"] = json!(detail());
+            }
+            result
+        };
         for predicate in expect {
-            match predicate {
+            results.push(match predicate {
                 Predicate::ExitCode { value } => {
                     let passed = exit_code.map(f64::from) == Some(value.0);
                     let mut result = json!({ "predicate": "exit_code", "passed": passed, "hard": true, "expected": value, "actual": exit_code });
                     if !passed {
                         result["detail"] = json!(format!("код возврата {} вместо {}", exit_code.map_or_else(|| "нет".to_string(), |code| code.to_string()), js_number(value.0)));
                     }
-                    results.push(result);
+                    result
                 }
-                Predicate::FileExists { path } => {
-                    let passed = cwd.join(path).exists();
-                    let mut result = json!({ "predicate": "file_exists", "passed": passed, "hard": true, "expected": path });
-                    if !passed {
-                        result["detail"] = json!(format!("файл не найден: {path}"));
+                Predicate::FileExists { path } => verdict("file_exists", cwd.join(path).exists(), json!(path), &|| format!("файл не найден: {path}")),
+                // Структурированного вывода у командного шага без `output_schema` нет.
+                Predicate::Schema { path } => verdict("schema", false, json!(path), &|| "шаг не произвёл структурированного вывода".to_string()),
+                Predicate::Matches { pattern } => {
+                    let found = compile(pattern).context("выражение предиката не разобрано")?.find(check.text).is_some();
+                    verdict("matches", found, json!(pattern), &|| format!("в выводе нет совпадения с {pattern}"))
+                }
+                Predicate::NotMatches { pattern } => {
+                    let found = compile(pattern).context("выражение предиката не разобрано")?.find(check.text).is_some();
+                    verdict("not_matches", !found, json!(pattern), &|| format!("в выводе найдено запрещённое совпадение с {pattern}"))
+                }
+                Predicate::ChangedOnly { globs } => match &check.changed {
+                    None => json!({ "predicate": "changed_only", "passed": true, "hard": false, "detail": "не вычислен: состояние рабочего дерева снять не удалось", "expected": globs }),
+                    Some(changed) => {
+                        let outside: Vec<&String> = changed.iter().filter(|path| !globs.iter().any(|glob| glob_matches(glob, path))).collect();
+                        let mut result = json!({ "predicate": "changed_only", "passed": outside.is_empty(), "hard": true, "expected": globs });
+                        if !outside.is_empty() {
+                            result["actual"] = json!(outside);
+                            result["detail"] = json!(format!("за объявленные границы вышли: {}", outside.iter().map(|path| path.as_str()).collect::<Vec<_>>().join(", ")));
+                        }
+                        result
                     }
-                    results.push(result);
-                }
+                },
                 Predicate::Cmd { command } => {
                     let output = Command::new("/bin/sh").arg("-c").arg(command).current_dir(cwd).env_clear().envs(env).stdin(Stdio::null()).output();
                     let status = output.as_ref().ok().and_then(|output| output.status.code());
@@ -378,11 +460,36 @@ impl Engine<'_> {
                         let all = output.map(|output| format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))).unwrap_or_default();
                         result["detail"] = json!(format!("{command}:\n{}", all.trim()));
                     }
-                    results.push(result);
+                    result
                 }
-                _ => {}
-            }
+                Predicate::Script { path, outcome } => match outcome {
+                    ScriptOutcome::Unresolved(unresolved) => verdict("script", false, json!(path), &|| describe_script_unresolved(unresolved, None)),
+                    ScriptOutcome::Resolved(script) => {
+                        *check.calls += 1;
+                        let dir = check.dir.join(format!("script-{}", check.calls));
+                        make_dir(&dir)?;
+                        let suffix = if check.attempt == 1 { String::new() } else { format!(".{}", check.attempt) };
+                        let (input, output) = (dir.join("input.json"), dir.join("output.json"));
+                        atomic_write(&input, &document(&json!({ "exit_code": exit_code, "stdout": check.dir.join(format!("stdout{suffix}.log")), "stderr": check.dir.join(format!("stderr{suffix}.log")) })))?;
+                        let mut script_env = env.clone();
+                        for (name, value) in [("INPUT", &input), ("OUTPUT", &output)] {
+                            for prefix in ["BURNEX_", "STEPCAST_"] {
+                                script_env.insert(format!("{prefix}{name}"), value.to_string_lossy().into_owned());
+                            }
+                        }
+                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log") }, self.cancel_flag())?;
+                        let code = match ended {
+                            Ended::Exited(code) => code,
+                            _ => None,
+                        };
+                        // Причину отказа скрипт называет сам в `output.json`.
+                        let told = || fs::read_to_string(&output).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|value| value["reason"].as_str().map(str::to_string));
+                        verdict("script", code == Some(0), json!(path), &|| told().unwrap_or_else(|| format!("код возврата {}", code.map_or_else(|| "нет".to_string(), |code| code.to_string()))))
+                    }
+                },
+                Predicate::KnowledgeValid | Predicate::Judge { .. } => bail!("проверка не поддержана исполнителем"),
+            });
         }
-        results
+        Ok(results)
     }
 }

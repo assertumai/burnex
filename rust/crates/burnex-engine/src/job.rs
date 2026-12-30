@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::anchor::{Anchor, Anchorer};
 use crate::scheduler::{Outcome, Pass};
+use crate::step::Check;
 use crate::trees::Completed;
 use crate::{Engine, document, make_dir};
 
@@ -44,6 +45,12 @@ impl Trail {
         let anchor = self.anchorer.as_ref()?.capture().ok()?;
         self.last = Some(anchor.clone());
         Some(anchor)
+    }
+
+    /// Пути, изменённые с названного состояния; `None` — сравнить не удалось.
+    pub fn changed_since(&self, before: &Anchor) -> Option<Vec<String>> {
+        let anchorer = self.anchorer.as_ref()?;
+        anchorer.changed_paths(before, &anchorer.capture().ok()?).ok()
     }
 
     /// Патч между состояниями, если якорь его умеет.
@@ -209,6 +216,8 @@ impl Engine<'_> {
         let Some(until) = &job.until else { return self.run_steps(&run, trail) };
         let limit = until.max_iterations.0 as u32;
         let mut previous: Option<Vec<Value>> = None;
+        // Вызовы предиката `script` нумеруются сквозь итерации.
+        let mut script_calls = 0;
         for iteration in 1..=limit {
             self.event(json!({ "kind": "iteration.started", "job": job.id, "iteration": iteration }))?;
             run.iteration = Some(iteration);
@@ -220,7 +229,9 @@ impl Engine<'_> {
             }
             // Проверки цикла видят окружение работы, без шага.
             let (env, _) = self.step_env(&run, None, None, 1);
-            let results = self.evaluate(&until.check, Some(0), &run.cwd, &env);
+            let timeout = std::time::Duration::from_millis(self.config.defaults.step_timeout_ms.0 as u64);
+            let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed: None, dir: &run.job_dir, attempt: 1, timeout, calls: &mut script_calls };
+            let results = self.evaluate(&until.check, check)?;
             let passed = results.iter().all(|result| result["passed"] == true || result["hard"] == false);
             self.event(json!({ "kind": "iteration.finished", "job": job.id, "iteration": iteration, "passed": passed }))?;
             self.update_record(&job.id, |record| record["iterations"] = json!(iteration));
