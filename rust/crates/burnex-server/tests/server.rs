@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::routing::get;
-use burnex_kernel::{HttpResponse, Kernel, MockTransport, Paths, TokenStore};
+use burnex_kernel::{Builtin, HttpResponse, Kernel, MockTransport, Paths, TokenStore};
 use burnex_server::SESSION_HEADER;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -34,12 +34,24 @@ impl TokenStore for Memory {
     }
 }
 
+/// Заглушка встроенного пакета установки: серверу важно только, что он включён.
+struct Marketplace;
+
+impl Builtin for Marketplace {
+    fn manifest(&self) -> burnex_manifest::PackageManifest {
+        serde_json::from_value(json!({ "version": 2, "kind": "package", "name": "marketplace", "description": "Установка", "package_version": "0.1.0", "commands": { "install": "Поставить" } })).unwrap()
+    }
+    fn run(&self, _: &Arc<Kernel>, _: &str, _: &[String]) -> anyhow::Result<i32> {
+        Ok(0)
+    }
+}
+
 fn rust_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
 struct Bench {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     base: String,
     port: u16,
     client: reqwest::Client,
@@ -89,7 +101,7 @@ impl Bench {
         let home = tempfile::tempdir().unwrap();
         let store = Arc::new(Memory::default());
         let mock = Arc::new(MockTransport::new(answers));
-        let kernel = Arc::new(Kernel::new(Paths::new(home.path(), None), vec![]).with_transport(mock.clone()).with_token_store(store.clone()));
+        let kernel = Arc::new(Kernel::new(Paths::new(home.path(), None), vec![Box::new(Marketplace)]).with_transport(mock.clone()).with_token_store(store.clone()));
 
         // Пакет github нужен без кода: подключению хватает манифеста и описания интеграции.
         let github = home.path().join("packages/github");
@@ -113,7 +125,7 @@ impl Bench {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(burnex_server::serve(listener, kernel, Some(upstream)));
-        Self { _home: home, base: format!("http://127.0.0.1:{port}"), port, client: reqwest::Client::new(), store, mock, release }
+        Self { home, base: format!("http://127.0.0.1:{port}"), port, client: reqwest::Client::new(), store, mock, release }
     }
 
     fn url(&self, path: &str) -> String {
@@ -239,4 +251,42 @@ async fn package_endpoint_answers_without_page_rights() {
 
     assert_eq!(bench.client.get(bench.url("/api/packages/probe/secret")).send().await.unwrap().status(), 404);
     assert_eq!(bench.client.get(bench.url("/api/packages/nobody/echo")).send().await.unwrap().status(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn package_is_installed_enabled_and_removed_from_the_screen() {
+    let bench = Bench::new(vec![]).await;
+    let token = bench.token().await;
+    let post = |path: &str, body: Value| bench.client.post(bench.url(path)).header(SESSION_HEADER, &token).json(&body);
+
+    // Источник: собранный пакет-образец в своей папке.
+    let source = bench.home.path().join("source/versioned");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::copy(bench.home.path().join("packages/probe/probe.wasm"), source.join("tool.wasm")).unwrap();
+    std::fs::write(source.join("package.yml"), "version: 2\nkind: package\nname: tool\ndescription: Пример\npackage_version: 0.1.0\nwasm: tool.wasm\npermissions:\n  connections: [github]\ncommands:\n  ok: Ответ\n").unwrap();
+
+    assert_eq!(bench.client.post(bench.url("/api/kernel/packages/install")).json(&json!({ "source": source })).send().await.unwrap().status(), 403, "без токена сеанса");
+    let installed = post("/api/kernel/packages/install", json!({ "source": source })).send().await.unwrap();
+    assert_eq!(installed.status(), 201);
+    let view: Value = installed.json().await.unwrap();
+    // Установка код не запускает и прав не даёт.
+    assert_eq!((&view["name"], &view["status"]["state"], &view["permissions"]["connections"], &view["previous"]), (&json!("tool"), &json!("disabled"), &json!(["github"]), &Value::Null));
+
+    let asked = post("/api/kernel/packages/tool/enable", json!({})).send().await.unwrap();
+    assert_eq!(asked.status(), 409);
+    assert_eq!(asked.json::<Value>().await.unwrap()["permissions"]["connections"], json!(["github"]));
+    let enabled: Value = post("/api/kernel/packages/tool/enable", json!({ "grant": true })).send().await.unwrap().json().await.unwrap();
+    assert_eq!(enabled["status"]["state"], "active");
+
+    let listed: Value = bench.client.get(bench.url("/api/kernel/packages")).send().await.unwrap().json().await.unwrap();
+    let names: Vec<&str> = listed["packages"].as_array().unwrap().iter().map(|package| package["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["github", "marketplace", "probe", "tool"]);
+
+    let bad = post("/api/kernel/packages/install", json!({ "source": "https://example.com/tool.tar.gz" })).send().await.unwrap();
+    assert_eq!(bad.status(), 422, "архив из сети без хеша не ставится");
+    let builtin = bench.client.delete(bench.url("/api/kernel/packages/marketplace")).header(SESSION_HEADER, &token).send().await.unwrap();
+    assert_eq!(builtin.status(), 422, "встроенный пакет не удаляется");
+    let removed = bench.client.delete(bench.url("/api/kernel/packages/tool")).header(SESSION_HEADER, &token).send().await.unwrap();
+    assert_eq!(removed.status(), 204);
+    assert!(!bench.home.path().join("packages/tool").exists());
 }

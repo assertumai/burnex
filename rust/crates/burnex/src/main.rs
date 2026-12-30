@@ -2,6 +2,7 @@
 
 mod connection;
 mod develop;
+mod marketplace;
 mod pipelines;
 mod serve;
 
@@ -11,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use burnex_kernel::{DisableOutcome, EnableOutcome, Kernel, PartKind, Paths, Scope, Status};
+use burnex_kernel::{DisableOutcome, EnableOutcome, RemoveOutcome, Kernel, PartKind, Paths, Scope, Status};
 use burnex_manifest::Permissions;
 use burnex_sandbox::Sandbox;
 
@@ -23,6 +24,8 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package add <папка>              Зарегистрировать папку как пакет
   burnex package enable <пакет> [--yes]   Включить пакет; --yes даёт согласие на его права
   burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
+  burnex install <источник> […]           Поставить или обновить пакет: папка, git, архив, каталог
+  burnex package remove <имя> [--yes]     Удалить пакет и его данные
   burnex package new <имя> [--dir <куда>] Новый пакет из шаблона
   burnex package build <пакет>            Собрать код пакета
   burnex package mock <пакет> <команда> <вход> <файл ответов>
@@ -67,7 +70,7 @@ fn plain_kernel() -> Result<Kernel> {
     };
     let project = Paths::find_project(&std::env::current_dir()?, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
-    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin })]))
+    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin }), Box::new(marketplace::Marketplace)]))
 }
 
 fn run(args: &[String]) -> Result<i32> {
@@ -103,7 +106,8 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", "build", target] => develop::build(&*kernel()?, target),
         ["package", "mock", package, command, input, answers] => develop::mock(plain_kernel()?, package, command, input, Path::new(answers)),
         ["package", word @ ("new" | "build" | "mock"), ..] => bail!("команда «package {word}» вызвана не так. Справка: burnex --help"),
-        ["package", word @ ("remove" | "info"), ..] => bail!("команда «package {word}» ещё не реализована"),
+        ["package", "remove", name, rest @ ..] => remove(&kernel()?, name, rest.contains(&"--yes")),
+        ["package", "info", ..] => bail!("команда «package info» ещё не реализована"),
         ["package", name, "--help" | "-h"] => help(&kernel()?, name),
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
@@ -179,7 +183,7 @@ fn print_permissions(permissions: &Permissions) {
     }
 }
 
-fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
+pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
     // Права показываются всегда, и с --yes тоже: пользователь видит, на что согласился.
     let mut outcome = kernel.enable(name, false)?;
     if let EnableOutcome::NeedsConsent(permissions) = &outcome {
@@ -195,20 +199,33 @@ fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
                 return Ok(1);
             }
         }
-        outcome = kernel.enable(name, true)?;
+        outcome = Sandbox::new(kernel.clone())?.enable(name, true)?;
+    } else {
+        // Согласие уже есть: остаётся проверка компонента.
+        outcome = Sandbox::new(kernel.clone())?.enable(name, false)?;
     }
     let EnableOutcome::Enabled(status) = outcome else { bail!("согласие не сохранено") };
-    // Включение пакета с кодом: компонент компилируется, импорты связываются, типы библиотек сверяются.
-    let has_code = kernel.snapshot()?.entries[name].package.manifest.has_code();
-    if has_code
-        && status == Status::Active
-        && let Err(error) = Sandbox::new(kernel.clone())?.check(name)
-    {
-        kernel.disable(name, true)?;
-        bail!("пакет «{name}» не включён: {error:#}");
-    }
     println!("Пакет «{name}» включён: {}", describe(&status));
     Ok(i32::from(status != Status::Active))
+}
+
+fn remove(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
+    let mut outcome = kernel.remove(name, yes)?;
+    if let RemoveOutcome::Dependents(dependents) = &outcome {
+        println!("Вместе с «{name}» перестанут работать: {}", dependents.join(", "));
+        if !std::io::stdin().is_terminal() {
+            println!("Удалить всё равно: burnex package remove {name} --yes");
+            return Ok(1);
+        }
+        if !confirm("Удалить?")? {
+            return Ok(1);
+        }
+        outcome = kernel.remove(name, true)?;
+    }
+    if outcome == RemoveOutcome::Removed {
+        println!("Пакет «{name}» удалён вместе с его данными. Подключения остались: burnex connection list");
+    }
+    Ok(0)
 }
 
 fn disable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {

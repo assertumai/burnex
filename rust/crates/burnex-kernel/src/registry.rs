@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use burnex_manifest::{PackageManifest, Permissions};
@@ -20,7 +21,7 @@ use crate::KERNEL_CONTRACT;
 pub trait Builtin: Send + Sync {
     fn manifest(&self) -> PackageManifest;
     /// Исполнить команду из манифеста. Возвращает код завершения процесса.
-    fn run(&self, command: &str, args: &[String]) -> Result<i32>;
+    fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32>;
 }
 
 /// Вид части пакета с кодом.
@@ -175,7 +176,7 @@ impl Kernel {
         Ok(self.snapshot_with(&state))
     }
 
-    fn snapshot_with(&self, state: &State) -> Snapshot {
+    pub(crate) fn snapshot_with(&self, state: &State) -> Snapshot {
         let mut packages: BTreeMap<String, Package> = BTreeMap::new();
         let mut broken = Vec::new();
         for builtin in &self.builtins {
@@ -291,9 +292,9 @@ impl Kernel {
     }
 
     /// Исполнить команду встроенного пакета.
-    pub fn run_builtin(&self, name: &str, command: &str, args: &[String]) -> Result<i32> {
+    pub fn run_builtin(self: &Arc<Self>, name: &str, command: &str, args: &[String]) -> Result<i32> {
         let builtin = self.builtins.iter().find(|builtin| builtin.manifest().name == name).ok_or_else(|| anyhow!("нет встроенного пакета «{name}»"))?;
-        builtin.run(command, args)
+        builtin.run(self, command, args)
     }
 
     /// Встроенный пакет, которому принадлежит короткая команда вроде `burnex run`.
@@ -428,7 +429,7 @@ mod tests {
             }))
             .unwrap()
         }
-        fn run(&self, command: &str, _: &[String]) -> Result<i32> {
+        fn run(&self, _: &Arc<Kernel>, command: &str, _: &[String]) -> Result<i32> {
             Ok(if command == "hi" { 7 } else { 1 })
         }
     }
@@ -454,7 +455,7 @@ mod tests {
     fn package_without_code_and_builtin_work_out_of_the_box() {
         let home = tempfile::tempdir().unwrap();
         write(&home.path().join("packages"), "hello", "version: 1\n");
-        let kernel = kernel(home.path(), None);
+        let kernel = Arc::new(kernel(home.path(), None));
         assert_eq!(status(&kernel, "hello"), Status::Active);
         assert_eq!(status(&kernel, "shell"), Status::Active);
         assert_eq!(kernel.run_builtin("shell", "hi", &[]).unwrap(), 7);

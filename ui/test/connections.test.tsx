@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { ConnectionOfferCard, ConnectionsTable, tokenTitle } from '../src/pages/Connections';
+import { KernelPackagesTable, permissionsText } from '../src/pages/KernelPackages';
 import { BUILTIN_SCREENS } from '../src/screens/index';
 import type { ConnectionView } from '../src/api';
 
@@ -53,5 +54,23 @@ describe('экран Connections', () => {
     assert.match(html, /autoComplete="off"|autocomplete="off"/);
     // Пустой токен не отправляется.
     assert.match(html, /disabled=""[^>]*>Approve hosts and connect/);
+  });
+
+  it('пакет ядра с кодом показывает права рядом с кнопкой согласия, встроенный не удаляется', () => {
+    const html = renderToStaticMarkup(
+      <KernelPackagesTable
+        packages={[
+          { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: { connections: ['github'] } },
+          { name: 'marketplace', version: '0.1.0', description: 'Install', scope: 'builtin', status: { state: 'active' }, code: false, permissions: {} },
+        ]}
+        busy={false}
+        onEnable={noop}
+        onRemove={noop}
+      />,
+    );
+    assert.match(html, /network through connections: github/);
+    assert.equal(html.match(/Allow and enable/g)?.length, 1);
+    assert.equal(html.match(/>Remove</g)?.length, 1);
+    assert.equal(permissionsText({}), 'nothing: no network, no files, no other packages');
   });
 });

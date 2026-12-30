@@ -1635,6 +1635,42 @@ export async function removeConnection(name: string): Promise<void> {
   if (!response.ok) await kernelJson(response);
 }
 
+/** Права, которые пакет ядра просит в манифесте. */
+export interface KernelPermissions {
+  readonly connections?: readonly string[];
+  readonly packages?: readonly string[];
+}
+
+export interface KernelPackage {
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly scope: 'builtin' | 'home' | 'added' | 'project';
+  readonly status: { readonly state: 'active' | 'disabled' | 'needs-consent' | 'blocked'; readonly reason?: string };
+  /** У пакета есть код: он включается только после согласия на права. */
+  readonly code: boolean;
+  readonly permissions: KernelPermissions;
+}
+
+export async function fetchKernelPackages(): Promise<readonly KernelPackage[]> {
+  return (await kernelJson<{ packages: readonly KernelPackage[] }>(await fetch('/api/kernel/packages'))).packages;
+}
+
+/** Поставить или обновить пакет. Код пакета при этом не запускается. */
+export async function installKernelPackage(source: string, sha256?: string): Promise<void> {
+  await kernelJson(await kernelWrite('POST', '/api/kernel/packages/install', { source, ...(sha256 === undefined ? {} : { sha256 }) }));
+}
+
+/** Включить пакет с согласием на права, показанные пользователю. */
+export async function enableKernelPackage(name: string): Promise<void> {
+  await kernelJson(await kernelWrite('POST', `/api/kernel/packages/${encodeURIComponent(name)}/enable`, { grant: true }));
+}
+
+export async function removeKernelPackage(name: string): Promise<void> {
+  const response = await kernelWrite('DELETE', `/api/kernel/packages/${encodeURIComponent(name)}`);
+  if (!response.ok) await kernelJson(response);
+}
+
 /**
  * Секреты проектов (`ui-secrets-screen`): зеркало `src/parts/ui/secrets.ts`.
  * Поля значения нет намеренно — демон его не отдаёт, и тип не даёт странице

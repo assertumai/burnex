@@ -9,15 +9,16 @@ anyhow.workspace = true
 axum.workspace = true
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-manifest = { path = "../burnex-manifest" }
+burnex-marketplace = { path = "../burnex-marketplace" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 getrandom.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["json"] }
 futures-core = "0.3"
 tokio-stream = "0.1"
-tempfile.workspace = true

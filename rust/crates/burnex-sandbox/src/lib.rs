@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use burnex_kernel::{Caller, HttpRequest, Kernel, PartKind, Snapshot, Status, Verdict};
+use burnex_kernel::{Caller, EnableOutcome, HttpRequest, Kernel, PartKind, Snapshot, Status, Verdict};
 use burnex_manifest::PackageManifest;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -194,6 +194,22 @@ impl Sandbox {
     pub fn check(&self, package: &str) -> Result<()> {
         let snapshot = self.inner.kernel.snapshot()?;
         self.inner.compiled(package, &snapshot).map(drop)
+    }
+
+    /// Включить пакет. Пакет с кодом при включении проверяется: компонент компилируется,
+    /// импорты связываются, типы библиотек сверяются. Не прошёл проверку — остаётся отключённым.
+    pub fn enable(&self, name: &str, grant: bool) -> Result<EnableOutcome> {
+        let kernel = &self.inner.kernel;
+        let outcome = kernel.enable(name, grant)?;
+        let has_code = kernel.snapshot()?.entries.get(name).is_some_and(|entry| entry.package.manifest.has_code());
+        if has_code
+            && outcome == EnableOutcome::Enabled(Status::Active)
+            && let Err(error) = self.check(name)
+        {
+            kernel.disable(name, true)?;
+            bail!("пакет «{name}» не включён: {error:#}");
+        }
+        Ok(outcome)
     }
 
     /// Исполнить команду или шаг пакета. Вход и выход — строки.

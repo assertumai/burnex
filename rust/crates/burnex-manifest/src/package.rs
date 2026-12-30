@@ -156,8 +156,14 @@ impl Parts {
 impl PackageManifest {
     /// Манифест пакета из папки: имя должно совпасть с именем папки.
     pub fn parse(text: &str, dir_name: &str) -> Result<Self> {
-        let manifest: Self = yaml_serde::from_str(text).context("package.yml не разобран")?;
+        let manifest = Self::parse_text(text)?;
         ensure!(manifest.name == dir_name, "имя пакета «{}» не совпадает с именем папки «{dir_name}»", manifest.name);
+        Ok(manifest)
+    }
+
+    /// Манифест по тексту, без сверки с именем папки: источник установки может называться как угодно.
+    pub fn parse_text(text: &str) -> Result<Self> {
+        let manifest: Self = yaml_serde::from_str(text).context("package.yml не разобран")?;
         manifest.validate()?;
         if manifest.version == 2 {
             let code = !manifest.commands.is_empty() || !manifest.parts.steps.is_empty() || !manifest.parts.endpoints.is_empty();

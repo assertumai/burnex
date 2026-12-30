@@ -119,3 +119,41 @@ fn new_package_is_built_enabled_and_run() {
     let report: serde_json::Value = serde_json::from_str(mocked.out.trim()).unwrap();
     assert_eq!(report, serde_json::json!({ "ok": true, "output": "привет, тест", "requests": [] }));
 }
+
+#[test]
+fn package_is_installed_updated_with_new_permission_and_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path().to_str().unwrap();
+    assert_eq!(burnex(home.path(), &["package", "new", "my-tool", "--dir", dir]).code, 0);
+    let source = work.path().join("my-tool");
+    assert_eq!(burnex(home.path(), &["package", "build", "my-tool"]).code, 0);
+    // Пакет разработчика убран из реестра: дальше он ставится как чужой, из папки.
+    assert_eq!(burnex(home.path(), &["package", "remove", "my-tool"]).code, 0);
+    assert!(source.join("package.yml").is_file(), "папку разработчика удаление не трогает");
+
+    let installed = burnex(home.path(), &["install", source.to_str().unwrap(), "--yes"]);
+    assert!(installed.out.contains("Пакет «my-tool» 0.1.0 установлен") && installed.out.contains("включён: работает"), "{}{}", installed.out, installed.err);
+    assert_eq!(burnex(home.path(), &["package", "my-tool", "hello", r#"{"name":"мир"}"#]).out.trim(), "привет, мир");
+    assert!(home.path().join("packages/my-tool/package.yml").is_file());
+
+    // Новая версия просит новое право: без согласия пакет не работает.
+    let manifest = std::fs::read_to_string(source.join("package.yml")).unwrap();
+    let wider = manifest.replace("package_version: 0.1.0", "package_version: 0.2.0") + "permissions:\n  connections: [github]\n";
+    std::fs::write(source.join("package.yml"), wider).unwrap();
+    let updated = burnex(home.path(), &["install", source.to_str().unwrap()]);
+    assert!(updated.out.contains("обновлён: 0.1.0 → 0.2.0") && updated.out.contains("сеть через подключения: github"), "{}{}", updated.out, updated.err);
+    assert_ne!(updated.code, 0, "без согласия установка сообщает, что пакет не включён");
+    assert!(burnex(home.path(), &["package", "my-tool", "hello", "{}"]).err.contains("ждёт согласия на права"));
+    assert_eq!(burnex(home.path(), &["package", "enable", "my-tool", "--yes"]).code, 0);
+    assert_eq!(burnex(home.path(), &["package", "my-tool", "hello", r#"{"name":"мир"}"#]).out.trim(), "привет, мир");
+
+    let removed = burnex(home.path(), &["package", "remove", "my-tool"]);
+    assert!(removed.out.contains("удалён"), "{}{}", removed.out, removed.err);
+    assert!(!home.path().join("packages/my-tool").exists());
+    assert!(burnex(home.path(), &["package", "my-tool", "hello", "{}"]).err.contains("нет пакета"));
+
+    // Без маркетплейса ставить из внешних источников нечем.
+    assert_eq!(burnex(home.path(), &["package", "disable", "marketplace"]).code, 0);
+    assert!(burnex(home.path(), &["install", source.to_str().unwrap()]).err.contains("отключён"));
+}

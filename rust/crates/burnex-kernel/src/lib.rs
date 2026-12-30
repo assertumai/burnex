@@ -6,6 +6,7 @@
 mod access;
 mod clock;
 mod connections;
+mod install;
 mod lock;
 mod net;
 mod paths;
@@ -16,6 +17,7 @@ mod tokens;
 
 pub use access::{AccessLog, Verdict};
 pub use connections::TokenInput;
+pub use install::{Installed, RemoveOutcome};
 pub use net::{Caller, HttpRequest, HttpResponse, MockTransport, Transport};
 pub use paths::Paths;
 pub use tokens::{SystemStore, TokenStore};

@@ -18,8 +18,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
-use burnex_kernel::{Kernel, PartKind, Status, TokenInput};
+use burnex_kernel::{EnableOutcome, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
 use burnex_manifest::TokenSource;
+use burnex_marketplace::Source;
 use burnex_sandbox::{Sandbox, WebRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -200,6 +201,103 @@ async fn remove_connection(State(app): Shared, Path(name): Path<String>) -> Resp
     }
 }
 
+fn status_view(status: &Status) -> Value {
+    match status {
+        Status::Active => json!({ "state": "active" }),
+        Status::Disabled => json!({ "state": "disabled" }),
+        Status::NeedsConsent => json!({ "state": "needs-consent" }),
+        Status::Blocked(reason) => json!({ "state": "blocked", "reason": reason }),
+    }
+}
+
+fn package_view(kernel: &Kernel, name: &str) -> Result<Value> {
+    let snapshot = kernel.snapshot()?;
+    let entry = snapshot.entries.get(name).with_context(|| format!("нет пакета «{name}»"))?;
+    let package = &entry.package;
+    Ok(json!({
+        "name": name,
+        "version": package.version(),
+        "description": package.manifest.description,
+        "scope": match package.scope { Scope::Builtin => "builtin", Scope::Home => "home", Scope::Added => "added", Scope::Project => "project" },
+        "status": status_view(&entry.status),
+        "code": package.manifest.has_code(),
+        "permissions": package.manifest.permissions,
+    }))
+}
+
+async fn list_packages(State(app): Shared) -> Response {
+    let listed = app.kernel.snapshot().and_then(|snapshot| snapshot.entries.keys().map(|name| package_view(&app.kernel, name)).collect::<Result<Vec<Value>>>());
+    match listed {
+        Ok(packages) => axum::Json(json!({ "packages": packages })).into_response(),
+        Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Install {
+    /// Папка, архив `.tar.gz`, репозиторий git или имя пакета в каталоге.
+    source: String,
+    catalog: Option<String>,
+    sha256: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    path: Option<String>,
+}
+
+/// Поставить или обновить пакет. Код не запускается: пакет с кодом ждёт согласия на права.
+async fn install_package(State(app): Shared, axum::Json(asked): axum::Json<Install>) -> Response {
+    // Установку из внешних источников даёт встроенный пакет: отключён он — нет и её.
+    if let Err(error) = app.kernel.target("marketplace", PartKind::Command, "install") {
+        return fail(StatusCode::FORBIDDEN, format!("{error:#}"));
+    }
+    let installing = async {
+        let work = tempfile::tempdir().context("нет временной папки")?;
+        let source = match &asked.catalog {
+            Some(catalog) => burnex_marketplace::from_catalog(catalog, &asked.source).await?,
+            None => Source { location: asked.source.clone(), reference: asked.reference.clone(), subdir: asked.path.clone(), sha256: asked.sha256.clone() },
+        };
+        let staged = burnex_marketplace::fetch(&source, work.path()).await?;
+        let done = app.kernel.install(&staged)?;
+        let mut view = package_view(&app.kernel, &done.name)?;
+        view["previous"] = json!(done.previous);
+        Ok::<_, anyhow::Error>(view)
+    };
+    match installing.await {
+        Ok(view) => (StatusCode::CREATED, axum::Json(view)).into_response(),
+        Err(error) => fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Enable {
+    /// Согласие на права, которые пакет просит.
+    #[serde(default)]
+    grant: bool,
+}
+
+async fn enable_package(State(app): Shared, Path(name): Path<String>, asked: Option<axum::Json<Enable>>) -> Response {
+    let grant = asked.is_some_and(|asked| asked.grant);
+    match app.sandbox.enable(&name, grant) {
+        Ok(EnableOutcome::NeedsConsent(permissions)) => (StatusCode::CONFLICT, axum::Json(json!({ "error": "пакет просит права: нужно согласие", "permissions": permissions }))).into_response(),
+        Ok(EnableOutcome::Enabled(_)) => match package_view(&app.kernel, &name) {
+            Ok(view) => axum::Json(view).into_response(),
+            Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
+        },
+        Err(error) => fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")),
+    }
+}
+
+async fn remove_package(State(app): Shared, Path(name): Path<String>, uri: Uri) -> Response {
+    let confirmed = uri.query().is_some_and(|query| query.split('&').any(|pair| pair == "confirmed=1"));
+    match app.kernel.remove(&name, confirmed) {
+        Ok(RemoveOutcome::Removed) => StatusCode::NO_CONTENT.into_response(),
+        Ok(RemoveOutcome::Dependents(dependents)) => (StatusCode::CONFLICT, axum::Json(json!({ "error": format!("вместе с «{name}» перестанут работать: {}", dependents.join(", ")), "dependents": dependents }))).into_response(),
+        Err(error) => fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")),
+    }
+}
+
 fn pairs(headers: &HeaderMap, skip: &[&str]) -> Vec<(String, String)> {
     headers
         .iter()
@@ -292,6 +390,10 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16) -> Resul
         .route("/connections", get(list_connections).post(create_connection))
         .route("/connections/{name}", delete(remove_connection))
         .route("/connections/{name}/check", post(check_connection))
+        .route("/packages", get(list_packages))
+        .route("/packages/install", post(install_package))
+        .route("/packages/{name}", delete(remove_package))
+        .route("/packages/{name}/enable", post(enable_package))
         .layer(middleware::from_fn_with_state(app.clone(), guard_kernel));
     Ok(Router::new()
         .nest("/api/kernel", kernel_routes)

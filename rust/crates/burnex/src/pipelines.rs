@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use burnex_kernel::Builtin;
+use std::sync::Arc;
+
+use burnex_kernel::{Builtin, Kernel};
 use burnex_manifest::PackageManifest;
 
 /// Команды нынешнего движка. `package` среди них нет: это слово разбирает ядро.
@@ -35,7 +37,7 @@ impl Builtin for Pipelines {
         .expect("манифест встроенного пакета")
     }
 
-    fn run(&self, command: &str, args: &[String]) -> Result<i32> {
+    fn run(&self, _kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
         let Some(bin) = &self.node_bin else {
             bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
         };

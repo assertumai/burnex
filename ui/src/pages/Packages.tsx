@@ -22,6 +22,8 @@ import {
   PageHeader,
   type BadgeVariant,
 } from '@burnex/ui';
+import { KernelPackages } from './KernelPackages';
+import './connections.css';
 import './packages.css';
 
 /**
@@ -233,6 +235,7 @@ export function Packages(): JSX.Element {
           <PackagesList overview={overview} />
         </div>
       )}
+      <KernelPackages />
     </>
   );
 }
