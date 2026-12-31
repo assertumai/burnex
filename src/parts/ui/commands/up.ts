@@ -5,7 +5,9 @@ import { enginePackageRoot } from '../../pipeline/document/packagePaths.js';
 import { daemonEntryPath, readManifestQuietly } from '../../install/entry.js';
 import { installManifestPath } from '../../install/manifest.js';
 import { resolveConfig } from '../../pipeline/config/resolve.js';
-import { ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
+import { BurnexError, ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
+import { homeRoot } from '../../../kernel/dirs.js';
+import { shippedInactive } from '../../packages/composition.js';
 import {
   daemonPaths,
   describeDaemon,
@@ -52,6 +54,13 @@ export async function runUpCommand(
   // намеренно (`up`, `update`, install.sh), а не каждое чтение путей.
   const migrated = migrateHomeRoot(host.home);
   if (migrated !== undefined) write(`домашний каталог ${migrated.from} переименован в ${migrated.to}; на прежнем месте оставлена ссылка для установленного релиза`);
+
+  // Отдельный процесс сервера (`--foreground`) не отказывает: его держит автозапуск
+  // или передний сервер, а на запросы отключённых пакетов он отвечает отказом сам.
+  if (args.flags.foreground !== true) {
+    const inactive = shippedInactive('interface', homeRoot(host.home)) ?? shippedInactive('pipelines', homeRoot(host.home));
+    if (inactive !== undefined) throw new BurnexError(`Витрина не поднята: ${inactive}`);
+  }
 
   const { config } = resolveConfig({ cwd });
   if (hasLegacyCabinet(cwd)) {

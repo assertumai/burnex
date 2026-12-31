@@ -266,6 +266,20 @@ function subfolders(root: string): readonly string[] {
   }
 }
 
+/**
+ * Почему встроенный пакет не работает; `undefined` — работает. Состояние не
+ * читается — не работает ни один: то же правило, что у `require_builtin` в ядре.
+ */
+export function shippedInactive(name: string, homeDir: string): string | undefined {
+  try {
+    return readState(homeDir).packages[name]?.enabled === false
+      ? `пакет «${name}» отключён, включить: burnex package enable ${name}`
+      : undefined;
+  } catch (error) {
+    return `состояние пакетов не читается: ${(error as Error).message}`;
+  }
+}
+
 /** Прочитать состав. Состояние не читается — не работает ни один пакет: молча вернуть умолчания значило бы включить отключённое. */
 export function readComposition(projectRoot: string | undefined, homeDir: string): PackageComposition {
   let state: KernelState;

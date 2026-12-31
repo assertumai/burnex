@@ -4504,6 +4504,58 @@ function writeWidget(projectRoot: string, id: string, source: string): string {
   return file;
 }
 
+describe('ui-daemon: отключённые встроенные пакеты', () => {
+  const setEnabled = (home: string, packages: Record<string, boolean>): void => {
+    const dir = join(home, '.burnex', 'kernel');
+    mkdirSync(dir, { recursive: true });
+    const entries = Object.entries(packages).map(([name, enabled]) => [name, { enabled }]);
+    writeFileSync(join(dir, 'packages.json'), JSON.stringify({ version: 1, packages: Object.fromEntries(entries) }));
+  };
+
+  it('без пайплайнов их маршруты отказывают, страница и начатый прогон — нет; включение действует сразу', async (t) => {
+    const { runsRoot, home } = makeJournalBed();
+    const server = await startServer(t, { runsRoot, home });
+    const status = async (path: string, method = 'GET'): Promise<number> =>
+      (await fetch(`http://${LOOPBACK}:${server.port}${path}`, { method })).status;
+    assert.equal(await status('/api/pipelines'), 200);
+
+    setEnabled(home, { pipelines: false });
+    const refused = await fetch(`http://${LOOPBACK}:${server.port}/api/pipelines`);
+    assert.equal(refused.status, 409);
+    assert.match(await refused.text(), /burnex package enable pipelines/);
+    assert.equal(await status('/api/run', 'POST'), 409);
+    assert.equal(await status('/api/routes', 'POST'), 409);
+    assert.equal(await status('/shared/react.js'), 409);
+    assert.equal(await status('/api/routes'), 200);
+    assert.notEqual(await status('/api/run/decision', 'POST'), 409);
+    assert.equal(await status('/'), 200);
+
+    setEnabled(home, { pipelines: true });
+    assert.equal(await status('/api/pipelines'), 200);
+  });
+
+  it('без интерфейса сервер не отдаёт ничего и закрывает открытый поток событий', async (t) => {
+    const { runsRoot, home } = makeJournalBed();
+    const server = await startServer(t, { runsRoot, home });
+    const stream = await fetch(`http://${LOOPBACK}:${server.port}/api/events`);
+    const ended = (async () => {
+      try {
+        for await (const _ of stream.body as AsyncIterable<Uint8Array>);
+      } catch {
+        // Обрыв соединения — тоже конец потока.
+      }
+      return true;
+    })();
+    setEnabled(home, { interface: false });
+    for (const path of ['/', '/api/routes']) assert.equal((await fetch(`http://${LOOPBACK}:${server.port}${path}`)).status, 409);
+    assert.equal(await ended, true);
+
+    // Нечитаемое состояние — тот же отказ: молча включить отключённое нельзя.
+    writeFileSync(join(home, '.burnex', 'kernel', 'packages.json'), '{');
+    assert.equal((await fetch(`http://${LOOPBACK}:${server.port}/`)).status, 409);
+  });
+});
+
 describe('ui-widgets: код чужого пакета живёт только в рамке', () => {
   /** Пакет дома с виджетом и экраном; `installed` — отметка установки из внешнего источника. */
   function writePackage(home: string, name: string, installed: boolean): void {

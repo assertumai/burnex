@@ -17,6 +17,7 @@ import {
   shareKernelCache,
   type KernelCache,
 } from '../pipelines.js';
+import { shippedInactive } from '../../packages/composition.js';
 import type { ActiveScreen, RequestEnv } from '../screens/registry.js';
 import { isApiPath, isPluginPath, isSafeSegment, isSharedPath, isWidgetPath } from '../routes.js';
 import { createWatcher, type Watcher } from './watcher.js';
@@ -409,6 +410,27 @@ function handlePage(res: ServerResponse, dashboardFile: string | undefined): voi
   res.end(page.html);
 }
 
+/** Что витрина отдаёт без пайплайнов — тот же перечень, что `serves_without_pipelines` в `burnex-server`. */
+function servesWithoutPipelines(method: string, pathname: string): boolean {
+  switch (pathname) {
+    // Решение ждёт уже начатый прогон: он обязан завершиться.
+    case '/api/run/decision':
+    case '/api/events':
+    case '/api/projects':
+      return true;
+    case '/api/routes':
+    case '/api/screens':
+    case '/api/dashboards':
+    case '/api/packages':
+      return method === 'GET';
+    default:
+      return !isApiPath(pathname) && !isWidgetPath(pathname) && !isSharedPath(pathname) && !isPluginPath(pathname);
+  }
+}
+
+/** Как часто сервер проверяет, не отключили ли интерфейс, чтобы закрыть открытые потоки событий. */
+const FOLLOW_MS = 1000;
+
 export function createUiServer(options: UiServerOptions): Promise<UiServer> {
   const { runsRoot, config, home, dashboardFile } = options;
   // Плагины домашнего слоя читаются от действующего домашнего каталога, тем
@@ -569,6 +591,17 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
       return;
     }
 
+    // Встроенные пакеты отключают при работающем сервере, поэтому состояние
+    // читается на каждый запрос. Процесс при этом живёт: под автозапуском
+    // launchd завершение означало бы бесконечный перезапуск.
+    const refusal =
+      shippedInactive('interface', homeRoot(homeDir)) ??
+      (servesWithoutPipelines(method, url.pathname) ? undefined : shippedInactive('pipelines', homeRoot(homeDir)));
+    if (refusal !== undefined) {
+      sendJson(res, 409, { error: refusal });
+      return;
+    }
+
     if (isApiPath(url.pathname)) {
       dispatchApiSafely(req, res, url, method);
       return;
@@ -605,7 +638,14 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
     handlePage(res, dashboardFile);
   });
 
+  const follow = setInterval(() => {
+    if (shippedInactive('interface', homeRoot(homeDir)) !== undefined) server.closeAllConnections();
+  }, FOLLOW_MS);
+  follow.unref();
+  server.once('close', () => clearInterval(follow));
+
   return new Promise((resolve, reject) => {
+    server.once('error', () => clearInterval(follow));
     server.once('error', reject);
     server.listen(options.port, LOOPBACK, () => {
       server.removeListener('error', reject);
