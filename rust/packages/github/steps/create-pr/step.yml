@@ -1,0 +1,15 @@
+version: 1
+kind: step
+name: create-pr
+description: Создать ветку с файлом и открыть PR. Код шага лежит в компоненте пакета и работает в песочнице.
+wasm: true
+params:
+  type: object
+  properties:
+    repo: { type: string, description: Репозиторий «владелец/имя» }
+    branch: { type: string, description: Новая ветка }
+    base: { type: string, default: main, description: Ветка, в которую предлагается PR }
+    path: { type: string, description: Путь файла в репозитории }
+    content: { type: string, description: Содержимое файла }
+    title: { type: string, description: Заголовок PR }
+  required: [repo, branch, path, content, title]

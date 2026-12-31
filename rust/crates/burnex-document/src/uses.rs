@@ -429,3 +429,22 @@ pub fn resolve_uses_step(name: &str, provided: &Map<String, Value>, env: &Script
     }
     Ok(UsesBuild { uses: origin(Some(params)), outcome: ScriptOutcome::Resolved(resolved), output_schema_path })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Готовые пакеты: каждый шаг из `parts.steps` можно позвать из пайплайна.
+    #[test]
+    fn every_declared_step_of_the_ready_packages_has_a_manifest() {
+        for package in ["github", "jira"] {
+            let dir = format!("{}/../../packages/{package}", env!("CARGO_MANIFEST_DIR"));
+            let declared = burnex_manifest::PackageManifest::parse(&fs::read_to_string(format!("{dir}/package.yml")).unwrap(), package).unwrap();
+            assert!(!declared.parts.steps.is_empty());
+            for name in declared.parts.steps.keys() {
+                let manifest = read_manifest(name, "home", &format!("{dir}/steps/{name}"), Some(package.to_string())).unwrap_or_else(|refusal| panic!("{package}/{name}: {refusal:?}"));
+                assert!(manifest.file.is_none() && manifest.params_schema.is_some(), "{package}/{name}");
+            }
+        }
+    }
+}
