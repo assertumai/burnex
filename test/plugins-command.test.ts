@@ -526,7 +526,7 @@ describe('plugin-introspection: --json печатает ту же модель �
       | { contributions: Record<string, readonly string[]> }
       | undefined;
     assert.ok(predicatesRow !== undefined, 'строка predicates видна в машинном выводе');
-    assert.ok((predicatesRow?.contributions.predicates?.length ?? 0) === 10);
+    assert.ok((predicatesRow?.contributions.predicates?.length ?? 0) === 11);
     assert.deepEqual(payload.own.attribution, { available: true });
 
     const providerRow = payload.own.rows.find((row) => row.use === './plugins/provider.mjs') as

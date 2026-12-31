@@ -9,5 +9,9 @@ wasm: target/wasm32-wasip2/release/{{crate}}.wasm
 # permissions:
 #   connections: [github]   # сеть через подключение пользователя, адреса — в integration.yml
 #   packages: [other]       # вызов библиотеки другого пакета
+#   files: [{ path: ./docs }, { path: ~/notes, mode: write }]   # папки; ./ — корень проекта
+#   programs: [git]         # программы: работают вне песочницы, с правами пользователя
+#   secrets: [api-key]      # значения из раздела secrets файла ~/.burnex/kernel/connections.yml
+#   events: [pipelines/run-finished]   # чужие события, о которых узнает функция event
 commands:
   hello: Поздороваться. Вход — JSON с полем name

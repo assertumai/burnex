@@ -93,6 +93,19 @@ describe('launchd: команды', () => {
     assert.equal(calls.filter((call) => call[0] === 'bootout').length, 2);
   });
 
+  it('up отказывает, если интерфейс или пайплайны отключены', async () => {
+    const { host, calls, home } = fakeHost('darwin');
+    mkdirSync(join(home, '.burnex', 'kernel'), { recursive: true });
+    for (const name of ['interface', 'pipelines']) {
+      writeFileSync(join(home, '.burnex', 'kernel', 'packages.json'), JSON.stringify({ version: 1, packages: { [name]: { enabled: false } } }));
+      await assert.rejects(
+        runUpCommand(args('up', { install: true }), () => undefined, tempDir('cwd-'), host),
+        (error: unknown) => error instanceof BurnexError && error.message.includes(name) && error.message.includes('отключён'),
+      );
+    }
+    assert.deepEqual(calls, []);
+  });
+
   it('down выгружает агент и оставляет plist; --uninstall удаляет', async () => {
     const { host, calls, home } = fakeHost('darwin');
     await runUpCommand(args('up', { install: true }), () => undefined, tempDir('cwd-'), host);

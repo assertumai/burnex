@@ -178,9 +178,13 @@ impl Target<'_> {
 
     /// Значение записи; путь файла отсчитывается от `root`.
     fn resolve(&self, root: &Path, project: &Path) -> Result<String, Refusal> {
-        let value = if is_package_address(self.provider) { self.from_package(project)? } else { self.from_file(root)? };
+        let value = if is_package_address(self.provider) { self.packaged_value(project)? } else { self.file_value(root)? };
         if value.is_empty() {
             return Err(self.refusal(format!("провайдер {} вернул пустое значение", self.provider), None));
+        }
+        // Журнал маскируется построчно: значение из нескольких строк в нём осталось бы видно.
+        if value.contains('\n') {
+            return Err(self.refusal(format!("провайдер {} вернул значение из нескольких строк", self.provider), Some("Передайте такой материал путём к файлу")));
         }
         if value.encode_utf16().count() < MIN_LENGTH {
             return Err(self.refusal(format!("значение короче {MIN_LENGTH} символов"), Some("Короткое значение нельзя надёжно замаскировать в журнале: оно совпадало бы с обычным текстом")));
@@ -189,7 +193,7 @@ impl Target<'_> {
     }
 
     /// Источник из пакета: его зовёт сам `burnex` отдельным процессом. Срок ставит песочница.
-    fn from_package(&self, project: &Path) -> Result<String, Refusal> {
+    fn packaged_value(&self, project: &Path) -> Result<String, Refusal> {
         let failed = |what: String| self.refusal(format!("провайдер {} завершился ошибкой: секрет {}: {what}", self.provider, self.secret), None);
         let (package, name) = self.provider.split_once('/').unwrap_or_default();
         let input = json!({ "params": self.params, "secret": self.secret, "env": self.env }).to_string();
@@ -205,7 +209,7 @@ impl Target<'_> {
     }
 
     /// Провайдер `env-file`.
-    fn from_file(&self, root: &Path) -> Result<String, Refusal> {
+    fn file_value(&self, root: &Path) -> Result<String, Refusal> {
         let failed = |what: String| self.refusal(format!("провайдер {PROVIDER} завершился ошибкой: секрет {}: {what}", self.secret), None);
         let file = self.text("file").unwrap_or_default();
         let path = if Path::new(file).is_absolute() { Path::new(file).to_path_buf() } else { root.join(file) };
