@@ -337,6 +337,10 @@ fn node_engine_follows_the_pipelines_package() {
     wait("остановки движка", || (engines() == 0).then_some(()));
     assert!(command(home.path()).args(["package", "enable", "pipelines"]).status().unwrap().success());
     wait("возвращения движка", || (system() == 200).then_some(()));
-    server.kill().unwrap();
-    server.wait().unwrap();
+
+    // Остановленный сервер движок за собой не оставляет.
+    let engine = String::from_utf8(Command::new("pgrep").args(["-P", &server.id().to_string()]).output().unwrap().stdout).unwrap().trim().to_string();
+    assert!(Command::new("kill").arg(server.id().to_string()).status().unwrap().success());
+    assert!(server.wait().unwrap().success());
+    assert!(!Command::new("kill").args(["-0", &engine]).stderr(Stdio::null()).status().unwrap().success(), "движок {engine} пережил сервер");
 }
