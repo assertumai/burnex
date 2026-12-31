@@ -289,4 +289,27 @@ mod tests {
         assert_eq!(bench.store.read("my-own", "me").unwrap().as_deref(), Some("mine"));
         assert!(bench.kernel.connect("gh", TokenInput::Existing { service: "absent".into(), account: "me".into() }, false).await.is_err());
     }
+
+    /// Подключение получает пакет своей области: одноимённый пакет из проекта его не наследует.
+    #[tokio::test]
+    async fn connection_is_not_shared_with_a_namesake_from_a_project() {
+        let bench = bench(&[200, 200]);
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path().join(".burnex/packages/gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["package.yml", "integration.yml"] {
+            std::fs::copy(bench.home.path().join("packages/gh").join(file), dir.join(file)).unwrap();
+        }
+        let inside = Kernel::new(Paths::new(bench.home.path(), Some(project.path().to_path_buf())), vec![]).with_transport(bench.mock.clone()).with_token_store(bench.store.clone());
+        let manifest = PackageManifest::parse(MANIFEST, "gh").unwrap();
+        let key = inside.snapshot().unwrap().entries["gh"].package.key().to_string();
+        let caller = Caller { manifest: &manifest, key: &key, dir: Some(&dir), chain: &[] };
+        let request = || HttpRequest { method: "GET".to_string(), url: "https://api.github.com/user".to_string(), headers: vec![], body: None };
+
+        bench.kernel.connect("gh", secret("первый"), false).await.unwrap();
+        assert!(inside.fetch(&caller, "github", request()).await.is_err());
+        assert!(bench.mock.requests().is_empty(), "отказ до сети");
+        inside.connect("gh", TokenInput::Keep, false).await.unwrap();
+        assert!(inside.fetch(&caller, "github", request()).await.is_ok());
+    }
 }
