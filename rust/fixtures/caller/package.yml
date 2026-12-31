@@ -8,6 +8,7 @@ permissions:
   packages: [github, versioned]
 commands:
   tag: Спросить метку у пакета versioned
+  late: Спросить метку после сетевого запроса
   whoami: Спросить аккаунт у пакета github
   pulls: Получить мои PR у пакета github
   push: Создать PR через пакет github

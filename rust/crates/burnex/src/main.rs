@@ -17,8 +17,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use burnex_kernel::{DisableOutcome, EnableOutcome, RemoveOutcome, Kernel, PartKind, Paths, Scope, Status};
-use burnex_manifest::Permissions;
+use burnex_kernel::{Ask, DisableOutcome, EnableOutcome, Grant, Kernel, PartKind, Paths, RemoveOutcome, Scope, Status};
+use burnex_manifest::{Limits, Permissions};
 use burnex_sandbox::Sandbox;
 
 const HELP: &str = "\
@@ -27,7 +27,9 @@ burnex — движок пайплайнов для ИИ-агентов
 Пакеты (команды ядра):
   burnex package list [--json]            Пакеты и их состояние
   burnex package add <папка>              Зарегистрировать папку как пакет
-  burnex package enable <пакет> [--yes]   Включить пакет; --yes даёт согласие на его права
+  burnex package enable <пакет> [--yes] [--allow-native]
+                                          Включить пакет; --yes даёт согласие на его права,
+                                          --allow-native — на его код вне песочницы
   burnex package disable <пакет> [--yes]  Отключить пакет; --yes — вместе с зависимыми
   burnex install <источник> […]           Поставить или обновить пакет: папка, git, архив, каталог
   burnex package remove <имя> [--yes]     Удалить пакет и его данные
@@ -67,12 +69,12 @@ fn kernel() -> Result<Arc<Kernel>> {
 }
 
 fn plain_kernel() -> Result<Kernel> {
-    let home = match std::env::var_os("BURNEX_HOME") {
-        Some(home) => PathBuf::from(home),
-        None => match std::env::var_os("HOME") {
-            Some(user) => PathBuf::from(user).join(".burnex"),
-            None => bail!("не задан ни BURNEX_HOME, ни HOME"),
-        },
+    let named = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
+    // Правило одно с движком и экранами: иначе ядро и они читали бы разные каталоги.
+    let home = match (named("HOME"), named("BURNEX_HOME")) {
+        (Some(user), _) => burnex_document::config::resolve::home_root(&user),
+        (None, Some(home)) => home,
+        (None, None) => bail!("не задан ни BURNEX_HOME, ни HOME"),
     };
     let project = Paths::find_project(&std::env::current_dir()?, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
@@ -105,7 +107,12 @@ fn run(args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
-        ["package", "enable", name, rest @ ..] => enable(&kernel()?, name, rest.contains(&"--yes")),
+        ["package", "enable", name, rest @ ..] => {
+            if let Some(extra) = rest.iter().find(|word| !["--yes", "--allow-native"].contains(word)) {
+                bail!("лишний аргумент {extra}. Вызов: burnex package enable <пакет> [--yes] [--allow-native]");
+            }
+            enable(&kernel()?, name, Grant { permissions: rest.contains(&"--yes"), native: rest.contains(&"--allow-native") })
+        }
         ["package", "disable", name, rest @ ..] => disable(&kernel()?, name, rest.contains(&"--yes")),
         ["package", "new", name] => develop::new(&*kernel()?, name, &std::env::current_dir()?),
         ["package", "new", name, "--dir", parent] => develop::new(&*kernel()?, name, Path::new(parent)),
@@ -189,28 +196,34 @@ fn print_permissions(permissions: &Permissions) {
     }
 }
 
-pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
-    // Права показываются всегда, и с --yes тоже: пользователь видит, на что согласился.
-    let mut outcome = kernel.enable(name, false)?;
-    if let EnableOutcome::NeedsConsent(permissions) = &outcome {
-        println!("Пакет «{name}» содержит код и просит:");
-        print_permissions(permissions);
-        println!("Всё остальное ему запрещено.");
-        if !yes {
-            if !std::io::stdin().is_terminal() {
-                println!("Дать согласие: burnex package enable {name} --yes");
-                return Ok(1);
-            }
-            if !confirm("Включить?")? {
-                return Ok(1);
-            }
+fn print_limits(limits: &Limits) {
+    println!("  пределы вызова: {} с, {} МБ памяти", limits.call_ms.div_ceil(1000), limits.memory_mb);
+}
+
+/// Включить пакет. `grant` — согласия, данные флагами; недостающие спрашиваются в терминале.
+pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, mut grant: Grant) -> Result<i32> {
+    // Права показываются всегда, и с флагами тоже: пользователь видит, на что согласился.
+    if let EnableOutcome::NeedsConsent(Ask { code, permissions, limits, native }) = kernel.enable(name, Grant::default())? {
+        let asks = std::io::stdin().is_terminal();
+        if code {
+            println!("Пакет «{name}» содержит код и просит:");
+            print_permissions(&permissions);
+            print_limits(&limits);
+            println!("Всё остальное коду в песочнице запрещено.");
+            grant.permissions = grant.permissions || (asks && confirm("Дать эти права?")?);
         }
-        outcome = Sandbox::new(kernel.clone())?.enable(name, true)?;
-    } else {
-        // Согласие уже есть: остаётся проверка компонента.
-        outcome = Sandbox::new(kernel.clone())?.enable(name, false)?;
+        if !native.is_empty() {
+            println!("Пакет «{name}» поставлен из внешнего источника и исполняет вне песочницы: {}.", native.join(", "));
+            println!("Этот код работает с вашими правами: читает файлы, запускает программы, ходит в сеть.");
+            grant.native = grant.native || (asks && confirm("Доверять этому коду?")?);
+        }
+        let missing: Vec<&str> = [(code && !grant.permissions, "--yes"), (!native.is_empty() && !grant.native, "--allow-native")].into_iter().filter_map(|(missing, flag)| missing.then_some(flag)).collect();
+        if !missing.is_empty() {
+            println!("Пакет не включён. Дать согласие: burnex package enable {name} {}", missing.join(" "));
+            return Ok(1);
+        }
     }
-    let EnableOutcome::Enabled(status) = outcome else { bail!("согласие не сохранено") };
+    let EnableOutcome::Enabled(status) = Sandbox::new(kernel.clone())?.enable(name, grant)? else { bail!("согласие не сохранено") };
     println!("Пакет «{name}» включён: {}", describe(&status));
     Ok(i32::from(status != Status::Active))
 }
@@ -282,6 +295,10 @@ fn help(kernel: &Arc<Kernel>, name: &str) -> Result<i32> {
     if manifest.has_code() {
         println!("\nПрава:");
         print_permissions(&manifest.permissions);
+        print_limits(&manifest.limits);
+    }
+    if !entry.package.native_parts().is_empty() {
+        println!("\nКод вне песочницы: {}", entry.package.native_parts().join(", "));
     }
     Ok(0)
 }

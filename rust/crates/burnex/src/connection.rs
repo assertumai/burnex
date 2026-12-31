@@ -59,13 +59,15 @@ fn list(kernel: &Kernel) -> Result<i32> {
     if file.connections.is_empty() {
         println!("Подключений нет. Создать: burnex connection add <пакет>");
     }
+    let snapshot = kernel.snapshot()?;
     for (name, connection) in &file.connections {
+        let packages: Vec<String> = connection.packages.iter().map(|key| snapshot.label(key)).collect();
         let token = match &connection.token {
             None => "без токена".to_string(),
             Some(TokenSource::Env(variable)) => format!("токен в переменной {variable}"),
             Some(TokenSource::Keychain { service, .. }) => format!("токен в хранилище ОС, запись {service}"),
         };
-        println!("{name}: {}; {token}; пакеты: {}", connection.approved_hosts.join(", "), connection.packages.join(", "));
+        println!("{name}: {}; {token}; пакеты: {}", connection.approved_hosts.join(", "), packages.join(", "));
     }
     Ok(0)
 }

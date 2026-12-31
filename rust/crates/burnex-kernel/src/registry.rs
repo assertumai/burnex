@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use burnex_manifest::{PackageManifest, Permissions};
+use burnex_manifest::{Limits, PackageManifest, Permissions};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
 use crate::access::{AccessLog, Verdict};
 use crate::clock::now_iso;
+use crate::install::{InstallMark, read_mark};
 use crate::net::Net;
 use crate::paths::{Paths, hex};
 use crate::state::{self, Consent, State};
@@ -75,6 +76,11 @@ pub struct Package {
     pub scope: Scope,
     pub dir: Option<PathBuf>,
     pub manifest: PackageManifest,
+    /// Отметка установки: есть только у пакета из внешнего источника.
+    pub(crate) mark: Option<InstallMark>,
+    /// Когда пользователь дал действующее согласие. Другое время — другое согласие:
+    /// код, загруженный под прежним, под новым не исполняется.
+    pub consent: Option<String>,
     /// Ключ в файле состояния: у пакета проекта он включает ключ проекта.
     key: String,
 }
@@ -91,6 +97,19 @@ impl Package {
     /// Ключ пакета на этой машине: у пакета проекта он включает ключ проекта.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// Части, которые пакет из внешнего источника исполняет вне песочницы: шаги, скрипты,
+    /// плагины, виджеты, пайплайны. У пакета, который пользователь пишет сам, список пуст:
+    /// согласия на собственный код никто не спрашивает.
+    pub fn native_parts(&self) -> &[String] {
+        self.mark.as_ref().map(|mark| mark.native.as_slice()).unwrap_or_default()
+    }
+
+    /// Пакет не работает, пока пользователь не согласился: на права кода в песочнице
+    /// либо на исполнение чужого кода вне её.
+    pub fn needs_consent(&self) -> bool {
+        self.manifest.has_code() || !self.native_parts().is_empty()
     }
 }
 
@@ -125,6 +144,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Имя пакета по ключу состояния, для показа человеку.
+    pub fn label(&self, key: &str) -> String {
+        match key.split_once('/') {
+            None => key.to_string(),
+            Some((_, name)) if self.entries.get(name).is_some_and(|entry| entry.package.key == key) => name.to_string(),
+            Some((project, name)) => format!("{name} (проект {project})"),
+        }
+    }
+
     /// Работающие пакеты, которые остановятся вместе с `name`.
     pub fn dependents(&self, name: &str) -> Vec<String> {
         let mut found = BTreeSet::new();
@@ -141,12 +169,30 @@ impl Snapshot {
     }
 }
 
+/// На что пакет просит согласия.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// У пакета есть код в песочнице: права и пределы относятся к нему.
+    pub code: bool,
+    pub permissions: Permissions,
+    pub limits: Limits,
+    /// Части чужого пакета, которые исполняются вне песочницы.
+    pub native: Vec<String>,
+}
+
+/// Согласие пользователя. Код вне песочницы разрешается отдельно от прав: песочница его не сдерживает.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Grant {
+    pub permissions: bool,
+    pub native: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum EnableOutcome {
     /// Включён. Статус показывает, заработал ли он.
     Enabled(Status),
     /// Нужны права: без согласия пакет с кодом не включается.
-    NeedsConsent(Permissions),
+    NeedsConsent(Ask),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,7 +213,9 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(paths: Paths, builtins: Vec<Box<dyn Builtin>>) -> Self {
         let access = AccessLog::new(paths.access_log());
-        Self { paths, access, builtins, net: Net::new() }
+        let kernel = Self { paths, access, builtins, net: Net::new() };
+        kernel.recover_installs();
+        kernel
     }
 
     /// Все пакеты и их состояние на этот момент.
@@ -177,47 +225,7 @@ impl Kernel {
     }
 
     pub(crate) fn snapshot_with(&self, state: &State) -> Snapshot {
-        let mut packages: BTreeMap<String, Package> = BTreeMap::new();
-        let mut broken = Vec::new();
-        for builtin in &self.builtins {
-            let manifest = builtin.manifest();
-            packages.insert(manifest.name.clone(), Package { scope: Scope::Builtin, dir: None, key: manifest.name.clone(), manifest });
-        }
-
-        // Порядок слоёв: домашние, добавленные, проект. Поздний слой перекрывает ранний, встроенный не перекрывает никто.
-        let mut folders: Vec<(Scope, PathBuf)> = subfolders(&self.paths.home_packages()).into_iter().map(|dir| (Scope::Home, dir)).collect();
-        folders.extend(state.added.values().map(|dir| (Scope::Added, dir.clone())));
-        if let Some(root) = self.paths.project_packages() {
-            folders.extend(subfolders(&root).into_iter().map(|dir| (Scope::Project, dir)));
-        }
-        for (scope, dir) in folders {
-            let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let read = read_manifest(&dir).and_then(|manifest| {
-                let builtin = packages.get(&name).is_some_and(|known| known.scope == Scope::Builtin);
-                ensure!(!builtin, "имя занято встроенным пакетом");
-                Ok(manifest)
-            });
-            match read {
-                Ok(manifest) => {
-                    let key = match (scope, self.paths.project_key()) {
-                        (Scope::Project, Some(project)) => format!("{project}/{name}"),
-                        _ => name.clone(),
-                    };
-                    packages.insert(name, Package { scope, dir: Some(dir), manifest, key });
-                }
-                Err(error) => broken.push(Broken { name, dir, error: format!("{error:#}") }),
-            }
-        }
-
-        let statuses = statuses(&packages, state);
-        let entries = packages
-            .into_iter()
-            .map(|(name, package)| {
-                let status = statuses[&name].clone();
-                (name, Entry { package, status })
-            })
-            .collect();
-        Snapshot { entries, broken }
+        compose(&self.paths, self.builtins.iter().map(|builtin| builtin.manifest()), state)
     }
 
     /// Зарегистрировать локальную папку как пакет. Код не запускается.
@@ -237,20 +245,21 @@ impl Kernel {
     }
 
     /// Включить пакет. `grant` — согласие пользователя на права, которые пакет просит.
-    pub fn enable(&self, name: &str, grant: bool) -> Result<EnableOutcome> {
+    pub fn enable(&self, name: &str, grant: Grant) -> Result<EnableOutcome> {
         state::update(&self.paths, |state| {
             let snapshot = self.snapshot_with(state);
             let entry = find(&snapshot, name)?;
             let package = &entry.package;
-            let digest = consent_digest(package);
-            let consented = state.packages.get(&package.key).and_then(|saved| saved.consent.as_ref()).is_some_and(|consent| consent.digest == digest);
-            if package.manifest.has_code() && !consented && !grant {
-                return Ok(EnableOutcome::NeedsConsent(package.manifest.permissions.clone()));
+            let consented = package.consent.is_some();
+            let native = package.native_parts();
+            let agreed = (grant.permissions || !package.manifest.has_code()) && (grant.native || native.is_empty());
+            if package.needs_consent() && !consented && !agreed {
+                return Ok(EnableOutcome::NeedsConsent(Ask { code: package.manifest.has_code(), permissions: package.manifest.permissions.clone(), limits: package.manifest.limits, native: native.to_vec() }));
             }
             let saved = state.packages.entry(package.key.clone()).or_default();
             saved.enabled = Some(true);
-            if package.manifest.has_code() && !consented {
-                saved.consent = Some(Consent { digest, granted_at: now_iso() });
+            if package.needs_consent() && !consented {
+                saved.consent = Some(Consent { digest: consent_digest(package), granted_at: now_iso() });
             }
             Ok(EnableOutcome::Enabled(self.snapshot_with(state).entries[name].status.clone()))
         })
@@ -308,6 +317,58 @@ impl Kernel {
     }
 }
 
+/// Состав пакетов без ядра: тем, кому нужен только перечень, — движку и экранам.
+/// Правило одно на всех: что показывает `burnex package list`, то и работает.
+pub fn composition(paths: &Paths, builtins: impl IntoIterator<Item = PackageManifest>) -> Result<Snapshot> {
+    Ok(compose(paths, builtins, &state::read(paths)?))
+}
+
+fn compose(paths: &Paths, builtins: impl IntoIterator<Item = PackageManifest>, state: &State) -> Snapshot {
+    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+    let mut broken = Vec::new();
+    for manifest in builtins {
+        packages.insert(manifest.name.clone(), Package { scope: Scope::Builtin, dir: None, key: manifest.name.clone(), manifest, mark: None, consent: None });
+    }
+
+    // Порядок слоёв: домашние, добавленные, проект. Поздний слой перекрывает ранний, встроенный не перекрывает никто.
+    let mut folders: Vec<(Scope, PathBuf)> = subfolders(&paths.home_packages()).into_iter().map(|dir| (Scope::Home, dir)).collect();
+    folders.extend(state.added.values().map(|dir| (Scope::Added, dir.clone())));
+    if let Some(root) = paths.project_packages() {
+        folders.extend(subfolders(&root).into_iter().map(|dir| (Scope::Project, dir)));
+    }
+    for (scope, dir) in folders {
+        let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let read = read_manifest(&dir).and_then(|manifest| {
+            let builtin = packages.get(&name).is_some_and(|known| known.scope == Scope::Builtin);
+            ensure!(!builtin, "имя занято встроенным пакетом");
+            Ok(manifest)
+        });
+        match read {
+            Ok(manifest) => {
+                let key = match (scope, paths.project_key()) {
+                    (Scope::Project, Some(project)) => format!("{project}/{name}"),
+                    _ => name.clone(),
+                };
+                let mut package = Package { scope, mark: read_mark(&dir), dir: Some(dir), manifest, key, consent: None };
+                let digest = consent_digest(&package);
+                package.consent = state.packages.get(&package.key).and_then(|saved| saved.consent.as_ref()).filter(|consent| consent.digest == digest).map(|consent| consent.granted_at.clone());
+                packages.insert(name, package);
+            }
+            Err(error) => broken.push(Broken { name, dir, error: format!("{error:#}") }),
+        }
+    }
+
+    let statuses = statuses(&packages, state);
+    let entries = packages
+        .into_iter()
+        .map(|(name, package)| {
+            let status = statuses[&name].clone();
+            (name, Entry { package, status })
+        })
+        .collect();
+    Snapshot { entries, broken }
+}
+
 pub(crate) fn find<'a>(snapshot: &'a Snapshot, name: &str) -> Result<&'a Entry> {
     if let Some(entry) = snapshot.entries.get(name) {
         return Ok(entry);
@@ -321,6 +382,8 @@ pub(crate) fn find<'a>(snapshot: &'a Snapshot, name: &str) -> Result<&'a Entry> 
 fn subfolders(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.join("package.yml").is_file()).collect();
+    // Скрытые папки — место сборки установки, а не пакеты.
+    dirs.retain(|dir| !dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
     dirs.sort();
     dirs
 }
@@ -335,7 +398,14 @@ fn read_manifest(dir: &Path) -> Result<PackageManifest> {
 /// Отпечаток того, на что пользователь соглашается: права пакета в его области.
 /// Код в отпечаток не входит: что бы ни делал код, песочница не даст ему больше этих прав.
 fn consent_digest(package: &Package) -> String {
-    let request = serde_json::json!({ "package": package.key, "permissions": package.manifest.permissions });
+    // Порядок ключей закреплён: тот же отпечаток считает движок на Node (`src/parts/packages/composition.ts`).
+    let limits = &package.manifest.limits;
+    let request = serde_json::json!({
+        "package": package.key,
+        "permissions": { "connections": package.manifest.permissions.connections, "packages": package.manifest.permissions.packages },
+        "limits": { "call_ms": limits.call_ms, "memory_mb": limits.memory_mb },
+        "native": package.mark.as_ref().filter(|mark| !mark.native.is_empty()).map(|mark| &mark.digest),
+    });
     hex(&Sha256::digest(request.to_string().as_bytes()))
 }
 
@@ -345,11 +415,10 @@ fn statuses(packages: &BTreeMap<String, Package>, state: &State) -> BTreeMap<Str
         .iter()
         .map(|(name, package)| {
             let saved = state.packages.get(&package.key);
-            let enabled = saved.and_then(|saved| saved.enabled).unwrap_or(!package.manifest.has_code());
-            let consented = saved.and_then(|saved| saved.consent.as_ref()).is_some_and(|consent| consent.digest == consent_digest(package));
+            let enabled = saved.and_then(|saved| saved.enabled).unwrap_or(!package.needs_consent());
             let status = if !enabled {
                 Status::Disabled
-            } else if package.manifest.has_code() && !consented {
+            } else if package.needs_consent() && package.consent.is_none() {
                 Status::NeedsConsent
             } else if let Some(range) = package.manifest.kernel.as_ref().filter(|range| !range.matches(&kernel)) {
                 Status::Blocked(format!("нужен контракт ядра {range}, у ядра {KERNEL_CONTRACT}"))
@@ -463,7 +532,7 @@ mod tests {
         assert_eq!(kernel.disable("shell", false).unwrap(), DisableOutcome::Disabled(vec![]));
         assert_eq!(status(&kernel, "shell"), Status::Disabled);
         assert!(format!("{:#}", kernel.target("shell", PartKind::Command, "hi").unwrap_err()).contains("отключён"));
-        assert_eq!(kernel.enable("shell", false).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("shell", Grant::default()).unwrap(), EnableOutcome::Enabled(Status::Active));
     }
 
     #[test]
@@ -473,16 +542,16 @@ mod tests {
         write(&packages, "gh", &format!("{CODE}permissions: {{ connections: [github] }}\n"));
         let kernel = kernel(home.path(), None);
         assert_eq!(status(&kernel, "gh"), Status::Disabled);
-        let EnableOutcome::NeedsConsent(asked) = kernel.enable("gh", false).unwrap() else { panic!("ожидался запрос прав") };
-        assert_eq!(asked.connections, ["github"]);
+        let EnableOutcome::NeedsConsent(asked) = kernel.enable("gh", Grant::default()).unwrap() else { panic!("ожидался запрос прав") };
+        assert_eq!(asked.permissions.connections, ["github"]);
         assert_eq!(status(&kernel, "gh"), Status::Disabled);
-        assert_eq!(kernel.enable("gh", true).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
 
         // Код меняется свободно, новые права требуют нового согласия.
         write(&packages, "gh", &format!("{CODE}permissions: {{ connections: [github, jira] }}\n"));
         assert_eq!(status(&kernel, "gh"), Status::NeedsConsent);
         assert!(format!("{:#}", kernel.target("gh", PartKind::Command, "go").unwrap_err()).contains("ждёт согласия"));
-        assert_eq!(kernel.enable("gh", true).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
     }
 
     #[test]
@@ -507,7 +576,7 @@ mod tests {
         assert_eq!(status(&kernel, "top"), Status::Blocked("пакет «mid» не работает".into()));
 
         // Вернули пакет — зависимые заработали сами.
-        kernel.enable("base", false).unwrap();
+        kernel.enable("base", Grant::default()).unwrap();
         assert_eq!(status(&kernel, "top"), Status::Active);
     }
 
@@ -544,7 +613,7 @@ mod tests {
         let inside = kernel(home.path(), Some(project.path()));
         assert_eq!(inside.snapshot().unwrap().entries["tool"].package.scope, Scope::Project);
         assert_eq!(status(&inside, "tool"), Status::Disabled);
-        inside.enable("tool", true).unwrap();
+        inside.enable("tool", Grant { permissions: true, native: false }).unwrap();
         assert_eq!(status(&inside, "tool"), Status::Active);
         // Согласие дано пакету этого проекта, домашний пакет с тем же именем его не получает.
         assert_eq!(status(&outside, "tool"), Status::Active);
@@ -567,6 +636,39 @@ mod tests {
         let journal = fs::read_to_string(kernel.paths.access_log()).unwrap();
         let line: serde_json::Value = serde_json::from_str(journal.lines().next().unwrap()).unwrap();
         assert_eq!((line["package"].as_str(), line["target"].as_str(), line["verdict"].as_str()), (Some("shell"), Some("rm"), Some("denied")));
+    }
+
+    /// Пределы — часть согласия, а подключение и данные принадлежат пакету своей области.
+    #[test]
+    fn consent_covers_limits_and_grants_belong_to_one_scope() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let code = format!("{CODE}permissions: {{ connections: [github] }}\n");
+        write(&home.path().join("packages"), "gh", &code);
+        write(&project.path().join(".burnex/packages"), "gh", &code);
+        let (outside, inside) = (kernel(home.path(), None), kernel(home.path(), Some(project.path())));
+        outside.enable("gh", Grant { permissions: true, native: false }).unwrap();
+        write(&home.path().join("packages"), "gh", &format!("{code}limits: {{ call_ms: 600000, memory_mb: 4096 }}\n"));
+        assert_eq!(status(&outside, "gh"), Status::NeedsConsent);
+
+        fs::create_dir_all(home.path().join("kernel")).unwrap();
+        fs::write(outside.paths.connections_file(), "version: 1\nconnections:\n  github: { approved_hosts: [api.github.com] }\n").unwrap();
+        outside.grant("github", "gh", true).unwrap();
+        let granted = outside.connections().unwrap().connections["github"].packages.clone();
+        let key = |kernel: &Kernel| kernel.snapshot().unwrap().entries["gh"].package.key().to_string();
+        assert!(granted.contains(&key(&outside)) && !granted.contains(&key(&inside)), "{granted:?}");
+        outside.remove("gh", true).unwrap();
+        assert!(outside.connections().unwrap().connections["github"].packages.is_empty(), "удалённый пакет подключение не держит");
+    }
+
+    /// Проект в самом домашнем каталоге: пакеты и их состояние одни и те же.
+    #[test]
+    fn home_is_never_a_project() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().join(".burnex");
+        write(&home.join("packages"), "tool", "version: 1\n");
+        kernel(&home, None).disable("tool", false).unwrap();
+        assert_eq!(status(&kernel(&home, Some(user.path())), "tool"), Status::Disabled);
     }
 
     #[test]

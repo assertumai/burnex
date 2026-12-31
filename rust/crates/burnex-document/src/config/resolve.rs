@@ -44,7 +44,16 @@ fn prefer_existing(current: PathBuf, legacy: PathBuf) -> PathBuf {
 }
 
 /// Каталог Burnex в доме пользователя; прежнее имя берётся, когда нового нет.
+///
+/// `BURNEX_HOME` называет его прямо, но только для самого пользователя процесса: дом, заданный
+/// вызывающим (другой пользователь, проверка), переменная не подменяет.
 pub fn home_root(home: &Path) -> PathBuf {
+    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if variable("HOME").is_some_and(|own| own == home)
+        && let Some(root) = variable("BURNEX_HOME").or_else(|| variable("STEPCAST_HOME"))
+    {
+        return root;
+    }
     prefer_existing(home.join(CABINET_DIR_NAME), home.join(LEGACY_CABINET_DIR_NAME))
 }
 
@@ -225,5 +234,5 @@ pub fn has_foreign_plugins(resolved: &Resolved, cwd: &Path) -> bool {
         return true;
     }
     let index = crate::packages::build_package_index(Some(&cwd.to_string_lossy()), &resolved.global_path.to_string_lossy());
-    index.packages.iter().any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
+    index.packages.iter().filter(|package| package.is_active()).any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
 }

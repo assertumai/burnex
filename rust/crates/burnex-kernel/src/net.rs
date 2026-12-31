@@ -41,6 +41,8 @@ pub struct HttpResponse {
 /// Кто обращается к ядру: пакет и цепочка тех, кто его вызвал.
 pub struct Caller<'a> {
     pub manifest: &'a PackageManifest,
+    /// Ключ пакета на этой машине: ему, а не имени, выдано подключение.
+    pub key: &'a str,
     /// Папка пакета: в ней лежит его интеграция.
     pub dir: Option<&'a Path>,
     pub chain: &'a [String],
@@ -287,7 +289,7 @@ impl Kernel {
         }
         let mut connections = self.connections().map_err(|error| Refusal::Failed(format!("{error:#}")))?;
         let Some(connection) = connections.connections.remove(name) else { return Err(deny("такого подключения нет")) };
-        if !connection.packages.contains(&manifest.name) {
+        if !connection.packages.iter().any(|known| known == caller.key) {
             return Err(deny("пользователь не дал пакету это подключение"));
         }
         // Новая версия пакета просит адрес, которого пользователь не одобрял: подключение
@@ -387,7 +389,7 @@ mod tests {
     }
 
     async fn fetch(bench: &Bench, manifest: &PackageManifest, connection: &str, url: &str) -> Result<HttpResponse, String> {
-        bench.kernel.fetch(&Caller { manifest, dir: None, chain: &[] }, connection, get(url)).await
+        bench.kernel.fetch(&Caller { manifest, key: &manifest.name, dir: None, chain: &[] }, connection, get(url)).await
     }
 
     #[tokio::test]

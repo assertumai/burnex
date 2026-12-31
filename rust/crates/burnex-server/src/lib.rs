@@ -30,7 +30,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
-use burnex_kernel::{EnableOutcome, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
+use burnex_kernel::{Ask, EnableOutcome, Grant, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
 use burnex_manifest::TokenSource;
 use burnex_marketplace::Source;
 use burnex_sandbox::{Sandbox, WebRequest};
@@ -139,6 +139,7 @@ async fn session(State(app): Shared, headers: HeaderMap) -> Response {
 
 fn connections_view(kernel: &Kernel) -> Result<Value> {
     let file = kernel.connections()?;
+    let snapshot = kernel.snapshot()?;
     let connections: Vec<Value> = file
         .connections
         .iter()
@@ -148,11 +149,10 @@ fn connections_view(kernel: &Kernel) -> Result<Value> {
                 Some(TokenSource::Env(variable)) => json!({ "kind": "env", "variable": variable }),
                 Some(TokenSource::Keychain { service, .. }) => json!({ "kind": "keychain", "service": service }),
             };
-            json!({ "name": name, "hosts": connection.approved_hosts, "token": token, "packages": connection.packages, "check": connection.check.is_some() })
+            json!({ "name": name, "hosts": connection.approved_hosts, "token": token, "packages": connection.packages.iter().map(|key| snapshot.label(key)).collect::<Vec<_>>(), "check": connection.check.is_some() })
         })
         .collect();
     // Пакеты, для которых подключение можно создать: работающие и с описанием интеграции.
-    let snapshot = kernel.snapshot()?;
     let available: Vec<Value> = snapshot
         .entries
         .values()
@@ -248,6 +248,8 @@ fn package_view(kernel: &Kernel, name: &str) -> Result<Value> {
         "status": status_view(&entry.status),
         "code": package.manifest.has_code(),
         "permissions": package.manifest.permissions,
+        "limits": package.manifest.limits,
+        "native": package.native_parts(),
     }))
 }
 
@@ -301,12 +303,15 @@ struct Enable {
     /// Согласие на права, которые пакет просит.
     #[serde(default)]
     grant: bool,
+    /// Отдельное согласие на код чужого пакета вне песочницы.
+    #[serde(default)]
+    native: bool,
 }
 
 async fn enable_package(State(app): Shared, Path(name): Path<String>, asked: Option<axum::Json<Enable>>) -> Response {
-    let grant = asked.is_some_and(|asked| asked.grant);
+    let grant = asked.map(|asked| Grant { permissions: asked.grant, native: asked.native }).unwrap_or_default();
     match app.sandbox.enable(&name, grant) {
-        Ok(EnableOutcome::NeedsConsent(permissions)) => (StatusCode::CONFLICT, axum::Json(json!({ "error": "пакет просит права: нужно согласие", "permissions": permissions }))).into_response(),
+        Ok(EnableOutcome::NeedsConsent(Ask { permissions, limits, native, .. })) => (StatusCode::CONFLICT, axum::Json(json!({ "error": "пакет просит права: нужно согласие", "permissions": permissions, "limits": limits, "native": native }))).into_response(),
         Ok(EnableOutcome::Enabled(_)) => match package_view(&app.kernel, &name) {
             Ok(view) => axum::Json(view).into_response(),
             Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),

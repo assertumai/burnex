@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use burnex_document::config::resolve::{cabinet_dir, home_root};
-use burnex_document::packages::{PackageEntry, PackageIndex, build_package_index, describe_package_failure};
+use burnex_document::packages::{PackageEntry, PackageIndex, PackageLayer, build_package_index, describe_package_failure};
 use burnex_document::paths::join;
 use serde_json::{Map, Value, json};
 
@@ -59,6 +59,8 @@ fn status_of(entry: &PackageEntry) -> &'static str {
         "shadowed"
     } else if entry.manifest.is_err() {
         "broken"
+    } else if entry.inactive.is_some() {
+        "inactive"
     } else {
         "ok"
     }
@@ -66,7 +68,7 @@ fn status_of(entry: &PackageEntry) -> &'static str {
 
 /// Сводка пакетов — та же, что у `burnex package list --json`.
 fn summarize(index: &PackageIndex) -> Vec<Value> {
-    let active = |name: &String| index.packages.iter().any(|candidate| candidate.manifest.is_ok() && !candidate.shadowed && &candidate.name == name);
+    let active = |name: &String| index.packages.iter().any(|candidate| candidate.is_active() && &candidate.name == name);
     index
         .packages
         .iter()
@@ -79,8 +81,12 @@ fn summarize(index: &PackageIndex) -> Vec<Value> {
             if let (false, Err(failure)) = (entry.shadowed, &entry.manifest) {
                 summary.insert("reason".to_string(), json!(describe_package_failure(failure)));
             }
+            if let (false, Some(reason)) = (entry.shadowed, &entry.inactive) {
+                summary.insert("reason".to_string(), json!(reason));
+            }
             if entry.shadowed {
-                summary.insert("shadowedBy".to_string(), json!("project"));
+                let by_project = index.packages.iter().any(|other| other.layer == PackageLayer::Project && other.name == entry.name);
+                summary.insert("shadowedBy".to_string(), json!(if by_project { "project" } else { "home" }));
             }
             if let Ok(manifest) = &entry.manifest {
                 summary.insert("version".to_string(), json!(manifest.version));

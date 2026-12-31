@@ -3,10 +3,13 @@
 mod connection;
 mod integration;
 mod package;
+mod shipped;
 
 pub use connection::{Auth, Connection, ConnectionsFile, TokenSource, is_host};
 pub use integration::Integration;
 pub use package::{Kind, Limits, Needs, PackageManifest, Parts, Permissions, Requires, KERNEL_WORDS, RESERVED_NAMES};
+
+pub use shipped::{CLI, INTERFACE, MARKETPLACE, PIPELINES, shipped, shipped_package};
 
 /// Имя пакета, подключения и части: строчные латинские буквы, цифры и дефисы.
 pub fn is_slug(name: &str) -> bool {

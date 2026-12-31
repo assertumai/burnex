@@ -1,7 +1,11 @@
 //! Пакет вне пакета github. Создаёт PR чужой библиотекой: сам в сеть не
 //! ходит и подключения не просит.
 
+#[cfg(not(feature = "broken"))]
 wit_bindgen::generate!({ path: ["../../sdk/wit", "../../packages/github/wit", "../versioned/wit", "wit"], world: "burnex:caller/script@0.1.0", generate_all });
+/// Сборка под библиотеку `versioned` с другим типом функции.
+#[cfg(feature = "broken")]
+wit_bindgen::generate!({ path: ["../../sdk/wit", "../../packages/github/wit", "../versioned/wit-broken", "wit"], world: "burnex:caller/script@0.1.0", generate_all });
 
 use burnex::github::client;
 use serde_json::{Value, json};
@@ -24,6 +28,11 @@ impl Guest for Caller {
     fn command(command: String, input: String) -> Result<String, String> {
         match command.as_str() {
             "tag" => Ok(format!("caller видит {}", burnex::versioned::api::tag())),
+            // Библиотека зовётся после долгого запроса: за это время пакеты могли смениться.
+            "late" => {
+                burnex::kernel::http::fetch("slow", &burnex::kernel::http::Request { method: "GET".to_string(), url: input, headers: vec![], body: None })?;
+                Ok(format!("caller видит {}", burnex::versioned::api::tag()))
+            }
             "whoami" => Ok(format!("скрипт видит аккаунт {}", client::whoami()?)),
             "pulls" => Ok(client::my_pulls()?
                 .iter()

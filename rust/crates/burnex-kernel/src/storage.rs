@@ -2,24 +2,26 @@
 //! дольше, лежит в файле ядра. У каждого пакета файл свой.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 
 use crate::clock::now_iso;
-use crate::lock::{with_lock, write_atomic};
+use crate::lock::{append_bounded, clipped, with_lock, write_atomic};
+use crate::paths::key_file;
 use crate::registry::Kernel;
 
 const MAX_KEY_BYTES: usize = 256;
 const MAX_VALUE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
+/// Предел журнала пакета; ещё столько же лежит в прежнем файле.
+const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
 impl Kernel {
     fn store_file(&self, package_key: &str) -> PathBuf {
-        self.paths.kernel_dir().join("store").join(format!("{}.json", package_key.replace('/', "-")))
+        self.paths.kernel_dir().join("store").join(format!("{}.json", key_file(package_key)))
     }
 
     fn store_read(&self, package_key: &str) -> Result<BTreeMap<String, String>> {
@@ -45,7 +47,7 @@ impl Kernel {
         ensure!(value.is_none_or(|value| value.len() <= MAX_VALUE_BYTES), "значение больше {} МБ", MAX_VALUE_BYTES / 1024 / 1024);
         let file = self.store_file(package_key);
         let dir = file.parent().expect("папка хранилища").to_path_buf();
-        with_lock(&dir, &format!("{}.store", package_key.replace('/', "-")), || {
+        with_lock(&dir, &format!("{}.store", key_file(package_key)), || {
             let mut data = self.store_read(package_key)?;
             match value {
                 Some(value) => data.insert(key.to_string(), value.to_string()),
@@ -60,15 +62,8 @@ impl Kernel {
     /// Строка журнала пакета. Сбой записи вызов не роняет.
     pub fn package_log(&self, package_key: &str, level: &str, message: &str) {
         let dir = self.paths.kernel_dir().join("logs");
-        let _ = fs::create_dir_all(&dir);
-        let mut end = message.len().min(MAX_LOG_LINE_BYTES);
-        while !message.is_char_boundary(end) {
-            end -= 1;
-        }
-        let line = format!("{} {level} {}\n", now_iso(), message[..end].replace('\n', "\\n"));
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(dir.join(format!("{}.log", package_key.replace('/', "-")))) {
-            let _ = file.write_all(line.as_bytes());
-        }
+        let line = format!("{} {level} {}\n", now_iso(), clipped(message, MAX_LOG_LINE_BYTES).replace('\n', "\\n"));
+        append_bounded(&dir.join(format!("{}.log", key_file(package_key))), &line, MAX_LOG_BYTES);
     }
 }
 
@@ -94,5 +89,26 @@ mod tests {
         kernel.package_log("gh", "info", "строка\nвторая");
         let log = std::fs::read_to_string(home.path().join("kernel/logs/gh.log")).unwrap();
         assert!(log.ends_with(" info строка\\nвторая\n"));
+    }
+
+    /// Пакет, который пишет в журнал без остановки, диск не заполняет.
+    #[test]
+    fn logs_do_not_grow_without_a_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        let flood = "я".repeat(1024 * 1024);
+        for _ in 0..1200 {
+            kernel.package_log("gh", "info", &flood);
+        }
+        kernel.package_log("gh", "info", "последняя");
+        let logs = home.path().join("kernel/logs");
+        let sizes: Vec<u64> = ["gh.log", "gh.old"].map(|name| std::fs::metadata(logs.join(name)).unwrap().len()).to_vec();
+        assert!(sizes.iter().all(|size| *size <= super::MAX_LOG_BYTES), "{sizes:?}");
+        assert!(std::fs::read_to_string(logs.join("gh.log")).unwrap().ends_with("последняя\n"));
+
+        // Длинный адрес в журнале обращений обрезан, строка остаётся целым JSON.
+        kernel.access.record("gh", "1.0.0", &[], "http", &flood, crate::Verdict::Denied, &flood);
+        let line = std::fs::read_to_string(kernel.paths.access_log()).unwrap();
+        assert!(line.len() < 8 * 1024 && serde_json::from_str::<serde_json::Value>(&line).is_ok(), "{}", line.len());
     }
 }

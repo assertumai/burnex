@@ -19,9 +19,9 @@ pub use access::{AccessLog, Verdict};
 pub use connections::TokenInput;
 pub use install::{Installed, RemoveOutcome};
 pub use net::{Caller, HttpRequest, HttpResponse, MockTransport, Transport};
-pub use paths::Paths;
+pub use paths::{Paths, key_file};
 pub use tokens::{SystemStore, TokenStore};
-pub use registry::{Broken, Builtin, DisableOutcome, EnableOutcome, Entry, Kernel, Package, PartKind, Scope, Snapshot, Status};
+pub use registry::{Ask, Broken, Builtin, DisableOutcome, EnableOutcome, Entry, Grant, Kernel, Package, PartKind, Scope, Snapshot, Status, composition};
 
 /// Версия контракта ядра, с которой сверяется поле `kernel` манифеста.
 pub const KERNEL_CONTRACT: &str = "0.1.0";

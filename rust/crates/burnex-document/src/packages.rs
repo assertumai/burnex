@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 
+use burnex_kernel::{Paths, Scope, Status, composition};
 use serde_json::Value;
 
 use crate::config::resolve::{cabinet_dir, home_root};
@@ -112,8 +113,17 @@ pub struct PackageEntry {
     pub layer: PackageLayer,
     pub dir: String,
     pub manifest: Result<PackageManifest, PackageFailure>,
-    /// Одноимённый пакет проекта перекрыл этот.
+    /// Одноимённый пакет слоя выше перекрыл этот.
     pub shadowed: bool,
+    /// Почему ядро пакет не включает: отключён, ждёт согласия, не хватает зависимости.
+    pub inactive: Option<String>,
+}
+
+impl PackageEntry {
+    /// Пакет участвует в поиске ресурсов.
+    pub fn is_active(&self) -> bool {
+        self.manifest.is_ok() && !self.shadowed && self.inactive.is_none()
+    }
 }
 
 /// Пакеты обоих слоёв: сначала проект, затем дом.
@@ -144,30 +154,81 @@ fn scan_layer(layer: PackageLayer, packages_dir: &str) -> Vec<PackageEntry> {
         .into_iter()
         .map(|name| {
             let dir = join(&[packages_dir, &name]);
-            PackageEntry { manifest: read_package_manifest(&dir), name, layer, dir, shadowed: false }
+            PackageEntry { manifest: read_package_manifest(&dir), name, layer, dir, shadowed: false, inactive: None }
         })
         .collect()
 }
 
-/// Собрать указатель пакетов проекта и домашнего слоя.
+/// Что ядро говорит о пакетах: `Err` — состояние не читается, и работать не может ни один.
+struct Composition {
+    /// Папки пакетов, добавленных командой `package add`.
+    added: Vec<String>,
+    /// Имя и причина, по которой пакет не работает.
+    inactive: Result<Vec<(String, String)>, String>,
+}
+
+fn read_composition(project_root: Option<&str>, home: &str) -> Composition {
+    let paths = Paths::new(home, project_root.map(Into::into));
+    let snapshot = match composition(&paths, burnex_manifest::shipped()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return Composition { added: Vec::new(), inactive: Err(format!("состояние пакетов не читается: {error:#}")) },
+    };
+    let mut added = Vec::new();
+    let mut inactive = Vec::new();
+    for (name, entry) in &snapshot.entries {
+        if let (Scope::Added, Some(dir)) = (entry.package.scope, &entry.package.dir) {
+            added.push(dir.to_string_lossy().into_owned());
+        }
+        let reason = match &entry.status {
+            Status::Active => continue,
+            Status::Disabled => format!("отключён, включить: burnex package enable {name}"),
+            Status::NeedsConsent => format!("ждёт согласия, дать: burnex package enable {name}"),
+            Status::Blocked(reason) => format!("не работает: {reason}"),
+        };
+        inactive.push((name.clone(), reason));
+    }
+    // Манифест, который отклонило ядро, движок своим пакетом тоже не считает.
+    inactive.extend(snapshot.broken.iter().map(|broken| (broken.name.clone(), format!("не работает: {}", broken.error))));
+    Composition { added, inactive: Ok(inactive) }
+}
+
+/// Собрать указатель пакетов проекта и домашнего слоя. Папки, добавленные командой
+/// `package add`, стоят в домашнем слое и перекрывают в нём одноимённые. Какие пакеты
+/// работают, решает ядро: правило для движка и экранов то же, что у `burnex package list`.
 pub fn build_package_index(project_root: Option<&str>, global_path: &str) -> PackageIndex {
     let project_dir = project_root.map(|root| join(&[&cabinet(root), "packages"]));
     let home_dir = join(&[&dirname(global_path), "packages"]);
+    let composition = read_composition(project_root, &dirname(global_path));
     let mut packages = project_dir.as_deref().map(|dir| scan_layer(PackageLayer::Project, dir)).unwrap_or_default();
     let same = project_dir.as_deref().is_some_and(|dir| match (fs::canonicalize(dir), fs::canonicalize(&home_dir)) {
         (Ok(left), Ok(right)) => left == right,
         _ => dir == home_dir,
     });
     if !same {
-        let home: Vec<PackageEntry> = scan_layer(PackageLayer::Home, &home_dir).into_iter().map(|entry| PackageEntry { shadowed: packages.iter().any(|own| own.name == entry.name), ..entry }).collect();
-        packages.extend(home);
+        let home = scan_layer(PackageLayer::Home, &home_dir).into_iter().map(|entry| (entry, false));
+        let added = composition.added.iter().map(|dir| {
+            (PackageEntry { name: basename(dir).to_string(), layer: PackageLayer::Home, dir: dir.clone(), manifest: read_package_manifest(dir), shadowed: false, inactive: None }, true)
+        });
+        let mut layer: Vec<(PackageEntry, bool)> = home.chain(added).collect();
+        layer.sort_by(|left, right| left.0.name.cmp(&right.0.name));
+        let taken: Vec<String> = layer.iter().filter(|(_, added)| *added).map(|(entry, _)| entry.name.clone()).collect();
+        for (mut entry, added) in layer {
+            entry.shadowed = packages.iter().any(|own| own.layer == PackageLayer::Project && own.name == entry.name) || (!added && taken.contains(&entry.name));
+            packages.push(entry);
+        }
+    }
+    for entry in packages.iter_mut().filter(|entry| !entry.shadowed && entry.manifest.is_ok()) {
+        entry.inactive = match &composition.inactive {
+            Ok(inactive) => inactive.iter().find(|(name, _)| *name == entry.name).map(|(_, reason)| reason.clone()),
+            Err(reason) => Some(reason.clone()),
+        };
     }
     PackageIndex { packages }
 }
 
-/// Исправные неперекрытые пакеты слоя.
+/// Действующие пакеты слоя.
 pub fn active_packages(index: &PackageIndex, layer: PackageLayer) -> impl Iterator<Item = &PackageEntry> {
-    index.packages.iter().filter(move |entry| entry.layer == layer && entry.manifest.is_ok() && !entry.shadowed)
+    index.packages.iter().filter(move |entry| entry.layer == layer && entry.is_active())
 }
 
 pub fn describe_broken_packages(index: &PackageIndex) -> Vec<String> {
@@ -175,8 +236,14 @@ pub fn describe_broken_packages(index: &PackageIndex) -> Vec<String> {
         .packages
         .iter()
         .filter(|entry| !entry.shadowed)
-        .filter_map(|entry| entry.manifest.as_ref().err().map(|failure| (entry, failure)))
-        .map(|(entry, failure)| format!("пакет {} ({}) сломан: {}", entry.name, if entry.layer == PackageLayer::Project { "проект" } else { "home" }, describe_package_failure(failure)))
+        .filter_map(|entry| {
+            let reason = match (&entry.manifest, &entry.inactive) {
+                (Err(failure), _) => format!("сломан: {}", describe_package_failure(failure)),
+                (Ok(_), Some(reason)) => reason.clone(),
+                (Ok(_), None) => return None,
+            };
+            Some(format!("пакет {} ({}) {reason}", entry.name, if entry.layer == PackageLayer::Project { "проект" } else { "home" }))
+        })
         .collect()
 }
 
@@ -247,4 +314,52 @@ pub fn find_in_layers(kind: &str, name: &str, roots: &Roots, exists: &dyn Fn(&st
         return LayerSearch::Hit(LayerHit { layer: "builtin", package: None, path: candidate });
     }
     LayerSearch::Miss { searched, broken: describe_broken_packages(&roots.packages) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Общие примеры с движком на Node (`test/packages-composition.test.ts`).
+    #[test]
+    fn composition_follows_the_shared_examples() {
+        let cases: Value = serde_json::from_str(include_str!("../../../vectors/packages-composition.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let root = tempfile::tempdir().unwrap();
+            let (home, project) = (root.path().join("home"), root.path().join("project"));
+            fs::create_dir_all(home.join("kernel")).unwrap();
+            let mut state = case.get("state").cloned().unwrap_or_else(|| serde_json::json!({}));
+            for (layer, dir) in [("home", home.join("packages")), ("added", root.path().join("added")), ("project", project.join(".burnex/packages"))] {
+                for (name, files) in case.get(layer).and_then(Value::as_object).into_iter().flatten() {
+                    fs::create_dir_all(dir.join(name)).unwrap();
+                    for (file, text) in files.as_object().unwrap() {
+                        fs::write(dir.join(name).join(file), text.as_str().unwrap()).unwrap();
+                    }
+                    if layer == "added" {
+                        state["added"][name] = serde_json::json!(dir.join(name));
+                    }
+                }
+            }
+            if state.get("version").is_none() {
+                state["version"] = serde_json::json!(1);
+            }
+            fs::write(home.join("kernel/packages.json"), state.to_string()).unwrap();
+
+            let index = build_package_index(Some(&project.to_string_lossy()), &home.join("config.yml").to_string_lossy());
+            let about = case["name"].as_str().unwrap();
+            let expected = case["expected"].as_object().unwrap();
+            assert_eq!(index.packages.iter().filter(|entry| !entry.shadowed).count(), expected.len(), "{about}");
+            for (name, reason) in expected {
+                let entry = find_package(&index, name).unwrap();
+                match reason.as_str() {
+                    None => assert_eq!(entry.inactive, None, "{about}: {name}"),
+                    Some(reason) => assert!(entry.inactive.as_deref().is_some_and(|actual| actual.starts_with(reason)), "{about}: {name}: {:?}", entry.inactive),
+                }
+                assert_eq!(active_packages(&index, entry.layer).any(|active| active.name == *name), reason.is_null(), "{about}: {name}");
+                if let Some(version) = case["versions"].get(name) {
+                    assert_eq!(entry.manifest.as_ref().unwrap().version, version.as_str().unwrap(), "{about}: {name}");
+                }
+            }
+        }
+    }
 }

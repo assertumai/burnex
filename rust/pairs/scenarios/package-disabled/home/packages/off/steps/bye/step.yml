@@ -1,0 +1,5 @@
+version: 1
+kind: step
+name: bye
+description: Печатает имя пакета
+file: ./go.sh

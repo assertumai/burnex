@@ -33,7 +33,7 @@ impl Kernel {
         Ok(integration)
     }
 
-    fn change_connections<T>(&self, change: impl FnOnce(&mut ConnectionsFile) -> Result<T>) -> Result<T> {
+    pub(crate) fn change_connections<T>(&self, change: impl FnOnce(&mut ConnectionsFile) -> Result<T>) -> Result<T> {
         with_lock(&self.paths.kernel_dir(), "connections", || {
             let mut file = self.connections()?;
             let result = change(&mut file)?;
@@ -48,6 +48,7 @@ impl Kernel {
     /// Если проверка связи не проходит, ничего не остаётся: ни записи в файле, ни нового токена в хранилище.
     pub async fn connect(&self, package: &str, token: TokenInput, check: bool) -> Result<String> {
         let integration = self.integration(package)?;
+        let key = find(&self.snapshot()?, package)?.package.key().to_string();
         let name = integration.service.clone();
         let existing = self.connections()?.connections.remove(&name);
         let own = TokenSource::Keychain { service: format!("burnex-{name}"), account: name.clone() };
@@ -71,8 +72,8 @@ impl Kernel {
         self.forget_tokens();
 
         let mut packages = existing.map(|connection| connection.packages).unwrap_or_default();
-        if !packages.iter().any(|known| known == package) {
-            packages.push(package.to_string());
+        if !packages.contains(&key) {
+            packages.push(key);
         }
         let connection = Connection { auth: integration.auth, token: source, approved_hosts: integration.hosts.clone(), check: integration.check.clone(), packages };
 
@@ -130,16 +131,20 @@ impl Kernel {
 
     /// Дать пакету подключение или забрать его. Пакет должен просить его в манифесте.
     pub fn grant(&self, name: &str, package: &str, allow: bool) -> Result<()> {
+        // Подключение выдаётся пакету этой области: одноимённый пакет другого проекта его не получает.
+        let snapshot = self.snapshot()?;
+        let entry = find(&snapshot, package);
         if allow {
-            let snapshot = self.snapshot()?;
-            let asked = find(&snapshot, package)?.package.manifest.permissions.connections.iter().any(|asked| asked == name);
+            let asked = entry.as_ref().is_ok_and(|entry| entry.package.manifest.permissions.connections.iter().any(|asked| asked == name));
+            entry.as_ref().map_err(|error| anyhow!("{error:#}"))?;
             ensure!(asked, "пакет «{package}» не просит подключение «{name}» в манифесте");
         }
+        let key = entry.map_or(package, |entry| entry.package.key());
         self.change_connections(|file| {
             let connection = file.connections.get_mut(name).ok_or_else(|| anyhow!("нет подключения «{name}»"))?;
-            connection.packages.retain(|known| known != package);
+            connection.packages.retain(|known| known != key);
             if allow {
-                connection.packages.push(package.to_string());
+                connection.packages.push(key.to_string());
             }
             Ok(())
         })
@@ -212,7 +217,7 @@ mod tests {
     async fn fetch(bench: &Bench, dir: &Path) -> Result<HttpResponse, String> {
         let manifest = PackageManifest::parse(MANIFEST, "gh").unwrap();
         let request = HttpRequest { method: "GET".into(), url: "https://api.github.com/user".into(), headers: vec![], body: None };
-        bench.kernel.fetch(&Caller { manifest: &manifest, dir: Some(dir), chain: &[] }, "github", request).await
+        bench.kernel.fetch(&Caller { manifest: &manifest, key: "gh", dir: Some(dir), chain: &[] }, "github", request).await
     }
 
     #[tokio::test]

@@ -197,6 +197,10 @@ function resolvePackagePipeline(cwd: string, packageName: string, pipelineName: 
     });
   }
 
+  if ('inactive' in found) {
+    throw new BurnexError(`Пакет ${packageName} ${found.inactive}`, { hint: `Цель ${address} — пайплайн этого пакета` });
+  }
+
   const file = packagePipelineFile(found.entry.dir, pipelineName);
   if (file === undefined) {
     const names = listPackagePipelineNames(found.entry.dir);

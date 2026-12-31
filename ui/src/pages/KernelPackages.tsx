@@ -32,6 +32,15 @@ export function permissionsText(permissions: KernelPermissions): string {
   return parts.length === 0 ? 'nothing: no network, no files, no other packages' : parts.join('; ');
 }
 
+/** Пакет ждёт согласия на код вне песочницы: одной кнопки прав ему мало. */
+function untrusted(pack: KernelPackage): boolean {
+  return pack.native.length > 0;
+}
+
+export function nativeText(native: readonly string[]): string {
+  return `runs outside the sandbox with your rights: ${native.join(', ')}`;
+}
+
 export function KernelPackagesTable({
   packages,
   busy,
@@ -43,6 +52,9 @@ export function KernelPackagesTable({
   readonly onEnable: (pack: KernelPackage) => void;
   readonly onRemove: (pack: KernelPackage) => void;
 }): JSX.Element {
+  const [trusted, setTrusted] = useState<ReadonlySet<string>>(new Set());
+  const trust = (name: string, agreed: boolean): void =>
+    setTrusted((current) => new Set(agreed ? [...current, name] : [...current].filter((other) => other !== name)));
   return (
     <table className="connections-table">
       <thead>
@@ -68,12 +80,29 @@ export function KernelPackagesTable({
                 <Badge variant={STATE_VARIANT[pack.status.state]}>{pack.status.state}</Badge>
                 {pack.status.reason === undefined ? null : <span className="small"> {pack.status.reason}</span>}
               </td>
-              <td className="small">{pack.code ? permissionsText(pack.permissions) : <span className="dim">no code</span>}</td>
+              <td className="small">
+                {pack.code ? (
+                  `${permissionsText(pack.permissions)}; up to ${Math.ceil(pack.limits.call_ms / 1000)} s and ${pack.limits.memory_mb} MB per call`
+                ) : untrusted(pack) ? null : (
+                  <span className="dim">no code</span>
+                )}
+                {untrusted(pack) ? <div>{nativeText(pack.native)}</div> : null}
+                {untrusted(pack) && waits ? (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={trusted.has(pack.name)}
+                      onChange={(event) => trust(pack.name, event.target.checked)}
+                    />{' '}
+                    I trust this code
+                  </label>
+                ) : null}
+              </td>
               <td>
                 <div className="connections-actions">
                   {waits ? (
-                    <Button size="sm" disabled={busy} onClick={() => onEnable(pack)}>
-                      {pack.code ? 'Allow and enable' : 'Enable'}
+                    <Button size="sm" disabled={busy || (untrusted(pack) && !trusted.has(pack.name))} onClick={() => onEnable(pack)}>
+                      {pack.code || untrusted(pack) ? 'Allow and enable' : 'Enable'}
                     </Button>
                   ) : null}
                   {pack.scope === 'home' || pack.scope === 'added' ? (
@@ -135,8 +164,9 @@ export function KernelPackages(): JSX.Element | null {
       <KernelPackagesTable
         packages={packages}
         busy={busy}
-        // Нажатие и есть согласие: права пакета стоят в той же строке.
-        onEnable={(pack) => act(() => enableKernelPackage(pack.name))}
+        // Нажатие и есть согласие на права из той же строки; код вне песочницы пользователь
+        // подтвердил отметкой, без неё кнопка недоступна.
+        onEnable={(pack) => act(() => enableKernelPackage(pack.name, untrusted(pack)))}
         onRemove={(pack) => act(() => removeKernelPackage(pack.name))}
       />
       <form className="connections-form" onSubmit={install}>

@@ -19,6 +19,7 @@ const github: ConnectionView = {
 };
 
 const noop = (): void => undefined;
+const limits = { call_ms: 30_000, memory_mb: 256 };
 
 describe('экран Connections', () => {
   it('зарегистрирован среди встроенных экранов', () => {
@@ -60,8 +61,9 @@ describe('экран Connections', () => {
     const html = renderToStaticMarkup(
       <KernelPackagesTable
         packages={[
-          { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: { connections: ['github'] } },
-          { name: 'marketplace', version: '0.1.0', description: 'Install', scope: 'builtin', status: { state: 'active' }, code: false, permissions: {} },
+          { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: { connections: ['github'] }, limits, native: [] },
+          { name: 'foreign', version: '1.0.0', description: 'Foreign', scope: 'home', status: { state: 'disabled' }, code: false, permissions: {}, limits, native: ['scripts', 'widgets'] },
+          { name: 'marketplace', version: '0.1.0', description: 'Install', scope: 'builtin', status: { state: 'active' }, code: false, permissions: {}, limits, native: [] },
         ]}
         busy={false}
         onEnable={noop}
@@ -69,8 +71,13 @@ describe('экран Connections', () => {
       />,
     );
     assert.match(html, /network through connections: github/);
-    assert.equal(html.match(/Allow and enable/g)?.length, 1);
-    assert.equal(html.match(/>Remove</g)?.length, 1);
+    assert.match(html, /up to 30 s and 256 MB per call/);
+    assert.equal(html.match(/Allow and enable/g)?.length, 2);
+    assert.equal(html.match(/>Remove</g)?.length, 2);
+    // Код вне песочницы ждёт отдельной отметки: без неё кнопка недоступна.
+    assert.match(html, /runs outside the sandbox with your rights: scripts, widgets/);
+    assert.equal(html.match(/I trust this code/g)?.length, 1);
+    assert.equal(html.match(/disabled=""[^>]*>Allow and enable/g)?.length, 1);
     assert.equal(permissionsText({}), 'nothing: no network, no files, no other packages');
   });
 });

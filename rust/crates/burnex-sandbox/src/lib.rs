@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use burnex_kernel::{Caller, EnableOutcome, HttpRequest, Kernel, PartKind, Snapshot, Status, Verdict};
+use burnex_kernel::{Caller, EnableOutcome, Grant, HttpRequest, Kernel, Package, PartKind, Snapshot, Status, Verdict, key_file};
 use burnex_manifest::PackageManifest;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -40,21 +40,52 @@ const MAX_DEPTH: u32 = 8;
 /// Сколько исходных вызовов исполняется одновременно. Остальные ждут.
 const MAX_CONCURRENT: usize = 64;
 
+/// Сколько частей одного вида может быть у одного экземпляра. Настоящему пакету хватает
+/// единиц; без предела тысячи пустых памятей и таблиц сами занимают память хоста.
+const MAX_PARTS: usize = 64;
+/// Сколько всего записей может быть в таблицах экземпляра.
+const MAX_TABLE_ENTRIES: usize = 100_000;
+
 /// Отказывает пакету в памяти сверх предела и запоминает, что отказ был:
-/// по одной ловушке панику от нехватки памяти не отличить.
+/// по одной ловушке панику от нехватки памяти не отличить. Предел общий на вызов:
+/// памяти компонента складываются, сколько бы их ни было.
 struct MemoryLimit {
     max_bytes: usize,
+    used: usize,
+    tables: usize,
     hit: bool,
 }
 
 impl ResourceLimiter for MemoryLimit {
-    fn memory_growing(&mut self, _current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
-        self.hit |= desired > self.max_bytes;
-        Ok(desired <= self.max_bytes)
+    fn memory_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        let used = self.used.saturating_add(desired.saturating_sub(current));
+        if used > self.max_bytes {
+            self.hit = true;
+            return Ok(false);
+        }
+        self.used = used;
+        Ok(true)
     }
 
-    fn table_growing(&mut self, _current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(desired <= 100_000)
+    fn table_growing(&mut self, current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        let tables = self.tables.saturating_add(desired.saturating_sub(current));
+        if tables > MAX_TABLE_ENTRIES {
+            return Ok(false);
+        }
+        self.tables = tables;
+        Ok(true)
+    }
+
+    fn instances(&self) -> usize {
+        MAX_PARTS
+    }
+
+    fn tables(&self) -> usize {
+        MAX_PARTS
+    }
+
+    fn memories(&self) -> usize {
+        MAX_PARTS
     }
 }
 
@@ -71,7 +102,13 @@ struct Call {
     /// Срок на всю цепочку: вложенный вызов не живёт дольше исходного.
     deadline: Instant,
     depth: u32,
+    /// Пакеты, до которых цепочка может дойти, — в версиях на её начало. Замена или
+    /// отключение посреди цепочки начатый вызов не обрывает: новое увидит следующий.
+    suppliers: Arc<Suppliers>,
 }
+
+/// Пакет цепочки либо причина, по которой он не загрузился.
+type Suppliers = HashMap<String, Result<Arc<Compiled>, String>>;
 
 struct State {
     ctx: WasiCtx,
@@ -90,7 +127,7 @@ impl WasiView for State {
 impl http::Host for State {
     async fn fetch(&mut self, connection: String, req: http::Request) -> Result<http::Response, String> {
         let request = HttpRequest { method: req.method, url: req.url, headers: req.headers, body: req.body };
-        let caller = Caller { manifest: &self.call.manifest, dir: Some(self.call.dir.as_path()), chain: &self.call.chain };
+        let caller = Caller { manifest: &self.call.manifest, key: &self.call.key, dir: Some(self.call.dir.as_path()), chain: &self.call.chain };
         let response = self.inner.kernel.fetch(&caller, &connection, request).await?;
         Ok(http::Response { status: response.status, headers: response.headers, body: response.body })
     }
@@ -146,6 +183,8 @@ struct Compiled {
     key: Arc<str>,
     pre: InstancePre<State>,
     stamp: Stamp,
+    /// Согласие, под которым код загружен.
+    consent: Option<String>,
     imports: Vec<Import>,
     /// Функции библиотек пакета: интерфейс, имя и подпись.
     exports: BTreeMap<(String, String), String>,
@@ -153,8 +192,21 @@ struct Compiled {
 
 struct Slot {
     current: Arc<Compiled>,
-    /// Файл, который не удалось загрузить на замену: повторно его не пробуем.
-    rejected: Option<Stamp>,
+    /// Состояние пакетов, в котором замена не загрузилась. Пока оно то же, повтор даст то же;
+    /// изменился любой пакет — замена пробуется снова: ей могло не хватать соседа.
+    rejected: Option<World>,
+}
+
+/// Файлы компонентов всех работающих пакетов.
+type World = Vec<(String, Option<Stamp>)>;
+
+fn stamp_of(file: &std::path::Path) -> Option<Stamp> {
+    std::fs::metadata(file).and_then(|meta| Ok((meta.modified()?, meta.len()))).ok()
+}
+
+fn world(snapshot: &Snapshot) -> World {
+    let active = snapshot.entries.values().filter(|entry| entry.status == Status::Active);
+    active.filter_map(|entry| Some((entry.package.name().to_string(), stamp_of(&entry.package.dir.as_ref()?.join(entry.package.manifest.wasm.as_ref()?))))).collect()
 }
 
 struct Inner {
@@ -198,7 +250,7 @@ impl Sandbox {
 
     /// Включить пакет. Пакет с кодом при включении проверяется: компонент компилируется,
     /// импорты связываются, типы библиотек сверяются. Не прошёл проверку — остаётся отключённым.
-    pub fn enable(&self, name: &str, grant: bool) -> Result<EnableOutcome> {
+    pub fn enable(&self, name: &str, grant: Grant) -> Result<EnableOutcome> {
         let kernel = &self.inner.kernel;
         let outcome = kernel.enable(name, grant)?;
         let has_code = kernel.snapshot()?.entries.get(name).is_some_and(|entry| entry.package.manifest.has_code());
@@ -234,8 +286,9 @@ impl Sandbox {
         let _permit = self.inner.permits.acquire().await.context("песочница остановлена")?;
         let snapshot = self.inner.kernel.snapshot()?;
         let compiled = self.inner.compiled(package, &snapshot)?;
+        let suppliers = Arc::new(self.inner.suppliers(&compiled, &snapshot));
         let limit = Duration::from_millis(compiled.manifest.limits.call_ms);
-        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0 };
+        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0, suppliers };
         let mut store = self.inner.store(&compiled, call.clone());
         let work = async {
             let instance = compiled.pre.instantiate_async(&mut store).await?;
@@ -263,7 +316,7 @@ impl Inner {
             }
             Box::pin(async move { implicit_bind })
         });
-        let memory = MemoryLimit { max_bytes: compiled.manifest.limits.memory_mb as usize * 1024 * 1024, hit: false };
+        let memory = MemoryLimit { max_bytes: compiled.manifest.limits.memory_mb as usize * 1024 * 1024, used: 0, tables: 0, hit: false };
         let state = State { ctx: builder.build(), table: ResourceTable::new(), memory, call, inner: self.clone() };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.memory);
@@ -309,7 +362,32 @@ impl Inner {
     /// подхватывается без перезапуска. Идущие вызовы заканчиваются на старой версии.
     fn compiled(self: &Arc<Self>, name: &str, snapshot: &Snapshot) -> Result<Arc<Compiled>> {
         let _loading = self.loading.lock().unwrap();
+        // Загруженное под прежним согласием, у отключённого и удалённого пакета больше не нужно:
+        // иначе одноимённый пакет или новые права достались бы старому коду.
+        self.slots.lock().unwrap().retain(|name, slot| {
+            snapshot.entries.get(name).is_some_and(|entry| entry.status == Status::Active && *entry.package.key() == *slot.current.key && entry.package.consent == slot.current.consent)
+        });
         self.ensure(name, snapshot)
+    }
+
+    /// Все пакеты, до которых вызов может дойти по разрешённым библиотекам.
+    fn suppliers(self: &Arc<Self>, first: &Arc<Compiled>, snapshot: &Snapshot) -> Suppliers {
+        let mut found = Suppliers::new();
+        let mut queue = vec![first.clone()];
+        while let Some(package) = queue.pop() {
+            for import in package.imports.iter().filter(|import| package.manifest.permissions.packages.contains(&import.target)) {
+                let supplier = found.entry(import.target.clone()).or_insert_with(|| {
+                    let loaded = self.compiled(&import.target, snapshot).map_err(|error| format!("{error:#}"));
+                    queue.extend(loaded.clone().ok());
+                    loaded
+                });
+                // Прежняя версия, оставленная вместо сломанной новой, могла разойтись с соседом.
+                if let Err(error) = supplier.as_ref().map_or(Ok(()), |ready| check_import(&package.manifest.name, import, ready)) {
+                    *supplier = Err(format!("{error:#}"));
+                }
+            }
+        }
+        found
     }
 
     fn ensure(self: &Arc<Self>, name: &str, snapshot: &Snapshot) -> Result<Arc<Compiled>> {
@@ -320,24 +398,24 @@ impl Inner {
         let file = dir.join(wasm);
         let previous = {
             let slots = self.slots.lock().unwrap();
-            slots.get(name).map(|slot| (slot.current.clone(), slot.rejected))
+            slots.get(name).map(|slot| (slot.current.clone(), slot.rejected.clone()))
         };
-        let stamp = match std::fs::metadata(&file).and_then(|meta| Ok((meta.modified()?, meta.len()))) {
-            Ok(stamp) => stamp,
+        let stamp = match (stamp_of(&file), &previous) {
+            (Some(stamp), _) => stamp,
             // Файл пропал посреди пересборки: работаем на загруженной версии.
-            Err(_) if previous.is_some() => return Ok(previous.unwrap().0),
-            Err(_) => bail!("пакет «{name}» не собран: нет файла {}", file.display()),
+            (None, Some((current, _))) => return Ok(current.clone()),
+            (None, None) => bail!("пакет «{name}» не собран: нет файла {}", file.display()),
         };
         if let Some((current, rejected)) = &previous {
             let manifest_same = *current.manifest == package.manifest;
-            if (current.stamp == stamp && manifest_same) || *rejected == Some(stamp) {
+            if (current.stamp == stamp && manifest_same) || rejected.as_ref().is_some_and(|rejected| *rejected == world(snapshot)) {
                 return Ok(current.clone());
             }
         }
 
         let version = package.version();
-        let built = self.build(name, package.key(), dir, &file, stamp, Arc::new(package.manifest.clone()), snapshot).and_then(|fresh| {
-            self.check_dependents(name, &fresh)?;
+        let built = self.build(package, dir, &file, stamp, snapshot).and_then(|fresh| {
+            self.check_dependents(name, &fresh, snapshot)?;
             Ok(fresh)
         });
         match (built, previous) {
@@ -351,7 +429,7 @@ impl Inner {
             }
             // Новая версия не загрузилась: старая остаётся работать.
             (Err(error), Some((current, _))) => {
-                self.slots.lock().unwrap().insert(name.to_string(), Slot { current: current.clone(), rejected: Some(stamp) });
+                self.slots.lock().unwrap().insert(name.to_string(), Slot { current: current.clone(), rejected: Some(world(snapshot)) });
                 self.kernel.access.record(name, &version, &[], "load", "замена версии", Verdict::Failed, &format!("{error:#}"));
                 Ok(current)
             }
@@ -360,9 +438,13 @@ impl Inner {
     }
 
     /// Замена версии не должна сломать тех, кто уже пользуется библиотекой пакета.
-    fn check_dependents(&self, name: &str, fresh: &Compiled) -> Result<()> {
+    /// Зависимый, чей файл на диске тоже заменён, не в счёт: он загрузится следом и сверится сам.
+    /// Иначе обновление пары, где изменился тип функции, не прошло бы ни с какой стороны.
+    fn check_dependents(&self, name: &str, fresh: &Compiled, snapshot: &Snapshot) -> Result<()> {
         let slots = self.slots.lock().unwrap();
-        for (dependent, slot) in slots.iter() {
+        let on_disk = world(snapshot);
+        let unchanged = |dependent: &String, slot: &Slot| on_disk.iter().any(|(name, stamp)| name == dependent && *stamp == Some(slot.current.stamp));
+        for (dependent, slot) in slots.iter().filter(|(dependent, slot)| unchanged(dependent, slot)) {
             for import in slot.current.imports.iter().filter(|import| import.target == name) {
                 check_import(dependent, import, fresh)?;
             }
@@ -370,8 +452,8 @@ impl Inner {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build(self: &Arc<Self>, name: &str, key: &str, dir: &std::path::Path, file: &std::path::Path, stamp: Stamp, manifest: Arc<PackageManifest>, snapshot: &Snapshot) -> Result<Compiled> {
+    fn build(self: &Arc<Self>, package: &Package, dir: &std::path::Path, file: &std::path::Path, stamp: Stamp, snapshot: &Snapshot) -> Result<Compiled> {
+        let (name, key, manifest) = (package.name(), package.key(), Arc::new(package.manifest.clone()));
         let component = self.component(key, file).with_context(|| format!("пакет «{name}» не загружен"))?;
         let mut linker: Linker<State> = Linker::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| anyhow!("{error}"))?;
@@ -420,7 +502,7 @@ impl Inner {
                 }
             }
         }
-        Ok(Compiled { manifest, dir: Arc::new(dir.to_path_buf()), key: Arc::from(key), pre, stamp, imports, exports })
+        Ok(Compiled { manifest, dir: Arc::new(dir.to_path_buf()), key: Arc::from(key), pre, stamp, consent: package.consent.clone(), imports, exports })
     }
 
     /// Компонент пакета. Скомпилированный вид лежит в домашнем каталоге и берётся оттуда,
@@ -429,7 +511,7 @@ impl Inner {
         let bytes = std::fs::read(file).with_context(|| format!("не прочитан {}", file.display()))?;
         let digest: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
         let cache = self.kernel.paths.cache_dir();
-        let base = key.replace('/', "-");
+        let base = key_file(key);
         let (ready, mark): (PathBuf, PathBuf) = (cache.join(format!("{base}.cwasm")), cache.join(format!("{base}.sha256")));
         if std::fs::read_to_string(&mark).is_ok_and(|saved| saved == digest) {
             // Файл записан этим же ядром в домашний каталог пользователя; чужой или устаревший движок отклонит сам.
@@ -478,17 +560,18 @@ async fn call_package(inner: Weak<Inner>, caller: Call, target: String, interfac
         record(Verdict::Denied, &reason);
         bail!(reason);
     }
-    let compiled = match inner.kernel.snapshot().and_then(|snapshot| inner.compiled(&target, &snapshot)) {
-        Ok(compiled) => compiled,
-        Err(error) => {
-            record(Verdict::Failed, &format!("{error:#}"));
-            return Err(error);
+    let compiled = match caller.suppliers.get(&target) {
+        Some(Ok(compiled)) => compiled.clone(),
+        problem => {
+            let reason = problem.and_then(|problem| problem.as_ref().err()).cloned().unwrap_or_else(|| format!("пакет «{target}» не загружен"));
+            record(Verdict::Failed, &reason);
+            bail!(reason);
         }
     };
     record(Verdict::Allowed, "");
     let own = Instant::now() + Duration::from_millis(compiled.manifest.limits.call_ms);
     let mut chain = caller.chain.clone();
     chain.push(from.name.clone());
-    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1 };
+    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1, suppliers: caller.suppliers.clone() };
     inner.call_export(compiled, call, &interface, &function, params, results).await
 }

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
-import { describeConflict, listPackagePipelineNames, type PackageEntry, type PackageIndex, type PackageLayer, type ResourceKind } from './index.js';
+import { describeConflict, isActivePackage, listPackagePipelineNames, type PackageEntry, type PackageIndex, type PackageLayer, type ResourceKind } from './index.js';
 import { describePackageFailure, type PackageNeeds } from './manifest.js';
 
 /**
@@ -12,14 +12,15 @@ import { describePackageFailure, type PackageNeeds } from './manifest.js';
  * `GET /api/packages` витрины — им негде разойтись.
  */
 
-export type PackageStatus = 'ok' | 'broken' | 'shadowed';
+/** `inactive` — пакет исправен, но выключен ядром: отключён, ждёт согласия либо ему не хватает другого пакета. */
+export type PackageStatus = 'ok' | 'broken' | 'shadowed' | 'inactive';
 
 export interface PackageSummary {
   readonly name: string;
   readonly layer: PackageLayer;
   readonly dir: string;
   readonly status: PackageStatus;
-  /** Причина поломки; только при `status: 'broken'`. */
+  /** Причина; только при `status: 'broken'` и `'inactive'`. */
   readonly reason?: string;
   /** Слой пакета, затенившего этот; только при `status: 'shadowed'`. */
   readonly shadowedBy?: PackageLayer;
@@ -128,7 +129,7 @@ function unmetNeeds(
   if (needs === undefined) return undefined;
 
   const active = new Set(
-    index.packages.filter((candidate) => candidate.manifest !== undefined && candidate.shadowedBy === undefined).map((candidate) => candidate.name),
+    index.packages.filter(isActivePackage).map((candidate) => candidate.name),
   );
   const missing: Partial<Record<keyof PackageNeeds, readonly string[]>> = {
     ...(needs.packages.some((name) => !active.has(name))
@@ -148,7 +149,7 @@ function unmetNeeds(
 export function summarizePackages(index: PackageIndex, context: NeedsContext = {}): readonly PackageSummary[] {
   return index.packages.map((entry): PackageSummary => {
     const status: PackageStatus =
-      entry.shadowedBy !== undefined ? 'shadowed' : entry.failure !== undefined ? 'broken' : 'ok';
+      entry.shadowedBy !== undefined ? 'shadowed' : entry.failure !== undefined ? 'broken' : entry.inactive !== undefined ? 'inactive' : 'ok';
     const unmet = unmetNeeds(entry, index, context);
     const contents = packageContents(entry.dir);
     return {
@@ -157,6 +158,7 @@ export function summarizePackages(index: PackageIndex, context: NeedsContext = {
       dir: entry.dir,
       status,
       ...(status === 'broken' && entry.failure !== undefined ? { reason: describePackageFailure(entry.failure) } : {}),
+      ...(status === 'inactive' && entry.inactive !== undefined ? { reason: entry.inactive } : {}),
       ...(entry.shadowedBy === undefined ? {} : { shadowedBy: entry.shadowedBy }),
       ...(entry.manifest === undefined
         ? {}

@@ -10,8 +10,13 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Проект, чей кабинет и есть домашний каталог, проектом не считается: иначе одни и те же
+    /// пакеты получили бы два ключа состояния.
     pub fn new(home: impl Into<PathBuf>, project: Option<PathBuf>) -> Self {
-        Self { home: home.into(), project }
+        let home = home.into();
+        let same = |left: &Path, right: &Path| left == right || matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right);
+        let project = project.filter(|root| !same(&cabinet(root), &home));
+        Self { home, project }
     }
 
     /// Пакеты пользователя.
@@ -21,7 +26,7 @@ impl Paths {
 
     /// Пакеты проекта: `<проект>/.burnex/packages`.
     pub fn project_packages(&self) -> Option<PathBuf> {
-        self.project.as_ref().map(|root| root.join(".burnex").join("packages"))
+        self.project.as_ref().map(|root| cabinet(root).join("packages"))
     }
 
     /// Ключ проекта: первые 12 знаков sha256 от настоящего пути, как у каталога прогонов.
@@ -56,8 +61,20 @@ impl Paths {
 
     /// Ближайшая папка вверх от `start`, в которой есть `.burnex`. Домашний каталог проектом не считается.
     pub fn find_project(start: &Path, home: &Path) -> Option<PathBuf> {
-        start.ancestors().find(|dir| dir.join(".burnex").is_dir() && dir.join(".burnex") != home).map(Path::to_path_buf)
+        start.ancestors().find(|dir| cabinet(dir).is_dir() && cabinet(dir) != home).map(Path::to_path_buf)
     }
+}
+
+/// Кабинет проекта: `.burnex`, а у проекта, который его ещё не переименовал, — `.stepcast`.
+fn cabinet(root: &Path) -> PathBuf {
+    let (current, legacy) = (root.join(".burnex"), root.join(".stepcast"));
+    if !current.exists() && legacy.exists() { legacy } else { current }
+}
+
+/// Имя файла по ключу пакета. Знак вне имён пакетов: файл пакета проекта `<проект>/<имя>`
+/// не совпадёт с файлом домашнего пакета, названного похоже.
+pub fn key_file(package_key: &str) -> String {
+    package_key.replace('/', "@")
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

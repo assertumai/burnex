@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use burnex_kernel::{Builtin, Kernel, Status};
-use burnex_manifest::PackageManifest;
+use burnex_kernel::{Builtin, Grant, Kernel, Status};
+use burnex_manifest::{MARKETPLACE, PackageManifest, shipped_package};
 use burnex_marketplace::Source;
 
 const HELP: &str = "\
@@ -23,6 +23,7 @@ burnex install <источник> [флаги]
 --ref <ветка|тег>       Ветка или тег git
 --path <папка>          Папка пакета внутри источника
 --yes                   Согласиться на права пакета без вопроса
+--allow-native          Доверять коду пакета вне песочницы: шагам, скриптам, плагинам, виджетам
 
 Установка код пакета не запускает. Пакет с кодом включается после согласия на его права.
 ";
@@ -31,15 +32,7 @@ pub struct Marketplace;
 
 impl Builtin for Marketplace {
     fn manifest(&self) -> PackageManifest {
-        serde_json::from_value(serde_json::json!({
-            "version": 2,
-            "kind": "package",
-            "name": "marketplace",
-            "description": "Установка пакетов из папки, git, архива и каталога",
-            "package_version": env!("CARGO_PKG_VERSION"),
-            "commands": { "install": "Поставить или обновить пакет: burnex install --help" },
-        }))
-        .expect("манифест встроенного пакета")
+        shipped_package(MARKETPLACE)
     }
 
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
@@ -51,7 +44,7 @@ impl Builtin for Marketplace {
 }
 
 fn install(kernel: &Arc<Kernel>, args: &[String]) -> Result<i32> {
-    let (mut source, mut catalog, mut yes) = (Source::default(), None, false);
+    let (mut source, mut catalog, mut grant) = (Source::default(), None, Grant::default());
     let mut rest = args.iter().map(String::as_str);
     while let Some(word) = rest.next() {
         let mut value = |flag: &str| rest.next().map(str::to_string).with_context(|| format!("после {flag} нужно значение"));
@@ -60,7 +53,8 @@ fn install(kernel: &Arc<Kernel>, args: &[String]) -> Result<i32> {
                 print!("{HELP}");
                 return Ok(0);
             }
-            "--yes" => yes = true,
+            "--yes" => grant.permissions = true,
+            "--allow-native" => grant.native = true,
             "--catalog" => catalog = Some(value(word)?),
             "--sha256" => source.sha256 = Some(value(word)?),
             "--ref" => source.reference = Some(value(word)?),
@@ -95,5 +89,5 @@ fn install(kernel: &Arc<Kernel>, args: &[String]) -> Result<i32> {
         println!("Пакет отключён. Включить: burnex package enable {}", done.name);
         return Ok(0);
     }
-    crate::enable(kernel, &done.name, yes)
+    crate::enable(kernel, &done.name, grant)
 }

@@ -7,7 +7,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use burnex_manifest::PackageManifest;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
+use crate::paths::{hex, key_file};
 use crate::registry::{Kernel, Scope, Status, find};
 use crate::state;
 
@@ -47,6 +50,64 @@ fn copy_package(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Файл отметки в папке пакета. Лежит вместе с пакетом, поэтому встаёт на место тем же
+/// переименованием, что и его код: окна, в котором чужой код считается своим, нет.
+const MARK_FILE: &str = ".burnex-install.json";
+
+/// Папки пакета, код которых исполняется вне песочницы: в шагах прогона, в процессе движка
+/// или в странице интерфейса.
+const NATIVE_DIRS: [&str; 5] = ["pipelines", "plugins", "scripts", "steps", "widgets"];
+
+/// Отметка пакета из внешнего источника.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct InstallMark {
+    /// Какие из папок с кодом вне песочницы пакет принёс.
+    pub native: Vec<String>,
+    /// Отпечаток их содержимого: другой код — новое согласие.
+    pub digest: String,
+}
+
+/// Отметка пакета; повреждённая считается чужим кодом, на который согласия нет.
+pub(crate) fn read_mark(dir: &Path) -> Option<InstallMark> {
+    let text = match fs::read_to_string(dir.join(MARK_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => String::new(),
+    };
+    Some(serde_json::from_str(&text).unwrap_or_else(|_| InstallMark { native: NATIVE_DIRS.map(str::to_string).to_vec(), digest: "повреждена".to_string() }))
+}
+
+fn mark_of(dir: &Path) -> Result<InstallMark> {
+    fn walk(root: &Path, dir: &Path, hasher: &mut Sha256) -> Result<bool> {
+        let mut entries = fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort();
+        let mut found = false;
+        for path in entries {
+            if path.is_dir() {
+                found |= walk(root, &path, hasher)?;
+                continue;
+            }
+            let name = path.strip_prefix(root).expect("файл внутри пакета").to_string_lossy().into_owned();
+            let content = fs::read(&path)?;
+            for part in [name.as_bytes(), &content] {
+                hasher.update((part.len() as u64).to_le_bytes());
+                hasher.update(part);
+            }
+            found = true;
+        }
+        Ok(found)
+    }
+    let mut hasher = Sha256::new();
+    let mut native = Vec::new();
+    for name in NATIVE_DIRS {
+        let part = dir.join(name);
+        if part.is_dir() && walk(dir, &part, &mut hasher)? {
+            native.push(name.to_string());
+        }
+    }
+    Ok(InstallMark { native, digest: hex(&hasher.finalize()) })
+}
+
 impl Kernel {
     /// Поставить пакет из подготовленной папки в домашний слой.
     /// Прежняя версия заменяется целиком; согласие на прежние права остаётся,
@@ -70,6 +131,7 @@ impl Kernel {
                 fs::create_dir_all(copy.parent().expect("папка компонента"))?;
                 fs::copy(&built, &copy)?;
             }
+            fs::write(fresh.join(MARK_FILE), serde_json::to_string(&mark_of(&fresh)?)?)?;
             Ok(())
         };
         if let Err(error) = staging() {
@@ -107,6 +169,32 @@ impl Kernel {
         Ok(Installed { name, version: manifest.package_version.to_string(), previous, status })
     }
 
+    /// Замена версии — два переименования. Процесс, снятый между ними, оставил прежнюю
+    /// версию под служебным именем: она возвращается на место.
+    pub(crate) fn recover_installs(&self) {
+        let packages = self.paths.home_packages();
+        let stranded = || -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+            let entries = fs::read_dir(&packages).into_iter().flatten().flatten();
+            entries
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let target = packages.join(name.strip_prefix('.')?.strip_suffix(".old")?);
+                    (!target.exists()).then(|| (entry.path(), target))
+                })
+                .collect()
+        };
+        if stranded().is_empty() {
+            return;
+        }
+        // Под замком: папка без замены на месте бывает и посреди идущей установки.
+        let _ = state::update(&self.paths, |_| {
+            for (old, target) in stranded() {
+                fs::rename(old, target)?;
+            }
+            Ok(())
+        });
+    }
+
     /// Удалить пакет: папку и его данные. Подключения остаются: они принадлежат пользователю.
     pub fn remove(&self, name: &str, confirmed: bool) -> Result<RemoveOutcome> {
         let decided = state::update(&self.paths, |state| {
@@ -133,15 +221,22 @@ impl Kernel {
         if let Some(dir) = dir {
             fs::remove_dir_all(&dir).with_context(|| format!("не удалена папка {}", dir.display()))?;
         }
+        // Выданное подключение не достанется другому пакету с тем же именем.
+        if self.paths.connections_file().exists() {
+            self.change_connections(|file| {
+                file.connections.values_mut().for_each(|connection| connection.packages.retain(|known| *known != key));
+                Ok(())
+            })?;
+        }
         self.forget_data(&key);
         Ok(RemoveOutcome::Removed)
     }
 
     /// Данные пакета: хранилище, журнал, кеш компиляции.
     fn forget_data(&self, key: &str) {
-        let base = key.replace('/', "-");
+        let base = key_file(key);
         let kernel = self.paths.kernel_dir();
-        for file in [kernel.join("store").join(format!("{base}.json")), kernel.join("logs").join(format!("{base}.log")), self.paths.cache_dir().join(format!("{base}.cwasm")), self.paths.cache_dir().join(format!("{base}.sha256"))] {
+        for file in [kernel.join("store").join(format!("{base}.json")), kernel.join("logs").join(format!("{base}.log")), kernel.join("logs").join(format!("{base}.old")), self.paths.cache_dir().join(format!("{base}.cwasm")), self.paths.cache_dir().join(format!("{base}.sha256"))] {
             let _ = fs::remove_file(file);
         }
     }
@@ -154,7 +249,7 @@ mod tests {
 
     use super::RemoveOutcome;
     use crate::paths::Paths;
-    use crate::registry::{EnableOutcome, Kernel, Status};
+    use crate::registry::{EnableOutcome, Grant, Kernel, Status};
 
     fn source(root: &Path, version: &str, connections: &str) -> std::path::PathBuf {
         let dir = root.join(format!("src-{version}"));
@@ -180,9 +275,9 @@ mod tests {
         assert_eq!((first.name.as_str(), first.version.as_str(), first.previous.as_deref(), &first.status), ("tool", "0.1.0", None, &Status::Disabled));
         assert_eq!(fs::read_to_string(placed.join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.1.0");
         assert!(!placed.join(".git").exists() && !placed.join("target/мусор-сборки").exists());
-        let EnableOutcome::NeedsConsent(asked) = kernel.enable("tool", false).unwrap() else { panic!("ожидался запрос прав") };
-        assert_eq!(asked.connections, ["github"]);
-        assert_eq!(kernel.enable("tool", true).unwrap(), EnableOutcome::Enabled(Status::Active));
+        let EnableOutcome::NeedsConsent(asked) = kernel.enable("tool", Grant::default()).unwrap() else { panic!("ожидался запрос прав") };
+        assert_eq!(asked.permissions.connections, ["github"]);
+        assert_eq!(kernel.enable("tool", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
         kernel.store_set("tool", "ключ", Some("значение")).unwrap();
 
         // Обновление с теми же правами: пакет продолжает работать.
@@ -202,6 +297,64 @@ mod tests {
         assert!(kernel.snapshot().unwrap().entries.is_empty());
         let again = kernel.install(&source(work.path(), "0.2.0", "github, jira")).unwrap();
         assert_eq!(again.status, Status::Disabled, "согласие удалённого пакета не возвращается");
+    }
+
+    /// Части вне песочницы у чужого пакета ждут отдельного согласия, у своего — работают сразу.
+    #[test]
+    fn foreign_code_outside_the_sandbox_waits_for_its_own_consent() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        let place = |root: &Path, script: &str| {
+            let dir = root.join("helper");
+            fs::create_dir_all(dir.join("scripts")).unwrap();
+            fs::write(dir.join("package.yml"), "version: 1\nkind: package\nname: helper\ndescription: Пример\npackage_version: 1.0.0\n").unwrap();
+            fs::write(dir.join("scripts/go.sh"), script).unwrap();
+            dir
+        };
+        // Пакет, который пользователь пишет сам.
+        let own = place(&home.path().join("packages"), "echo свой");
+        assert_eq!(kernel.snapshot().unwrap().entries["helper"].status, Status::Active);
+        fs::remove_dir_all(own).unwrap();
+
+        let source = place(work.path(), "echo раз");
+        assert_eq!(kernel.install(&source).unwrap().status, Status::Disabled);
+        let EnableOutcome::NeedsConsent(asked) = kernel.enable("helper", Grant { permissions: true, native: false }).unwrap() else { panic!("права песочницы чужой код не разрешают") };
+        assert_eq!(asked.native, ["scripts"]);
+        assert_eq!(kernel.enable("helper", Grant { permissions: false, native: true }).unwrap(), EnableOutcome::Enabled(Status::Active));
+
+        // То же содержимое — согласие в силе, другое — нужно новое.
+        assert_eq!(kernel.install(&source).unwrap().status, Status::Active);
+        place(work.path(), "echo два");
+        assert_eq!(kernel.install(&source).unwrap().status, Status::NeedsConsent);
+        // Отметка источника испорчена: пакет не становится своим.
+        fs::write(home.path().join("packages/helper/.burnex-install.json"), "{").unwrap();
+        assert_eq!(kernel.snapshot().unwrap().entries["helper"].status, Status::NeedsConsent);
+    }
+
+    #[test]
+    fn package_without_native_parts_needs_no_consent() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().join("board");
+        fs::create_dir_all(dir.join("dashboards")).unwrap();
+        fs::write(dir.join("dashboards/main.yml"), "cells: []\n").unwrap();
+        fs::write(dir.join("package.yml"), "version: 1\nkind: package\nname: board\ndescription: Пример\npackage_version: 1.0.0\n").unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        assert_eq!(kernel.install(&dir).unwrap().status, Status::Active);
+    }
+
+    #[test]
+    fn interrupted_replacement_returns_the_previous_version() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        kernel.install(&source(work.path(), "0.1.0", "github")).unwrap();
+        let packages = home.path().join("packages");
+        fs::rename(packages.join("tool"), packages.join(".tool.old")).unwrap();
+        let again = Kernel::new(Paths::new(home.path(), None), vec![]).snapshot().unwrap();
+        assert_eq!(again.entries["tool"].package.version(), "0.1.0");
+        assert!(again.broken.is_empty(), "служебная папка — не пакет");
     }
 
     #[test]

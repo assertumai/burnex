@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use burnex_kernel::{HttpRequest, HttpResponse, Kernel, MockTransport, PartKind, Paths, Transport};
+use burnex_kernel::{Grant, HttpRequest, HttpResponse, Kernel, MockTransport, PartKind, Paths, Transport};
 use burnex_sandbox::{Sandbox, WebRequest};
 
 fn rust_dir() -> PathBuf {
@@ -60,7 +60,7 @@ impl Bench {
         let manifest = manifest.lines().map(|line| if line.starts_with("wasm:") { format!("wasm: {name}.wasm") } else { line.to_string() }).collect::<Vec<_>>().join("\n");
         std::fs::write(target.join("package.yml"), manifest).unwrap();
         self.replace(&name, &wasm(dir, feature));
-        self.kernel.enable(&name, true).unwrap();
+        self.kernel.enable(&name, Grant { permissions: true, native: false }).unwrap();
         self
     }
 
@@ -230,6 +230,101 @@ async fn version_is_replaced_while_calls_are_running() {
     // Битый файл тоже не заменяет работающую версию.
     std::fs::write(bench.home.path().join("packages/versioned/versioned.wasm"), b"not wasm").unwrap();
     assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "two");
+}
+
+fn only_versioned(text: String) -> String {
+    text.replace("packages: [github, versioned]", "packages: [versioned]\n  connections: [slow]")
+}
+
+/// Обе половины пары меняют тип функции: по отдельности несовместимы, вместе — рабочие.
+#[tokio::test(flavor = "multi_thread")]
+async fn incompatible_pair_is_updated_without_a_restart() {
+    let (library, script) = (wasm("fixtures/versioned", Some("broken")), wasm("fixtures/caller", Some("broken")));
+    for library_first in [true, false] {
+        let bench = Bench::new(None, "");
+        bench.install("fixtures/versioned", None, |text| text).install("fixtures/caller", None, only_versioned);
+        assert_eq!(bench.run("caller", "tag", "").await.unwrap(), "caller видит one");
+        let order = if library_first { [("versioned", &library), ("caller", &script)] } else { [("caller", &script), ("versioned", &library)] };
+        bench.replace(order[0].0, order[0].1);
+        assert_eq!(bench.run("caller", "tag", "").await.unwrap(), "caller видит one", "одна половина не принята: работает прежняя пара");
+        bench.replace(order[1].0, order[1].1);
+        assert_eq!(bench.run("caller", "tag", "").await.unwrap(), "caller видит 2");
+        assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "broken");
+    }
+}
+
+/// Отключённый пакет чужую замену не держит.
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_dependent_does_not_hold_an_update() {
+    let bench = Bench::new(None, "");
+    bench.install("fixtures/versioned", None, |text| text).install("fixtures/caller", None, only_versioned);
+    bench.run("caller", "tag", "").await.unwrap();
+    bench.kernel.disable("caller", true).unwrap();
+    bench.replace("versioned", &wasm("fixtures/versioned", Some("broken")));
+    assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "broken");
+}
+
+/// Начатая цепочка заканчивается на том, с чем началась; новая не начинается.
+#[tokio::test(flavor = "multi_thread")]
+async fn chain_survives_disabling_in_the_middle() {
+    let connections = "  slow:\n    approved_hosts: [slow.example.com]\n    packages: [caller]\n";
+    let held = Arc::new(Held::default());
+    let bench = Arc::new(Bench::new(Some(held.clone()), connections));
+    bench.install("fixtures/versioned", None, |text| text).install("fixtures/caller", None, only_versioned);
+    bench.run("caller", "tag", "").await.unwrap();
+    let running = tokio::spawn({
+        let bench = bench.clone();
+        async move { bench.run("caller", "late", "https://slow.example.com/").await }
+    });
+    held.asked.notified().await;
+    bench.kernel.disable("versioned", true).unwrap();
+    assert!(bench.run("caller", "tag", "").await.unwrap_err().contains("отключён"));
+    held.released.notify_one();
+    assert_eq!(running.await.unwrap().unwrap(), "caller видит one");
+}
+
+/// Прежний код не переживает смену согласия: ни сокращение прав, ни удаление пакета.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_code_does_not_outlive_its_consent() {
+    let bench = Bench::new(None, "");
+    let granted = Grant { permissions: true, native: false };
+    bench.install("fixtures/versioned", None, |text| text);
+    assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "one");
+    let folder = bench.home.path().join("packages/versioned");
+    let manifest = std::fs::read_to_string(folder.join("package.yml")).unwrap();
+
+    // Права сократили, новый компонент не загружается: старый код со старыми правами не работает.
+    std::fs::write(folder.join("package.yml"), manifest.replace("connections: [slow]", "connections: []")).unwrap();
+    std::fs::write(folder.join("versioned.wasm"), b"not wasm").unwrap();
+    bench.kernel.enable("versioned", granted).unwrap();
+    assert!(bench.run("versioned", "tag", "").await.unwrap_err().contains("не загружен"));
+
+    // Пакет удалили и поставили одноимённый сломанный.
+    std::fs::write(folder.join("package.yml"), &manifest).unwrap();
+    bench.replace("versioned", &wasm("fixtures/versioned", None));
+    bench.kernel.enable("versioned", granted).unwrap();
+    assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "one");
+    bench.kernel.remove("versioned", true).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("package.yml"), &manifest).unwrap();
+    std::fs::write(folder.join("versioned.wasm"), b"not wasm").unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    bench.kernel.enable("versioned", granted).unwrap();
+    assert!(bench.run("versioned", "tag", "").await.unwrap_err().contains("не загружен"));
+}
+
+/// Предел памяти общий на вызов: несколько памятей, каждая в пределе, вместе его превышают.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_limit_covers_every_memory_of_a_component() {
+    let bench = Bench::new(None, "");
+    bench.install("fixtures/versioned", None, |text| text);
+    let component = |pages: u32, count: usize| format!("(component (core module $m (memory {pages})) {})", "(core instance (instantiate $m))".repeat(count));
+    let file = bench.home.path().join("packages/versioned/versioned.wasm");
+    for (text, expected) in [(component(640, 3), "превышен предел памяти 64 МБ"), (component(0, 500), "resource limit exceeded")] {
+        std::fs::write(&file, text).unwrap();
+        let error = Sandbox::new(bench.kernel.clone()).unwrap().run("versioned", PartKind::Command, "tag", "").await.unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

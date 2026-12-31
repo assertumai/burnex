@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::routing::get;
-use burnex_kernel::{Builtin, HttpResponse, Kernel, MockTransport, Paths, TokenStore};
+use burnex_kernel::{Builtin, Grant, HttpResponse, Kernel, MockTransport, Paths, TokenStore};
 use burnex_server::SESSION_HEADER;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -109,7 +109,7 @@ impl Bench {
         for file in ["package.yml", "integration.yml"] {
             std::fs::copy(rust_dir().join("packages/github").join(file), github.join(file)).unwrap();
         }
-        kernel.enable("github", true).unwrap();
+        kernel.enable("github", Grant { permissions: true, native: false }).unwrap();
 
         let probe = home.path().join("packages/probe");
         std::fs::create_dir_all(&probe).unwrap();
@@ -118,7 +118,7 @@ impl Bench {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         std::fs::copy(source.join("package.yml"), probe.join("package.yml")).unwrap();
         std::fs::copy(source.join("target/wasm32-wasip2/release/probe.wasm"), probe.join("probe.wasm")).unwrap();
-        kernel.enable("probe", true).unwrap();
+        kernel.enable("probe", Grant { permissions: true, native: false }).unwrap();
 
         let release = Arc::new(Notify::new());
         let upstream = upstream(release.clone()).await;
@@ -263,6 +263,8 @@ async fn package_is_installed_enabled_and_removed_from_the_screen() {
     let source = bench.home.path().join("source/versioned");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::copy(bench.home.path().join("packages/probe/probe.wasm"), source.join("tool.wasm")).unwrap();
+    std::fs::create_dir_all(source.join("scripts")).unwrap();
+    std::fs::write(source.join("scripts/go.sh"), "#!/bin/bash\n").unwrap();
     std::fs::write(source.join("package.yml"), "version: 2\nkind: package\nname: tool\ndescription: Пример\npackage_version: 0.1.0\nwasm: tool.wasm\npermissions:\n  connections: [github]\ncommands:\n  ok: Ответ\n").unwrap();
 
     assert_eq!(bench.client.post(bench.url("/api/kernel/packages/install")).json(&json!({ "source": source })).send().await.unwrap().status(), 403, "без токена сеанса");
@@ -275,7 +277,11 @@ async fn package_is_installed_enabled_and_removed_from_the_screen() {
     let asked = post("/api/kernel/packages/tool/enable", json!({})).send().await.unwrap();
     assert_eq!(asked.status(), 409);
     assert_eq!(asked.json::<Value>().await.unwrap()["permissions"]["connections"], json!(["github"]));
-    let enabled: Value = post("/api/kernel/packages/tool/enable", json!({ "grant": true })).send().await.unwrap().json().await.unwrap();
+    // Согласие на права не разрешает чужой код вне песочницы.
+    let partial = post("/api/kernel/packages/tool/enable", json!({ "grant": true })).send().await.unwrap();
+    assert_eq!(partial.status(), 409);
+    assert_eq!(partial.json::<Value>().await.unwrap()["native"], json!(["scripts"]));
+    let enabled: Value = post("/api/kernel/packages/tool/enable", json!({ "grant": true, "native": true })).send().await.unwrap().json().await.unwrap();
     assert_eq!(enabled["status"]["state"], "active");
 
     let listed: Value = bench.client.get(bench.url("/api/kernel/packages")).send().await.unwrap().json().await.unwrap();
