@@ -51,7 +51,7 @@ function isDirectory(path: string): boolean {
   }
 }
 
-const KIND_ORDER: readonly ResourceKind[] = ['pipelines', 'steps', 'scripts', 'plugins', 'widgets', 'dashboards', 'routes'];
+const KIND_ORDER: readonly ResourceKind[] = ['pipelines', 'steps', 'scripts', 'plugins', 'widgets', 'screens', 'dashboards', 'routes'];
 
 /** Состав пакета: имена ресурсов по видам в порядке `ResourceKind`; пустой вид опущен. */
 export type PackageContents = Partial<Record<ResourceKind, readonly string[]>>;
@@ -97,6 +97,7 @@ export function packageContents(packageDir: string): PackageContents {
       .filter((name) => isDirectory(join(packageDir, 'plugins', name)))
       .sort(),
     widgets: namesWithSuffix(join(packageDir, 'widgets'), '.tsx'),
+    screens: namesWithSuffix(join(packageDir, 'screens'), '.tsx'),
     dashboards: namesWithSuffix(join(packageDir, 'dashboards'), '.yml'),
     routes: routeIds(packageDir),
   };
@@ -187,7 +188,7 @@ export interface PackageProblem {
 
 /**
  * Имена, которые приносят два и более действующих пакета одного слоя. Вид
- * `pipelines` пропущен: адрес пайплайна несёт имя пакета, и конфликтовать ему
+ * `pipelines` и `screens` пропущены: их адрес несёт имя пакета, и конфликтовать им
  * нечем. Сломанный и затенённый пакет в поиске не участвуют и конфликта не
  * дают — как в `lookupInPackages`. Порядок: слой project, затем home, внутри —
  * по виду и имени.
@@ -205,7 +206,7 @@ export function packageConflicts(
   for (const layer of ['project', 'home'] as const) {
     const active = summaries.filter((summary) => summary.layer === layer && summary.status === 'ok');
     for (const kind of KIND_ORDER) {
-      if (kind === 'pipelines') continue;
+      if (kind === 'pipelines' || kind === 'screens') continue;
       const owners = new Map<string, string[]>();
       for (const summary of active) {
         for (const id of summary.contents[kind] ?? []) owners.set(id, [...(owners.get(id) ?? []), summary.name]);

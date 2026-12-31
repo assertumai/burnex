@@ -29,7 +29,15 @@ export const SHIPPED_PACKAGES: Readonly<Record<string, string>> = {
   pipelines: '0.1.0',
 };
 
-const NATIVE_DIRS = ['pipelines', 'plugins', 'scripts', 'steps', 'widgets'];
+const NATIVE_DIRS = ['pipelines', 'plugins', 'scripts', 'steps'];
+
+/** Отметка, которую ядро кладёт в папку пакета, поставленного из внешнего источника. */
+const INSTALL_MARK_FILE = '.burnex-install.json';
+
+/** Пакет поставлен из внешнего источника: его виджеты и экраны показываются только в изолированной рамке. */
+export function isInstalledPackage(dir: string): boolean {
+  return existsSync(join(dir, INSTALL_MARK_FILE));
+}
 
 export interface PackageComposition {
   /** Папки, добавленные командой `package add`. */
@@ -74,7 +82,7 @@ function readState(homeDir: string): KernelState {
 
 /** Отметка установки из внешнего источника: код таких пакетов вне песочницы ждёт отдельного согласия. */
 function readMark(dir: string): { readonly native: readonly string[]; readonly digest: string } | undefined {
-  const file = join(dir, '.burnex-install.json');
+  const file = join(dir, INSTALL_MARK_FILE);
   if (!existsSync(file)) return undefined;
   try {
     const mark = JSON.parse(readFileSync(file, 'utf8')) as { native?: unknown; digest?: unknown };

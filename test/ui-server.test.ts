@@ -49,6 +49,7 @@ import { proposeEntry } from '../src/parts/pipeline/domain/proposals/store.js';
 import { runGcCommand } from '../src/parts/pipeline/commands/gc.js';
 import type { ParsedArgs } from '../src/kernel/cli/args.js';
 import {
+  buildWidgets,
   createWidgetCompiler,
   widgetsDirPath,
   type EsbuildTransformApi,
@@ -4502,6 +4503,71 @@ function writeWidget(projectRoot: string, id: string, source: string): string {
   writeFileSync(file, source);
   return file;
 }
+
+describe('ui-widgets: код чужого пакета живёт только в рамке', () => {
+  /** Пакет дома с виджетом и экраном; `installed` — отметка установки из внешнего источника. */
+  function writePackage(home: string, name: string, installed: boolean): void {
+    const dir = join(home, '.burnex', 'packages', name);
+    for (const kind of ['widgets', 'screens']) mkdirSync(join(dir, kind), { recursive: true });
+    writeFileSync(join(dir, 'package.yml'), `version: 1\nkind: package\nname: ${name}\ndescription: Проба\npackage_version: 1.0.0\n`);
+    writeFileSync(join(dir, 'widgets', `${name}-clock.tsx`), HOOK_WIDGET);
+    writeFileSync(join(dir, 'screens', 'page.tsx'), HOOK_WIDGET);
+    if (installed) writeFileSync(join(dir, '.burnex-install.json'), JSON.stringify({ native: [], digest: '' }));
+  }
+
+  it('чужой модуль отдаётся рамке и не отдаётся странице, у своего рамки нет', async (t) => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'a' });
+    writePackage(home, 'foreign', true);
+    writePackage(home, 'own', false);
+    const server = await startServer(t, { runsRoot, home });
+    const base = `http://${LOOPBACK}:${server.port}/widgets/${projectKey(projectRoot)}`;
+    const frame = { headers: { origin: 'null' } };
+
+    for (const path of ['foreign-clock', 'foreign/page']) {
+      const inPage = await fetch(`${base}/${path}.js`);
+      assert.equal(inPage.headers.get('x-stepcast-widget-error'), '1');
+      assert.equal(inPage.headers.get('access-control-allow-origin'), null);
+      const refusal = await inPage.text();
+      assert.match(refusal, /only inside the isolated frame/);
+      assert.doesNotMatch(refusal, /useState/);
+
+      const inFrame = await fetch(`${base}/${path}.js`, frame);
+      assert.equal(inFrame.headers.get('access-control-allow-origin'), 'null');
+      assert.match(await inFrame.text(), /useState/);
+
+      const page = await fetch(`${base}/${path}.html`);
+      assert.equal(page.status, 200);
+      const policy = page.headers.get('content-security-policy') ?? '';
+      assert.match(policy, /^sandbox allow-scripts/);
+      assert.doesNotMatch(policy, /allow-same-origin/);
+      assert.match(policy, /default-src 'none'/);
+      assert.match(await page.text(), /type="importmap"/);
+    }
+
+    for (const path of ['own-clock', 'own/page']) {
+      const module = await fetch(`${base}/${path}.js`, frame);
+      assert.equal(module.headers.get('access-control-allow-origin'), null);
+      assert.match(await module.text(), /useState/);
+      assert.equal((await fetch(`${base}/${path}.html`)).status, 404);
+    }
+    assert.equal((await fetch(`${base}/foreign/ghost.js`)).status, 404);
+    assert.equal((await fetch(`${base}/ghost/page.js`)).status, 404);
+  });
+
+  it('страница витрины открывает рамки только со своего адреса, состав называет чужие', async (t) => {
+    const { runsRoot, projectRoot, home } = makeJournalBed();
+    seedRun(runsRoot, projectRoot, { runId: 'a' });
+    writePackage(home, 'foreign', true);
+    const server = await startServer(t, { runsRoot, home });
+    const page = await fetch(`http://${LOOPBACK}:${server.port}/`);
+    assert.equal(page.headers.get('content-security-policy'), "frame-src 'self'");
+
+    const project = buildWidgets(runsRoot, { home }).projects[0];
+    assert.deepEqual(project?.widgets[0]?.source, { layer: 'home', package: 'foreign', foreign: true });
+    assert.deepEqual(project?.screens?.map((screen) => [screen.id, screen.source.foreign]), [['page', true]]);
+  });
+});
 
 describe('ui-dashboard: маршрут модуля виджета', () => {
   it('отдаёт рабочий виджет ES-модулем text/javascript', async (t) => {

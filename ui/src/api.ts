@@ -1,4 +1,5 @@
 import type { ModelTier, ModelTiers } from '../../src/parts/pipeline/config/modelTiers.js';
+import { packageApiPath, type FrameRequest, type FrameResponse } from './widgetFrameProtocol';
 
 /**
  * Договор витрины с демоном.
@@ -572,16 +573,30 @@ export interface WidgetDeprecation {
   readonly noteText?: string;
 }
 
+/** Сверено с `WidgetSource` (`src/parts/ui/widgets.ts`); `foreign` — пакет из внешнего источника. */
+export interface WidgetSource {
+  readonly layer: 'project' | 'home';
+  readonly package?: string;
+  readonly foreign?: true;
+}
+
+/** Сверено с `PackageScreenView` (`src/parts/ui/widgets.ts`). */
+export interface PackageScreenView {
+  readonly id: string;
+  readonly version: string;
+  readonly source: WidgetSource & { readonly package: string };
+}
+
 export interface WidgetView {
   readonly id: string;
   /** Версия — отпечаток файла (`mtime` и размер); идёт в адрес модуля, чтобы отличить новую редакцию от прежней. */
   readonly version: string;
   /**
    * Где лежит виджет: свободный каталог проекта либо пакет проекта или home
-   * (`packages-directory-layer`). Витрина его не читает — поле для людей и
-   * скриптов, читающих `/api/widgets`, поэтому необязательное на стороне браузера.
+   * (`packages-directory-layer`). По `foreign` витрина решает, показывать ли
+   * виджет в изолированной рамке.
    */
-  readonly source?: { readonly layer: 'project' | 'home'; readonly package?: string };
+  readonly source?: WidgetSource;
   /** Конфликт `id` в слое пакетов: виджет не отдаётся, причина названа здесь. */
   readonly error?: string;
   readonly deprecated?: WidgetDeprecation;
@@ -590,6 +605,7 @@ export interface WidgetView {
 export interface ProjectWidgetsView {
   readonly projectKey: string;
   readonly widgets: readonly WidgetView[];
+  readonly screens?: readonly PackageScreenView[];
 }
 
 export interface WidgetsOverview {
@@ -1598,7 +1614,11 @@ async function kernelJson<T>(response: Response): Promise<T> {
 let kernelSession: Promise<string> | undefined;
 
 /** Изменяющий запрос к ядру несёт токен сеанса; страница берёт его один раз. */
-async function kernelWrite(method: 'POST' | 'DELETE', path: string, body?: unknown): Promise<Response> {
+async function kernelWrite(method: string, path: string, body?: unknown): Promise<Response> {
+  return kernelSend(method, path, body === undefined ? undefined : { type: 'application/json', data: JSON.stringify(body) });
+}
+
+async function kernelSend(method: string, path: string, body?: { readonly type?: string; readonly data: BodyInit }): Promise<Response> {
   kernelSession ??= fetch('/api/kernel/session').then(async (response) => (await kernelJson<{ token: string }>(response)).token);
   let token: string;
   try {
@@ -1609,12 +1629,34 @@ async function kernelWrite(method: 'POST' | 'DELETE', path: string, body?: unkno
   }
   const response = await fetch(path, {
     method,
-    headers: { 'x-burnex-session': token, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers: { 'x-burnex-session': token, ...(body?.type === undefined ? {} : { 'content-type': body.type }) },
+    ...(body === undefined ? {} : { body: body.data }),
   });
   // Демон перезапустился и сменил токен: следующий запрос возьмёт новый.
   if (response.status === 403) kernelSession = undefined;
   return response;
+}
+
+/** Запрос рамки чужого пакета. Дальше собственного API пакета он не идёт, а токен сеанса остаётся на странице. */
+export async function requestPackage(owner: string, request: FrameRequest): Promise<FrameResponse> {
+  const path = packageApiPath(owner, request.path, window.location.origin);
+  if (path === undefined) throw new Error(`Package “${owner}” may only call /api/packages/${owner}/`);
+  const read = request.method === 'GET' || request.method === 'HEAD';
+  const response = read
+    ? await fetch(path, { method: request.method })
+    : await kernelSend(
+        request.method,
+        path,
+        request.body === undefined
+          ? undefined
+          : { data: request.body, ...(request.contentType === undefined ? {} : { type: request.contentType }) },
+      );
+  const contentType = response.headers.get('content-type');
+  return {
+    status: response.status,
+    body: await response.arrayBuffer(),
+    ...(contentType === null ? {} : { contentType }),
+  };
 }
 
 export async function fetchConnections(): Promise<ConnectionsOverview> {
@@ -1752,7 +1794,7 @@ export async function fetchSecrets(): Promise<SecretsOverview> {
  * `PackageSummary` и `PackageProblem` (`src/parts/packages/summary.ts`) и ответа
  * `GET /api/packages` (`src/parts/ui/screens/packages/server.ts`).
  */
-export type PackageResourceKind = 'pipelines' | 'steps' | 'scripts' | 'plugins' | 'widgets' | 'dashboards' | 'routes';
+export type PackageResourceKind = 'pipelines' | 'steps' | 'scripts' | 'plugins' | 'widgets' | 'screens' | 'dashboards' | 'routes';
 
 export interface PackageView {
   readonly name: string;

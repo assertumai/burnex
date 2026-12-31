@@ -834,6 +834,8 @@ pre {
  */
 .widget-frame { border: 1px solid var(--border); border-radius: 6px; padding: .6rem .8rem; margin-top: .6rem; }
 .widget-frame-title { margin-bottom: .4rem; }
+.widget-isolated { display: block; width: 100%; border: 0; background: transparent; }
+.widget-frame-body { margin: 0; padding: 0; background: transparent; }
 .widget-card-error { border-left: 3px solid var(--status-failed); padding-left: .6rem; }
 .widget-card-title { font-weight: 650; color: var(--status-failed); margin-bottom: .3rem; }
 .widget-card-detail { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: .84rem; margin: .3rem 0 0; }

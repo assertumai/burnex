@@ -1,6 +1,7 @@
 import {
   Component,
   useEffect,
+  useRef,
   useState,
   type ComponentType,
   type ErrorInfo,
@@ -8,9 +9,10 @@ import {
   type ReactNode,
 } from 'react';
 
-import { widgetModuleHref } from '../../src/parts/ui/routes';
+import { packageScreenHref, widgetFrameHref, widgetModuleHref } from '../../src/parts/ui/routes';
 import { WIDGET_ERROR_EXPORT } from '../../src/parts/ui/daemon/sharedModules';
-import type { WidgetCompileFailure } from './api';
+import { requestPackage, type PackageScreenView, type WidgetCompileFailure, type WidgetSource } from './api';
+import { isFrameMessage, type FrameReply } from './widgetFrameProtocol';
 
 /**
  * Хост одного виджета: загружает модуль по адресу с версией, отличает
@@ -120,13 +122,8 @@ function WidgetModuleView({ state }: { readonly state: LoadState }): JSX.Element
   return <Widget />;
 }
 
-export interface WidgetHostProps {
-  readonly projectKey: string;
-  readonly id: string;
-  readonly version: string;
-}
-
-export function WidgetHost({ projectKey, id, version }: WidgetHostProps): JSX.Element {
+/** Модуль, исполняемый прямо в этом документе: своя страница витрины либо документ рамки. */
+export function WidgetModule({ href }: { readonly href: string }): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
 
   useEffect(() => {
@@ -135,8 +132,6 @@ export function WidgetHost({ projectKey, id, version }: WidgetHostProps): JSX.El
     // Версия в адресе — единственный способ обойти неизменяемый реестр
     // модулей браузера: тот же URL вернул бы прежний модуль (design.md,
     // Решение 6).
-    const href = widgetModuleHref(projectKey, id, version);
-
     import(/* @vite-ignore */ href)
       .then((mod: Record<string, unknown>) => {
         if (cancelled) return;
@@ -160,11 +155,81 @@ export function WidgetHost({ projectKey, id, version }: WidgetHostProps): JSX.El
     return () => {
       cancelled = true;
     };
-  }, [projectKey, id, version]);
+  }, [href]);
 
   return (
-    <WidgetErrorBoundary resetKey={version}>
+    <WidgetErrorBoundary resetKey={href}>
       <WidgetModuleView state={state} />
     </WidgetErrorBoundary>
+  );
+}
+
+/**
+ * Код пакета из внешнего источника — в рамке без источника витрины: ни
+ * страницы, ни токена сеанса, ни сети он не видит. Наружу у него одна дорога —
+ * сообщение с запросом к `/api/packages/<свой пакет>/…`, который делает витрина.
+ */
+function IsolatedModule({ href, owner, fill }: { readonly href: string; readonly owner: string; readonly fill?: true }): JSX.Element {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState(120);
+
+  useEffect(() => {
+    const listen = (event: MessageEvent<unknown>): void => {
+      const target = frame.current?.contentWindow;
+      if (target === null || target === undefined || event.source !== target || !isFrameMessage(event.data)) return;
+      const message = event.data;
+      if (message.kind === 'height') {
+        setHeight(Math.min(Math.max(Math.ceil(message.height), 40), 4000));
+        return;
+      }
+      const reply = (body: Omit<FrameReply, 'id'>): void => {
+        // У документа рамки нет источника, поэтому адресат назван окном, а не адресом.
+        target.postMessage({ id: message.id, ...body } satisfies FrameReply, '*');
+      };
+      requestPackage(owner, message).then(
+        (response) => reply({ response }),
+        (error: unknown) => reply({ error: error instanceof Error ? error.message : String(error) }),
+      );
+    };
+    window.addEventListener('message', listen);
+    return () => window.removeEventListener('message', listen);
+  }, [owner]);
+
+  return (
+    <iframe
+      ref={frame}
+      className="widget-isolated"
+      title={`${owner}: isolated package content`}
+      sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+      referrerPolicy="no-referrer"
+      src={widgetFrameHref(href)}
+      style={{ height: fill === true ? '80vh' : height }}
+    />
+  );
+}
+
+export interface WidgetHostProps {
+  readonly projectKey: string;
+  readonly id: string;
+  readonly version: string;
+  readonly source?: WidgetSource;
+}
+
+export function WidgetHost({ projectKey, id, version, source }: WidgetHostProps): JSX.Element {
+  const href = widgetModuleHref(projectKey, id, version);
+  return source?.foreign === true && source.package !== undefined ? (
+    <IsolatedModule href={href} owner={source.package} />
+  ) : (
+    <WidgetModule href={href} />
+  );
+}
+
+/** Экран пакета целиком: у своего — в странице, у чужого — в рамке. */
+export function PackageScreenHost({ projectKey, screen }: { readonly projectKey: string; readonly screen: PackageScreenView }): JSX.Element {
+  const href = packageScreenHref(projectKey, screen.source.package, screen.id, screen.version);
+  return screen.source.foreign === true ? (
+    <IsolatedModule href={href} owner={screen.source.package} fill />
+  ) : (
+    <WidgetModule href={href} />
   );
 }

@@ -40,6 +40,9 @@ const PROJECT_LAYER: &str = r#"routes:
     nav: { hidden: false, order: 2.5 }
   - id: screen-pipelines
     path: /p
+  - id: tools
+    path: /tools
+    target: { package_screen: tools/page }
   - id: off
     path: /off
     target: { widget: w }

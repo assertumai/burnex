@@ -66,6 +66,8 @@ fn packages_summary_and_problems() {
         .write("project/.burnex/packages/alpha/scripts/lib/inner.sh", "echo\n")
         .write("project/.burnex/packages/alpha/widgets/chart.tsx", "export default 1\n")
         .write("project/.burnex/packages/alpha/widgets/twin.tsx", "export default 1\n")
+        .write("project/.burnex/packages/alpha/screens/page.tsx", "export default 1\n")
+        .write("project/.burnex/packages/beta/screens/page.tsx", "export default 1\n")
         .write("project/.burnex/packages/alpha/dashboards/twin.yml", "cells: []\n")
         .write("project/.burnex/packages/alpha/dashboards/bad.yml", "cells: 1\n")
         .write("project/.burnex/packages/alpha/dashboards/Zeta.yml", "cells: 2\n")

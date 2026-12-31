@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 /// Имя метатега с отпечатком сборки страницы.
 pub const BUILD_META: &str = "burnex-build";
 
+/// Рамку витрина открывает только со своего адреса (`PAGE_POLICY`, `daemon/assets.ts`).
+pub const PAGE_POLICY: &str = "frame-src 'self'";
+
 /// Страница витрины и отпечаток её сборки.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardPage {
@@ -51,7 +54,7 @@ pub struct Asset {
 /// Ответ на любой не-API адрес: страница витрины либо 503, если она не собрана.
 pub fn page_reply(file: &str) -> Asset {
     match dashboard_page(file) {
-        Some(page) => Asset { status: 200, headers: vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")], body: page.html },
+        Some(page) => Asset { status: 200, headers: vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"), ("content-security-policy", PAGE_POLICY)], body: page.html },
         None => Asset { status: 503, headers: vec![("content-type", "text/plain; charset=utf-8")], body: "The dashboard is not built. Run npm run build:ui.\n".to_string() },
     }
 }

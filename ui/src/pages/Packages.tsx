@@ -45,6 +45,7 @@ const KIND_ORDER: readonly PackageResourceKind[] = [
   'scripts',
   'plugins',
   'widgets',
+  'screens',
   'dashboards',
   'routes',
 ];

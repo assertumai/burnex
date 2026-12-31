@@ -55,8 +55,9 @@ fn copy_package(from: &Path, to: &Path) -> Result<()> {
 const MARK_FILE: &str = ".burnex-install.json";
 
 /// Папки пакета, код которых исполняется вне песочницы: в шагах прогона, в процессе движка
-/// или в странице интерфейса.
-const NATIVE_DIRS: [&str; 5] = ["pipelines", "plugins", "scripts", "steps", "widgets"];
+/// или в странице интерфейса. Виджетов и экранов здесь нет: у чужого пакета они живут
+/// в изолированной рамке и прав страницы не получают.
+const NATIVE_DIRS: [&str; 4] = ["pipelines", "plugins", "scripts", "steps"];
 
 /// Отметка пакета из внешнего источника.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

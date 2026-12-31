@@ -14,7 +14,7 @@ use crate::doc::parse_yaml;
 use crate::screens::home_kernel;
 use crate::{NOT_PORTED, Reply, Roots, dashboards, routes};
 
-const KIND_ORDER: [&str; 7] = ["pipelines", "steps", "scripts", "plugins", "widgets", "dashboards", "routes"];
+const KIND_ORDER: [&str; 8] = ["pipelines", "steps", "scripts", "plugins", "widgets", "screens", "dashboards", "routes"];
 
 fn entries_of(dir: &str) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect();
@@ -42,12 +42,13 @@ fn route_ids(package_dir: &str) -> Vec<String> {
 fn package_contents(dir: &str) -> Map<String, Value> {
     let is_dir = |path: String| Path::new(&path).is_dir();
     let under = |kind: &str| join(&[dir, kind]);
-    let found: [Vec<String>; 7] = [
+    let found: [Vec<String>; 8] = [
         names_with_suffix(&under("pipelines"), &[".yml", ".yaml"]),
         entries_of(&under("steps")).into_iter().filter(|name| Path::new(&join(&[dir, "steps", name, "step.yml"])).exists()).collect(),
         entries_of(&under("scripts")).into_iter().filter(|name| !is_dir(join(&[dir, "scripts", name]))).collect(),
         entries_of(&under("plugins")).into_iter().filter(|name| is_dir(join(&[dir, "plugins", name]))).collect(),
         names_with_suffix(&under("widgets"), &[".tsx"]),
+        names_with_suffix(&under("screens"), &[".tsx"]),
         names_with_suffix(&under("dashboards"), &[".yml"]),
         route_ids(dir),
     ];
@@ -122,7 +123,7 @@ fn package_conflicts(summaries: &[Value]) -> Vec<Value> {
     let mut conflicts = Vec::new();
     for layer in ["project", "home"] {
         let active: Vec<&Value> = summaries.iter().filter(|summary| summary["layer"] == json!(layer) && summary["status"] == json!("ok")).collect();
-        for kind in KIND_ORDER.iter().filter(|kind| **kind != "pipelines") {
+        for kind in KIND_ORDER.iter().filter(|kind| !matches!(**kind, "pipelines" | "screens")) {
             let mut owners: Vec<(String, Vec<String>)> = Vec::new();
             for summary in &active {
                 for id in summary["contents"][kind].as_array().into_iter().flatten().filter_map(Value::as_str) {

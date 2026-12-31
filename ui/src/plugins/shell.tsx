@@ -17,7 +17,7 @@ import { HOME_ROUTES_FILE, RoutesListing } from '../pages/Routes';
 import { useRoute, useRoutes, useScreens } from '../router';
 import { Slot } from '../slots.tsx';
 import { Alert, Button, Icon } from '@burnex/ui';
-import { WidgetHost } from '../widgetHost';
+import { PackageScreenHost, WidgetHost } from '../widgetHost';
 import { GenericNavItem } from './navItem';
 import {
   NAV,
@@ -249,7 +249,16 @@ function WidgetTargetView({ target, targetParams, widgets }: RouteTargetSlotProp
   if (found === undefined) {
     return <MissingTarget reason={`Widget “${id}” of project “${projectKey}” is not in the active composition`} />;
   }
-  return <WidgetHost projectKey={projectKey} id={id} version={found.version} />;
+  return <WidgetHost projectKey={projectKey} id={id} version={found.version} {...(found.source === undefined ? {} : { source: found.source })} />;
+}
+
+/** Вид цели `package_screen` — экран `<пакет>/<id>` из папки `screens/` пакета. */
+function PackageScreenTargetView({ target, widgets }: RouteTargetSlotProps): JSX.Element {
+  for (const project of widgets?.projects ?? []) {
+    const screen = project.screens?.find((candidate) => `${candidate.source.package}/${candidate.id}` === target.id);
+    if (screen !== undefined) return <PackageScreenHost projectKey={project.projectKey} screen={screen} />;
+  }
+  return <MissingTarget reason={`Package screen “${target.id}” is not in the active composition`} />;
 }
 
 function UnknownTargetKind({ kind }: { readonly kind: string }): JSX.Element {
@@ -492,4 +501,5 @@ export default function shell(ctx: Context): void {
   ctx.slots.contribute<Record<string, never>, 'chain'>(SCREEN_FRAME, { component: ScreenErrorBoundary });
   ctx.slots.contribute(ROUTE_TARGET, { component: ScreenTargetView, key: 'screen' });
   ctx.slots.contribute(ROUTE_TARGET, { component: WidgetTargetView, key: 'widget' });
+  ctx.slots.contribute(ROUTE_TARGET, { component: PackageScreenTargetView, key: 'package_screen' });
 }

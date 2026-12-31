@@ -120,7 +120,7 @@ fn row_shape() -> Shape {
     Shape::Object(vec![
         ("id", text(), true),
         ("path", Shape::Text { min: 0, max: None, check: Some(path_check) }, false),
-        ("target", Shape::Union(vec![target("screen"), target("widget"), target("dashboard")]), false),
+        ("target", Shape::Union(vec![target("screen"), target("widget"), target("dashboard"), target("package_screen")]), false),
         ("params", Shape::Record { key: route_name, value: Box::new(Shape::Text { min: 0, max: None, check: None }) }, false),
         ("values", Shape::Record { key: route_name, value: Box::new(Shape::List { item: Box::new(text()), min: 1 }) }, false),
         ("nav", nav, false),

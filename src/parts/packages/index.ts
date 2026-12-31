@@ -159,7 +159,7 @@ export function findPackage(
   return entry.inactive === undefined ? { entry } : { inactive: entry.inactive };
 }
 
-export type ResourceKind = 'steps' | 'scripts' | 'plugins' | 'widgets' | 'dashboards' | 'routes' | 'pipelines';
+export type ResourceKind = 'steps' | 'scripts' | 'plugins' | 'widgets' | 'screens' | 'dashboards' | 'routes' | 'pipelines';
 
 /** Подкаталог ресурса в свободной раскладке `.burnex/` и в пакете; у маршрутов — один файл. */
 const RESOURCE_PATH: Readonly<Record<ResourceKind, string>> = {
@@ -167,6 +167,7 @@ const RESOURCE_PATH: Readonly<Record<ResourceKind, string>> = {
   scripts: 'scripts',
   plugins: 'plugins',
   widgets: 'widgets',
+  screens: 'screens',
   dashboards: 'dashboards',
   routes: 'routes.yml',
   pipelines: 'pipelines',
@@ -183,6 +184,8 @@ const FREE_LAYERS: Readonly<Record<ResourceKind, { project: boolean; home: boole
   scripts: { project: true, home: true, builtin: true },
   plugins: { project: true, home: true, builtin: false },
   widgets: { project: true, home: false, builtin: false },
+  // Экран бывает только у пакета: его адрес — `<пакет>/<имя>`.
+  screens: { project: false, home: false, builtin: false },
   dashboards: { project: true, home: true, builtin: false },
   routes: { project: true, home: true, builtin: true },
   pipelines: { project: true, home: false, builtin: false },

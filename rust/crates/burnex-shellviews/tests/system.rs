@@ -197,7 +197,7 @@ fn dashboard_page_carries_the_build_mark() {
         let page = dashboard_page(&file).unwrap();
         assert_eq!(json!({ "html": page.html, "build": page.build }), expected["body"]);
         let reply = page_reply(&file);
-        assert_eq!((reply.status, reply.headers), (200, vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")]));
+        assert_eq!((reply.status, reply.headers), (200, vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"), ("content-security-policy", "frame-src 'self'")]));
     }
     let missing = world.root.join("page/none.html").to_string_lossy().into_owned();
     assert_eq!(world.reference("page", false, json!({ "file": missing }))["body"], Value::Null);

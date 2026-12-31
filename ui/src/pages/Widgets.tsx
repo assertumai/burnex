@@ -297,7 +297,12 @@ export function Widgets({ overview, widgets, catalog, catalogError }: WidgetsPro
                         {widget.deprecated.noteText === undefined ? '' : ` — ${widget.deprecated.noteText}`}
                       </Alert>
                     )}
-                    <WidgetHost projectKey={project.projectKey} id={widget.id} version={widget.version} />
+                    <WidgetHost
+                      projectKey={project.projectKey}
+                      id={widget.id}
+                      version={widget.version}
+                      {...(widget.source === undefined ? {} : { source: widget.source })}
+                    />
                   </div>
                 ))}
                 {project.widgets.some((widget) => widget.deprecated !== undefined) ? (

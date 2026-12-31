@@ -105,7 +105,7 @@ fn has_widget_files(dir: &Path) -> bool {
 /// пакета проекта или дома. Состав с версиями и признаком устаревания
 /// собирает только Node.
 fn has_widgets(project: &str, global_path: &str) -> bool {
-    has_widget_files(&cabinet_dir(Path::new(project)).join("widgets")) || build_package_index(Some(project), global_path).packages.iter().any(|entry| has_widget_files(&Path::new(&entry.dir).join("widgets")))
+    has_widget_files(&cabinet_dir(Path::new(project)).join("widgets")) || build_package_index(Some(project), global_path).packages.iter().any(|entry| ["widgets", "screens"].iter().any(|kind| has_widget_files(&Path::new(&entry.dir).join(kind))))
 }
 
 /// Отпечаток и признак «состав зависит от Node»: каталог плагинов дома или
