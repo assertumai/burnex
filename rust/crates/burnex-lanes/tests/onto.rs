@@ -73,8 +73,9 @@ fn busy_merge_lock_is_reported_and_waited_for() {
     let before = |fixture: &Fixture, _: usize| {
         // Lock держит живой процесс — сам тест; освобождается через несколько
         // секунд: команда к этому времени заведомо успела упереться в него.
+        // Момент — нынешний: владелец, начатый до загрузки системы, считается мёртвым.
         let lock = fixture.project().join(".git/stepcast-merge.lock");
-        let owner = serde_json::json!({ "pid": std::process::id(), "host": hostname(), "command": "merge-lanes --onto", "acquired_at": "2026-12-30T00:00:00.000Z" });
+        let owner = serde_json::json!({ "pid": std::process::id(), "host": hostname(), "command": "merge-lanes --onto", "acquired_at": burnex_journal::clock::iso(burnex_journal::clock::now_ms()) });
         fs::write(&lock, format!("{owner}\n")).expect("lock записан");
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));

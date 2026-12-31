@@ -195,7 +195,7 @@ fn run_from_a_nested_directory() {
 fn busy_backlog_lock_times_out() {
     let fixture = fixture("echo a > a.txt", "echo b > b.txt");
     // Очередь держит живой процесс — сам тест; lock не освобождается.
-    let owner = serde_json::json!({ "pid": std::process::id(), "host": hostname(), "command": "backlog pick", "acquired_at": "2026-12-30T00:00:00.000Z" });
+    let owner = serde_json::json!({ "pid": std::process::id(), "host": hostname(), "command": "backlog pick", "acquired_at": now() });
     std::fs::write(fixture.project().join(".git/burnex-backlog.lock"), format!("{owner}\n")).expect("lock записан");
     let (calls, state) = fixture.compare(&[&["{run}", "--lanes", "all", "--check", "true"]]);
     assert_eq!(calls[0].code, Some(2));
@@ -213,6 +213,11 @@ fn abandoned_backlog_lock_is_broken() {
     let (calls, state) = fixture.compare(&[&["{run}", "--lanes", "all", "--check", "true"]]);
     assert_eq!(calls[0].code, Some(0));
     assert_eq!(entry(&state, "служебные файлы .git"), "");
+}
+
+/// Момент захвата lock'а: владелец, начатый до загрузки системы, считается мёртвым.
+fn now() -> String {
+    burnex_journal::clock::iso(burnex_journal::clock::now_ms())
 }
 
 fn hostname() -> String {
