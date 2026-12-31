@@ -1,0 +1,12 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "judge", "status": "success"},
+    {"kind": "job.finished", "job": "after", "status": "success"},
+    {"kind": "expect.failed", "job": "silent", "step": "nothing", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "silent", "status": "failed"},
+    {"kind": "expect.failed", "job": "crooked", "step": "wrong", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "crooked", "status": "failed"}
+  ]
+}

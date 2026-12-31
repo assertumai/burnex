@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "tree.restored"},
+    {"kind": "step.reused", "job": "prepare", "step": "make"},
+    {"kind": "job.finished", "job": "prepare", "status": "success"},
+    {"kind": "iteration.finished", "job": "grow", "passed": true, "iteration": 1},
+    {"kind": "job.finished", "job": "grow", "status": "success"},
+    {"kind": "job.finished", "job": "finish", "status": "success"}
+  ]
+}

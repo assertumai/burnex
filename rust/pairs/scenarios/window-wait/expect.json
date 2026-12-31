@@ -1,0 +1,24 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "expect.failed", "job": "refused-once", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "refused-once", "step": "ask", "class": "rate_limit"},
+    {"kind": "budget.waiting", "job": "refused-once", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "budget.resumed", "job": "refused-once", "step": "ask"},
+    {"kind": "job.finished", "job": "refused-once", "status": "success"},
+    {"kind": "expect.failed", "job": "share-once", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "share-once", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "budget.waiting", "job": "share-once", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "budget.resumed", "job": "share-once", "step": "ask"},
+    {"kind": "job.finished", "job": "share-once", "status": "success"},
+    {"kind": "expect.failed", "job": "judge-once", "step": "run", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "judge-once", "step": "run", "class": "rate_limit"},
+    {"kind": "budget.waiting", "job": "judge-once", "step": "run", "dimension": "rate_limit"},
+    {"kind": "budget.resumed", "job": "judge-once", "step": "run"},
+    {"kind": "job.finished", "job": "judge-once", "status": "success"},
+    {"kind": "expect.failed", "job": "exhausted", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "exhausted", "step": "ask", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "exhausted", "status": "budget_exceeded"}
+  ]
+}

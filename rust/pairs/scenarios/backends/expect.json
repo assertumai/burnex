@@ -1,0 +1,18 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "backend.degraded", "capability": "sessions", "backend": "copilot"},
+    {"kind": "expect.failed", "job": "codex", "step": "fail", "predicate": "backend"},
+    {"kind": "job.finished", "job": "codex", "status": "failed"},
+    {"kind": "expect.failed", "job": "cursor", "step": "fail", "predicate": "backend"},
+    {"kind": "job.finished", "job": "cursor", "status": "failed"},
+    {"kind": "expect.failed", "job": "copilot", "step": "fail", "predicate": "backend"},
+    {"kind": "job.finished", "job": "copilot", "status": "failed"},
+    {"kind": "expect.failed", "job": "antigravity", "step": "fail", "predicate": "backend"},
+    {"kind": "job.finished", "job": "antigravity", "status": "failed"},
+    {"kind": "expect.failed", "job": "window", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "window", "step": "ask", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "window", "status": "budget_exceeded"}
+  ]
+}

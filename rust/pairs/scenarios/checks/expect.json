@@ -1,0 +1,18 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "text", "step": "forbidden", "predicate": "matches"},
+    {"kind": "expect.failed", "job": "text", "step": "forbidden", "predicate": "not_matches"},
+    {"kind": "job.finished", "job": "text", "status": "failed"},
+    {"kind": "job.finished", "job": "multiline", "status": "success"},
+    {"kind": "expect.failed", "job": "bounds", "step": "outside", "predicate": "changed_only"},
+    {"kind": "job.finished", "job": "bounds", "status": "failed"},
+    {"kind": "expect.failed", "job": "structured", "step": "no-output", "predicate": "schema"},
+    {"kind": "job.finished", "job": "structured", "status": "failed"},
+    {"kind": "expect.failed", "job": "scripted", "step": "rejects", "predicate": "script"},
+    {"kind": "job.finished", "job": "scripted", "status": "failed"},
+    {"kind": "iteration.finished", "job": "until-script", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "until-script", "status": "success"}
+  ]
+}

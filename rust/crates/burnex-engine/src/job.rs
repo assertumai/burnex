@@ -79,7 +79,6 @@ impl Engine<'_> {
     pub(crate) fn begin_job(&self, job: &Job) -> Result<()> {
         make_dir(&self.job_dir(&job.id))?;
         self.event(json!({ "kind": "job.started", "job": job.id }))?;
-        self.say(&format!("{}: работа начата", job.id));
         self.update_record(&job.id, |record| {
             record["status"] = json!("running");
             record["started_at"] = json!(iso(now_ms()));
@@ -108,7 +107,6 @@ impl Engine<'_> {
             event["reason"] = json!(reason);
         }
         self.event(event)?;
-        self.say(&format!("{job}: работа {}{}", outcome.status, outcome.reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"))));
         self.refresh("running")
     }
 

@@ -1,0 +1,11 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "flaky", "step": "second-try", "predicate": "exit_code"},
+    {"kind": "expect.failed", "job": "flaky", "step": "needs-file", "predicate": "file_exists"},
+    {"kind": "job.finished", "job": "flaky", "status": "failed"},
+    {"kind": "expect.failed", "job": "stubborn", "step": "always-fails", "predicate": "exit_code"},
+    {"kind": "job.finished", "job": "stubborn", "status": "failed"}
+  ]
+}

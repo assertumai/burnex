@@ -1,0 +1,18 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "expect.failed", "job": "far", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "far", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "far", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "blind", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "blind", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "blind", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "stops", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "stops", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "stops", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "refused-blind", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "refused-blind", "step": "ask", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "refused-blind", "status": "budget_exceeded"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "partial", "step": "look", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "partial", "step": "look", "predicate": "backend"},
+    {"kind": "review.participant.finished", "job": "partial", "step": "look", "status": "failed"},
+    {"kind": "review.participant.finished", "job": "partial", "step": "look", "status": "success"},
+    {"kind": "job.finished", "job": "partial", "status": "success"},
+    {"kind": "expect.failed", "job": "none", "step": "look", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "none", "step": "look", "predicate": "backend"},
+    {"kind": "review.participant.finished", "job": "none", "step": "look", "status": "failed"},
+    {"kind": "job.finished", "job": "none", "status": "failed"},
+    {"kind": "job.finished", "job": "report", "status": "success"}
+  ]
+}

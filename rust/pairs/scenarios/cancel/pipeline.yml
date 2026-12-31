@@ -7,7 +7,7 @@ jobs:
       - id: quick
         run: echo started
       - id: slow
-        run: [sh, -c, 'echo waiting; sleep 30; echo late']
+        run: [sh, -c, 'echo waiting; touch "$HOME/ready"; sleep 30; echo late']
       - id: after
         run: echo never
   second:

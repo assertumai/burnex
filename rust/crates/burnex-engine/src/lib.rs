@@ -42,9 +42,11 @@ use burnex_document::config::typed::Config;
 use burnex_document::graph::{AllMarker, Graph, JobNode, Needs, build_graph, loop_entry_points, loop_exit};
 use burnex_document::lock::{pipeline_lock_hash, serialize_lock};
 use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, Predicate, StepBody};
-use burnex_journal::clock::{iso, now_ms};
+use burnex_journal::clock::{self, iso, now_ms};
+use burnex_journal::progress::render_line;
 use burnex_journal::{Event, RunManifest, RunStatus, RunWriter, UsageReport, atomic_write, short_run_id};
 use indexmap::IndexMap;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use anchor::Kind;
@@ -69,7 +71,10 @@ pub struct RunOptions<'a> {
     pub bin_path: &'a str,
     /// Окружение, от которого строится окружение шагов.
     pub base_env: Vec<(String, String)>,
-    /// Куда печатать ход прогона.
+    /// Лента хода: идентификатор прогона первыми строками и строка на печатаемое событие журнала.
+    /// Команда `resume` и `run --quiet` печатают только итог.
+    pub feed: bool,
+    /// Куда печатать.
     pub progress: Box<dyn FnMut(&str) + Send + 'a>,
     /// Просьба отменить прогон: её поднимает обработчик SIGINT и SIGTERM.
     pub cancel: &'a AtomicBool,
@@ -337,6 +342,18 @@ pub(crate) struct State<'a> {
     /// Первое превышение потолка, остановившее шаг или прогон.
     pub(crate) exceeded: Option<Value>,
     progress: Box<dyn FnMut(&str) + Send + 'a>,
+    /// Начало прогона.
+    started: Instant,
+    /// Лента хода, если она печатается.
+    feed: Option<Feed>,
+}
+
+/// Что лента хода помнит между событиями.
+#[derive(Default)]
+struct Feed {
+    /// Момент `run.started`, миллисекунды эпохи: от него считается время строки.
+    started_ms: f64,
+    loop_limits: HashMap<String, f64>,
 }
 
 pub(crate) struct Engine<'a> {
@@ -412,12 +429,6 @@ impl<'a> Engine<'a> {
 
     pub fn event(&self, fields: Value) -> Result<()> {
         self.state().event(fields)
-    }
-
-    pub fn say(&self, text: &str) {
-        let elapsed = self.started.elapsed().as_secs();
-        let line = format!("+{}:{:02}:{:02}  {text}", elapsed / 3600, elapsed / 60 % 60, elapsed % 60);
-        (self.state().progress)(&line);
     }
 
     /// Источник знания по дереву работы, если практика памяти объявлена.
@@ -557,7 +568,6 @@ impl<'a> Engine<'a> {
             self.reset_loop_members(def)?;
         }
         self.event(json!({ "kind": "loop.pass.started", "loop": def.id, "iteration": iteration }))?;
-        self.say(&format!("цикл {}: проход {iteration}", def.id));
         self.refresh("running")
     }
 
@@ -579,7 +589,6 @@ impl<'a> Engine<'a> {
             event["reason"] = json!(reason);
         }
         self.event(event)?;
-        self.say(&format!("цикл {}: {}{}", outcome.id, outcome.status, outcome.reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"))));
         self.refresh("running")
     }
 
@@ -612,8 +621,28 @@ impl State<'_> {
         let (ts, seq) = self.writer.stamp();
         let mut stamped = Map::from_iter([("ts".to_string(), json!(ts)), ("seq".to_string(), json!(seq))]);
         stamped.append(fields.as_object_mut().context("событие — объект")?);
-        let event: Event = serde_json::from_value(self.masker.mask_value(Value::Object(stamped))).context("событие не подходит под схему журнала")?;
-        self.writer.event(&event)
+        let masked = self.masker.mask_value(Value::Object(stamped));
+        let event = Event::deserialize(&masked).context("событие не подходит под схему журнала")?;
+        self.writer.event(&event)?;
+        self.tell(&masked);
+        Ok(())
+    }
+
+    /// Строка ленты для события, уже лёгшего в журнал.
+    fn tell(&mut self, event: &Value) {
+        let Some(feed) = &mut self.feed else { return };
+        let at = event["ts"].as_str().and_then(clock::parse_iso).map_or(feed.started_ms, |ms| ms as f64);
+        match event["kind"].as_str() {
+            Some("run.started") => feed.started_ms = at,
+            Some("loop.started") => {
+                feed.loop_limits.insert(event["loop"].as_str().unwrap_or_default().to_string(), event["max_iterations"].as_f64().unwrap_or_default());
+            }
+            _ => {}
+        }
+        let usage = self.usage.snapshot(active_ms(&self.waits, self.started) as f64);
+        if let Some(line) = render_line(event, &usage, at - feed.started_ms, &feed.loop_limits) {
+            (self.progress)(&line);
+        }
     }
 }
 
@@ -681,8 +710,11 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let short = short_run_id(&run_id).to_string();
     let journal = run_dir.to_string_lossy().into_owned();
     let mut progress = options.progress;
-    progress(&format!("прогон {short}"));
-    progress(&format!("журнал: {journal}"));
+    if options.feed {
+        progress(&format!("прогон {short}"));
+        progress(&format!("журнал: {journal}"));
+    }
+    let started = Instant::now();
     let prices = prices::Prices::load(options.engine_root)?;
     let catalog_as_of = prices.as_of.clone();
     let masker = vault.masker.clone();
@@ -695,7 +727,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         base_env: options.base_env,
         cancel: options.cancel,
         graph,
-        started: Instant::now(),
+        started,
         run_id: run_id.clone(),
         run_dir,
         lock_hash,
@@ -707,7 +739,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress }),
+        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
         trees: Mutex::new(RunTrees::default()),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
@@ -773,7 +805,6 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
             }
         }
     }
-    engine.say(&format!("прогон: начат — {}", pipeline.name));
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;
     // Дерево возвращается к состоянию последнего перенесённого шага: только пути, которые произвели перенесённые шаги.
@@ -858,10 +889,13 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         engine.bookkeep_run("дозапись хранилища расхода", || burnex_views::ledger::ensure_usage_record(runs_root, &key.to_string_lossy(), &engine.run_id).map(drop).map_err(anyhow::Error::msg))?;
     }
     engine.event(json!({ "kind": "run.finished", "status": status, "exit_code": exit_code }))?;
-    engine.say(&format!("прогон: {status} (код {exit_code})"));
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));
+    // Итог `resume` короче: только исход и журнал.
+    if options.resume.is_some() {
+        return Ok(exit_code);
+    }
     if (costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)))) && state.usage.cost_never_reported() {
         (state.progress)("предупреждение: денежный потолок объявлен, но ни одна попытка не сообщила цены — потолок не применялся");
     }

@@ -1,0 +1,11 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "iteration.finished", "job": "grow", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "grow", "status": "success"},
+    {"kind": "iteration.finished", "job": "never", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "never", "status": "failed"},
+    {"kind": "job.finished", "job": "after", "status": "success"}
+  ]
+}

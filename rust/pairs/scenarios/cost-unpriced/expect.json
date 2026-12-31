@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "budget.cost_unpriced", "job": "unpriced", "step": "unknown", "backend": "cursor-agent"},
+    {"kind": "job.finished", "job": "priced", "status": "success"},
+    {"kind": "budget.cost_unreported", "job": "unpriced", "step": "unknown"},
+    {"kind": "job.finished", "job": "unpriced", "status": "success"}
+  ]
+}

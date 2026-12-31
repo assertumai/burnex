@@ -625,7 +625,6 @@ impl Engine<'_> {
             for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
                 let detail = result["detail"].as_str().unwrap_or_default().to_string();
                 self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": number, "predicate": result["predicate"], "detail": detail }))?;
-                self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
             }
             self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;
             previous_failure.clone_from(&reason);

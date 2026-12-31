@@ -1,0 +1,10 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "flaky", "step": "once", "predicate": "exit_code"},
+    {"kind": "job.attempt.finished", "job": "flaky", "status": "failed"},
+    {"kind": "bookkeeping.failed", "job": "flaky", "operation": "откат дерева перед попыткой работы"},
+    {"kind": "job.finished", "job": "flaky", "status": "failed"}
+  ]
+}

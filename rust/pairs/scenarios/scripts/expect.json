@@ -1,0 +1,20 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "plan", "status": "success"},
+    {"kind": "job.finished", "job": "build", "status": "success"},
+    {"kind": "job.finished", "job": "reuse", "status": "success"},
+    {"kind": "expect.failed", "job": "broken", "step": "no-file", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "broken", "status": "failed"},
+    {"kind": "expect.failed", "job": "bad-json", "step": "garbage", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "bad-json", "status": "failed"},
+    {"kind": "expect.failed", "job": "wrong-shape", "step": "shape", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "wrong-shape", "status": "failed"},
+    {"kind": "expect.failed", "job": "not-json", "step": "text", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "not-json", "status": "failed"},
+    {"kind": "job.finished", "job": "late-missing", "status": "failed"},
+    {"kind": "job.finished", "job": "report", "status": "success"},
+    {"kind": "job.finished", "job": "report-one", "status": "success"}
+  ]
+}

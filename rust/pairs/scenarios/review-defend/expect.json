@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "review.participant.finished", "job": "build", "step": "look", "status": "success"},
+    {"kind": "review.defender", "job": "build", "step": "look"},
+    {"kind": "review.message", "job": "build", "step": "look"},
+    {"kind": "review.settled", "job": "build", "step": "look", "status": "accepted"},
+    {"kind": "review.settled", "job": "build", "step": "look", "status": "withdrawn"},
+    {"kind": "review.settled", "job": "build", "step": "look", "status": "contested"},
+    {"kind": "review.defense.finished", "job": "build", "step": "look"},
+    {"kind": "job.finished", "job": "build", "status": "success"},
+    {"kind": "job.finished", "job": "report", "status": "success"}
+  ]
+}

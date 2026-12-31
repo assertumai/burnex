@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "good", "status": "success"},
+    {"kind": "job.errored", "job": "missing"},
+    {"kind": "job.finished", "job": "missing", "status": "failed"},
+    {"kind": "job.errored", "job": "escape"},
+    {"kind": "job.finished", "job": "escape", "status": "failed"},
+    {"kind": "job.errored", "job": "absent"},
+    {"kind": "job.finished", "job": "absent", "status": "failed"}
+  ]
+}

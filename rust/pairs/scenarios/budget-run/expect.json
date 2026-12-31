@@ -1,0 +1,12 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "job.finished", "job": "x", "status": "success"},
+    {"kind": "expect.failed", "job": "y", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "y", "step": "ask", "dimension": "tokens"},
+    {"kind": "job.finished", "job": "y", "status": "budget_exceeded"},
+    {"kind": "job.finished", "job": "z", "status": "skipped"},
+    {"kind": "job.finished", "job": "slow", "status": "budget_exceeded"}
+  ]
+}

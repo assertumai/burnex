@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use burnex_base::units::{Num, format_duration, format_money, format_tokens};
 use burnex_document::model::{Budget, Loop, Step};
+use burnex_journal::progress::UsageSnapshot;
 
 use crate::Engine;
 use crate::job::JobRun;
@@ -351,6 +352,18 @@ impl UsageBook {
         let mut total = Counters::default();
         self.attempts.values().for_each(|counters| total.add(counters));
         total
+    }
+
+    /// Накопленный расход прогона для ленты хода.
+    pub fn snapshot(&self, elapsed_ms: f64) -> UsageSnapshot {
+        let total = self.total();
+        UsageSnapshot {
+            tokens: total.billable,
+            cost_micro_usd: (total.priced > 0).then_some(total.cost_micro_usd),
+            cost_source: total.source().map(str::to_string),
+            elapsed_ms,
+            cost_unreported_attempts: self.unpriced.len() as f64,
+        }
     }
 
     /// Блок `budget` документа `status.json`, без пределов.

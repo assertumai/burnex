@@ -1,0 +1,17 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "expect.failed", "job": "text", "step": "no-json", "predicate": "judge"},
+    {"kind": "job.finished", "job": "text", "status": "failed"},
+    {"kind": "job.finished", "job": "tight", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "tight-retry", "step": "spent", "predicate": "judge"},
+    {"kind": "job.finished", "job": "tight-retry", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "tight-agent", "step": "spent", "predicate": "judge"},
+    {"kind": "budget.exceeded", "job": "tight-agent", "step": "spent", "dimension": "tokens"},
+    {"kind": "job.finished", "job": "tight-agent", "status": "failed"},
+    {"kind": "expect.failed", "job": "window", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "window", "step": "ask", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "window", "status": "budget_exceeded"}
+  ]
+}

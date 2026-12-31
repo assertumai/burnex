@@ -16,4 +16,3 @@ sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-yaml_serde.workspace = true

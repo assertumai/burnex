@@ -1,0 +1,14 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "retried", "step": "gate", "predicate": "exit_code"},
+    {"kind": "job.attempt.finished", "job": "retried", "status": "failed"},
+    {"kind": "tree.restored"},
+    {"kind": "job.attempt.finished", "job": "retried", "status": "success"},
+    {"kind": "job.finished", "job": "retried", "status": "success"},
+    {"kind": "job.finished", "job": "looped", "status": "success"},
+    {"kind": "loop.pass.finished", "loop": "rounds", "continue": true, "iteration": 1},
+    {"kind": "loop.finished", "status": "failed", "loop": "rounds", "verdict": "exhausted"}
+  ]
+}

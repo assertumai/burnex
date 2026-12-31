@@ -1,0 +1,12 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "iteration.finished", "job": "write", "passed": false, "iteration": 1},
+    {"kind": "context.note_truncated", "job": "write", "step": "draft"},
+    {"kind": "job.finished", "job": "write", "status": "success"},
+    {"kind": "iteration.finished", "job": "stuck", "passed": false, "iteration": 1},
+    {"kind": "context.note_truncated", "job": "stuck", "step": "try"},
+    {"kind": "job.finished", "job": "stuck", "status": "failed"}
+  ]
+}

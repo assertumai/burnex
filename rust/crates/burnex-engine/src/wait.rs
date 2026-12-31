@@ -61,7 +61,6 @@ impl Engine<'_> {
         event["resets_at"] = json!(Num(resets_at));
         event["wait_ms"] = json!(Num(wait_ms));
         self.event(event)?;
-        self.say(&format!("{job}/{step}: бюджет: сон до сброса окна ({})", format_duration(wait_ms)));
 
         let started = Instant::now();
         let until = started + Duration::from_millis(wait_ms as u64);
@@ -83,7 +82,6 @@ impl Engine<'_> {
         }
         let actual_ms = (ended - started).as_millis() as f64;
         self.event(json!({ "kind": "budget.resumed", "job": job, "step": step, "actual_ms": Num(actual_ms) }))?;
-        self.say(&format!("{job}/{step}: бюджет: пробуждение ({})", format_duration(actual_ms)));
         Ok(Waited::Resumed)
     }
 

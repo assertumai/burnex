@@ -1,0 +1,10 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "build", "step": "broken", "predicate": "exit_code"},
+    {"kind": "job.finished", "job": "build", "status": "failed"},
+    {"kind": "job.finished", "job": "publish", "status": "skipped"},
+    {"kind": "job.finished", "job": "independent", "status": "skipped"}
+  ]
+}

@@ -28,5 +28,6 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-burnex-journal = { path = "../burnex-journal" }
-tempfile.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+yaml_serde.workspace = true

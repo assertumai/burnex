@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "workspace.seeded", "job": "side"},
+    {"kind": "job.finished", "job": "first", "status": "success"},
+    {"kind": "job.finished", "job": "second", "status": "success"},
+    {"kind": "workspace.seeded", "job": "after-side"},
+    {"kind": "job.finished", "job": "side", "status": "success"},
+    {"kind": "job.finished", "job": "after-side", "status": "success"}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "write", "status": "success"},
+    {"kind": "expect.failed", "job": "refuse", "step": "ask", "predicate": "backend"},
+    {"kind": "job.finished", "job": "refuse", "status": "failed"}
+  ]
+}

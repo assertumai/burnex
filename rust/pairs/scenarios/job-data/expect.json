@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "publish", "status": "success"},
+    {"kind": "job.finished", "job": "read", "status": "success"},
+    {"kind": "job.attempt.finished", "job": "sneaky", "status": "failed"},
+    {"kind": "job.finished", "job": "sneaky", "status": "failed"},
+    {"kind": "job.finished", "job": "after-sneaky", "status": "success"},
+    {"kind": "job.finished", "job": "quiet", "status": "success"},
+    {"kind": "job.finished", "job": "absent", "status": "failed"}
+  ]
+}

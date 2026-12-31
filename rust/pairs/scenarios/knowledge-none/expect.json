@@ -1,0 +1,8 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "iteration.finished", "job": "loop", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "loop", "status": "success"}
+  ]
+}

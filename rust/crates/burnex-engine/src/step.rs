@@ -334,7 +334,6 @@ impl Engine<'_> {
             self.state().loops.entry(pass.loop_id.clone()).or_default().executed = true;
         }
         self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
-        self.say(&format!("{job_id}/{step_id}: шаг начат (попытка 1)"));
         let started = std::time::Instant::now();
 
         let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started };
@@ -428,8 +427,6 @@ impl Engine<'_> {
             event["reason"] = json!(reason);
         }
         self.event(event)?;
-        let tail = reason.as_ref().map_or_else(String::new, |reason| format!(" — {reason}"));
-        self.say(&format!("{job_id}/{step_id}: шаг {status} (попытка {number}){tail} — 0 токенов, —, {}s", started.elapsed().as_secs()));
         self.refresh("running")?;
         if let Some(violation) = violation {
             return Ok(StepDone { status: "violation", reason: Some(violation), cause: "expect_failed" });
@@ -735,7 +732,6 @@ impl Engine<'_> {
                 for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
                     let detail = result["detail"].as_str().unwrap_or_default().to_string();
                     self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": number, "predicate": result["predicate"], "detail": detail }))?;
-                    self.say(&format!("{job_id}/{step_id}: предикат {} не прошёл (попытка {number}) — {detail}", result["predicate"].as_str().unwrap_or_default()));
                 }
             }
             self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": number, "results": results })))?;

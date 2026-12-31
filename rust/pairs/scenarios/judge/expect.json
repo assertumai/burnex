@@ -1,0 +1,21 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "expect.failed", "job": "command", "step": "rejected", "predicate": "judge"},
+    {"kind": "job.finished", "job": "command", "status": "failed"},
+    {"kind": "expect.failed", "job": "structural", "step": "fails-first", "predicate": "matches"},
+    {"kind": "job.finished", "job": "structural", "status": "failed"},
+    {"kind": "expect.failed", "job": "agent", "step": "retried", "predicate": "matches"},
+    {"kind": "job.finished", "job": "agent", "status": "failed"},
+    {"kind": "expect.failed", "job": "silent", "step": "no-verdict", "predicate": "judge"},
+    {"kind": "job.finished", "job": "silent", "status": "failed"},
+    {"kind": "expect.failed", "job": "crooked", "step": "bad-shape", "predicate": "judge"},
+    {"kind": "job.finished", "job": "crooked", "status": "failed"},
+    {"kind": "iteration.finished", "job": "loop", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "loop", "status": "success"},
+    {"kind": "expect.failed", "job": "window", "step": "judge-hits-window", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "window", "step": "judge-hits-window", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "window", "status": "budget_exceeded"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "inherited", "status": "success"},
+    {"kind": "job.finished", "job": "own", "status": "success"},
+    {"kind": "mcp_server.unavailable", "job": "broken", "step": "ask", "server": "broken-one"},
+    {"kind": "expect.failed", "job": "broken", "step": "ask", "predicate": "mcp_server_unavailable"},
+    {"kind": "job.finished", "job": "broken", "status": "failed"}
+  ]
+}

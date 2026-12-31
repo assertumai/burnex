@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "run_dir.carried", "path": "notes"},
+    {"kind": "step.reused", "job": "judge", "step": "decide"},
+    {"kind": "job.finished", "job": "judge", "status": "success"},
+    {"kind": "step.reused", "job": "publish", "step": "write"},
+    {"kind": "job.finished", "job": "publish", "status": "success"},
+    {"kind": "job.finished", "job": "read", "status": "success"}
+  ]
+}

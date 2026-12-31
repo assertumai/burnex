@@ -3,6 +3,7 @@
 //! пакета, `config --pipeline`, проект с плагинами (их вклады знает только
 //! загрузчик плагинов движка), конфигурация, которая не разрешилась.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -284,7 +285,6 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
     // Запись манифеста о встроенном плагине бэкенда: имя, версия и модуль в поставке движка.
     let modules = node_bin.canonicalize().ok().and_then(|bin| bin.parent().map(|dir| dir.join("parts/backends"))).unwrap_or_default();
     let plugins = resolved.shipped_plugins.iter().filter_map(|module| module.rsplit('/').next()).map(|name| serde_json::json!({ "name": name, "version": "0.1.0", "source": modules.join(name).join("index.js").to_string_lossy() })).collect();
-    let mut intro = 0;
     let outcome = burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded,
         resume,
@@ -296,13 +296,9 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
-        // `--quiet` оставляет только итог: без двух вводных строк (прогон и журнал) и без строк хода `+ч:мм:сс`.
-        progress: Box::new(move |line| {
-            intro += 1;
-            if !(quiet && (intro <= 2 || line.starts_with('+'))) {
-                println!("{line}");
-            }
-        }),
+        feed: !quiet && resume.is_none(),
+        // Закрытый вывод прогону не помеха: его результат — журнал.
+        progress: Box::new(|line| drop(writeln!(std::io::stdout(), "{line}"))),
         cancel: &cancel,
         env_overrides,
         agent_override,

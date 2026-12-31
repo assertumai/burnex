@@ -1,0 +1,9 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "job.finished", "job": "plan", "status": "success"},
+    {"kind": "job.finished", "job": "build", "status": "success"},
+    {"kind": "job.finished", "job": "apart", "status": "success"}
+  ]
+}

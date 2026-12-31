@@ -733,7 +733,7 @@ fn data_publishes_run_fields() {
 
 #[test]
 fn progress_lines_match_the_engine() {
-    use crate::progress::{UsageSnapshot, render_line};
+    use burnex_journal::progress::{UsageSnapshot, render_line};
     let noisy = "ошибка\u{1b}[31m красная\u{1b}[0m\r\nвторая\u{1b}]0;заголовок\u{7} строка\u{1b}M\tконец \u{a0} ";
     let events = json!([
         { "kind": "run.started", "pipeline": "выпуск\nдва" },

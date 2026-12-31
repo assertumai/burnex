@@ -1,0 +1,18 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "permission.denied", "job": "calm", "step": "ask"},
+    {"kind": "job.finished", "job": "calm", "status": "success"},
+    {"kind": "permission.denied", "job": "tight", "step": "ask"},
+    {"kind": "expect.failed", "job": "tight", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "tight", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "tight", "status": "budget_exceeded"},
+    {"kind": "permission.denied", "job": "step-tight", "step": "ask"},
+    {"kind": "expect.failed", "job": "step-tight", "step": "ask", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "step-tight", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "step-tight", "status": "budget_exceeded"},
+    {"kind": "permission.denied", "job": "exempt", "step": "ask"},
+    {"kind": "job.finished", "job": "exempt", "status": "success"}
+  ]
+}

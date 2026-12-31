@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "context.denied", "job": "write", "step": "first", "path": "secret/key.md"},
+    {"kind": "job.finished", "job": "write", "status": "success"},
+    {"kind": "job.finished", "job": "plain", "status": "success"},
+    {"kind": "context.downgraded", "job": "heavy", "step": "ask", "path": "docs/rules.md"},
+    {"kind": "job.errored", "job": "heavy"},
+    {"kind": "job.finished", "job": "heavy", "status": "failed"},
+    {"kind": "job.finished", "job": "profiled", "status": "success"}
+  ]
+}
