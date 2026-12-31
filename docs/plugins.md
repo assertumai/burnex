@@ -180,7 +180,7 @@ plugins:
 служебные сервисы `backends`/`predicates`/`steps`, сама вкладов не несёт),
 `backend-claude` (встроенный бэкенд `claude`), `predicates` (все десять
 встроенных предикатов разом — `exit_code`, `file_exists`, `schema`, `matches`,
-`not_matches`, `changed_only`, `knowledge_valid`, `cmd`, `script`, `judge`),
+`not_matches`, `changed_only`, `knowledge_valid`, `cmd`, `script`, `check`, `judge`),
 `step-run`, `step-uses`, `step-script`, `step-agent` (четыре встроенных вида
 шага) и `step-decision` (вид шага `decision`, внесённый первым плагинным
 контрактом в поставке). Строка встроенного слоя, заменённая домашним или

@@ -28,6 +28,10 @@ export function permissionsText(permissions: KernelPermissions): string {
   const parts = [
     ...(permissions.connections?.length ? [`network through connections: ${permissions.connections.join(', ')}`] : []),
     ...(permissions.packages?.length ? [`calls to packages: ${permissions.packages.join(', ')}`] : []),
+    ...(permissions.events?.length ? [`events: ${permissions.events.join(', ')}`] : []),
+    ...(permissions.files ?? []).map(({ path, mode }) => `${mode === 'write' ? 'reads and writes' : 'reads'} files in ${path}`),
+    ...(permissions.secrets?.length ? [`secret values: ${permissions.secrets.join(', ')}`] : []),
+    ...(permissions.programs?.length ? [`programs outside the sandbox with your rights: ${permissions.programs.join(', ')}`] : []),
   ];
   return parts.length === 0 ? 'nothing: no network, no files, no other packages' : parts.join('; ');
 }

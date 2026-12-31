@@ -586,7 +586,7 @@ pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &
     for (id, who) in members(step) {
         let at = |what: String| Some(format!("{what} (участник {id})"));
         let agent = who.agent.as_str();
-        let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent)) else { return at(format!("бэкенд {agent}")) };
+        let Some(backend) = config.backends.get(agent).filter(|_| backend::known(agent)) else { return at(format!("бэкенд {agent}")) };
         let caps = backend::capabilities(agent, backend);
         if agent != "claude" {
             if crate::untranslated_permissions(agent, permissions, backend) {

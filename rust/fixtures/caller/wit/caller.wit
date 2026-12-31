@@ -4,5 +4,5 @@ package burnex:caller@0.1.0;
 world script {
     import burnex:github/client@0.1.0;
     import burnex:versioned/api@0.1.0;
-    include burnex:kernel/parts@0.1.0;
+    include burnex:kernel/parts@0.2.0;
 }

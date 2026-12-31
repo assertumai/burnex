@@ -159,7 +159,7 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
             return None;
         }
     };
-    let diagnostics = lint_pipeline(&expanded, &LintOptions { config: &resolved.config, cwd: Some(&base), adapters: &adapters(&resolved.shipped_plugins) });
+    let diagnostics = lint_pipeline(&expanded, &LintOptions { config: &resolved.config, cwd: Some(&base), adapters: &adapters(resolved) });
     Some((expanded, diagnostics))
 }
 
@@ -169,7 +169,7 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
     // Бэкенд без адаптера — отказ движка после записи прогона: такой прогон ведёт он; строгий режим отказывает сам.
     // Пробный запуск адаптеров не требует — как у движка.
-    if !dry_run && let Some(name) = burnex_engine::missing_adapter(&expanded, &place.resolved.config, &adapters(&place.resolved.shipped_plugins)) {
+    if !dry_run && let Some(name) = burnex_engine::missing_adapter(&expanded, &place.resolved.config, &adapters(place.resolved)) {
         if !strict {
             return Ok(None);
         }
@@ -248,7 +248,7 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     if let Some(what) = unsupported(&expanded, &resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
-    if let Some(name) = burnex_engine::missing_adapter(&expanded, &resolved.config, &adapters(&resolved.shipped_plugins)) {
+    if let Some(name) = burnex_engine::missing_adapter(&expanded, &resolved.config, &adapters(resolved)) {
         return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
     }
     let plan = match plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()) {
@@ -308,6 +308,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         cancel: &cancel,
         env_overrides,
         agent_override,
+        finished: Box::new(|outcome| crate::parts::run_finished(cwd, outcome)),
     });
     // Секрет или учётные данные не разрешены: прогон не начался, отказ — диагностика конфигурации.
     match outcome {

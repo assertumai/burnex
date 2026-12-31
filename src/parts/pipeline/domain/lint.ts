@@ -2144,6 +2144,16 @@ function checkScriptPredicate(
     return;
   }
 
+  if (unresolved.reason === 'check_unavailable') {
+    push({
+      severity: 'error',
+      message: `Проверка ${unresolved.name} у ${label} недоступна: ${unresolved.detail}`,
+      file,
+      at: `${at}.check`,
+    });
+    return;
+  }
+
   // Причины `uses` шага сюда не доходят: предикат `script` собирается
   // `resolveScript`, которая их не производит вовсе (`src/parts/pipeline/document/steps.ts`
   // — только у шага `uses`). Ветка на случай будущего расхождения типов —

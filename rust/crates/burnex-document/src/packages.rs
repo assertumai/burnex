@@ -252,6 +252,43 @@ pub fn find_package<'a>(index: &'a PackageIndex, name: &str) -> Option<&'a Packa
     index.packages.iter().find(|entry| entry.name == name && !entry.shadowed)
 }
 
+/// Часть пакета названа адресом `<пакет>/<имя>`: своих имён с косой чертой у движка нет.
+pub fn is_package_address(name: &str) -> bool {
+    burnex_manifest::split_address(name).is_some()
+}
+
+/// Пакет, который объявляет часть с этим адресом, и его манифест в виде, каким его видит ядро.
+/// Ошибка — почему части нет.
+pub fn package_part<'a>(index: &'a PackageIndex, address: &str, declared: impl Fn(&burnex_manifest::Parts) -> &std::collections::BTreeMap<String, String>) -> Result<(&'a PackageEntry, burnex_manifest::PackageManifest), String> {
+    let (package, part) = burnex_manifest::split_address(address).ok_or("нужен адрес вида <пакет>/<имя>")?;
+    let entry = find_package(index, package).ok_or_else(|| format!("пакета {package} нет"))?;
+    match (&entry.manifest, &entry.inactive) {
+        (Err(failure), _) => return Err(format!("пакет {package} сломан: {}", describe_package_failure(failure))),
+        (Ok(_), Some(reason)) => return Err(format!("пакет {package} {reason}")),
+        (Ok(_), None) => {}
+    }
+    let manifest = read_kernel_manifest(&entry.dir, package)?;
+    let names = declared(&manifest.parts);
+    if !names.contains_key(part) {
+        return Err(format!("пакет {package} её не объявляет. Объявлены: {}", if names.is_empty() { "—".to_string() } else { names.keys().cloned().collect::<Vec<_>>().join(", ") }));
+    }
+    Ok((entry, manifest))
+}
+
+pub(crate) fn read_kernel_manifest(dir: &str, package: &str) -> Result<burnex_manifest::PackageManifest, String> {
+    let file = join(&[dir, PACKAGE_MANIFEST_FILE]);
+    let text = fs::read_to_string(&file).map_err(|error| format!("не прочитан {file}: {error}"))?;
+    burnex_manifest::PackageManifest::parse(&text, package).map_err(|error| format!("{error:#}"))
+}
+
+/// Агенты действующих пакетов: `<пакет>/<имя>`.
+pub fn package_agents(project: Option<&Path>, home: &Path) -> Vec<String> {
+    let paths = Paths::new(home, project.map(Path::to_path_buf));
+    let Ok(snapshot) = composition(&paths, burnex_manifest::shipped()) else { return Vec::new() };
+    let active = snapshot.entries.iter().filter(|(_, entry)| entry.status == Status::Active);
+    active.flat_map(|(name, entry)| entry.package.manifest.parts.agents.keys().map(move |agent| format!("{name}/{agent}"))).collect()
+}
+
 /// Где лежит ресурс: слой, пакет и путь.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerHit {

@@ -12,7 +12,7 @@ use crate::ajv;
 use crate::config::typed::{Config, RunnerConfig, SHIPPED, packaged_address_name};
 use crate::interpolate::placeholder_namespaces;
 use crate::model::{ResolvedScript, ScriptOutcome, ScriptUnresolved, UsesOrigin};
-use crate::packages::{LayerSearch, Roots, find_in_layers};
+use crate::packages::{LayerSearch, Roots, find_in_layers, package_part, read_kernel_manifest};
 use crate::paths::{dirname, extname, is_absolute, join, resolve};
 use crate::schema::{Kind, explain, normalized, schema_of};
 use crate::strategy::hex;
@@ -349,22 +349,55 @@ pub const SANDBOX_RUNNER: &str = "burnex:wasm";
 /// Команда `burnex`, которой прогон вызывает шаг в песочнице.
 pub const SANDBOX_COMMAND: &str = "package-step";
 
+/// Скрытые команды остальных частей пакета, которые зовёт прогон.
+pub const CHECK_COMMAND: &str = "package-check";
+pub const AGENT_COMMAND: &str = "package-agent";
+pub const SECRET_COMMAND: &str = "package-secret";
+
+/// Предикат `check`: проверка из пакета, исполняемая в песочнице.
+pub fn resolve_check(address: &str, with: Option<&Value>, env: &ScriptEnv, at: &str) -> Result<ScriptOutcome, Fault> {
+    let params = with.cloned().unwrap_or_else(|| Value::Object(Map::new()));
+    if has_deferred_value(&params) {
+        return Err(Fault::new(format!("Параметры проверки {address} ссылаются на отложенное пространство")).at(Some(&format!("{at}.with"))).hint("Пространства jobs, run и env известны только в прогоне — передайте значение через вывод шага"));
+    }
+    let resolved = package_part(&env.script_roots.packages, address, |parts| &parts.checks).and_then(|(entry, declared)| {
+        let (component, fingerprint) = component(&entry.dir, &declared)?;
+        let name = address.rsplit('/').next().unwrap_or_default();
+        Ok(ResolvedScript {
+            argv: ["burnex", CHECK_COMMAND, &entry.name, name, &env.script_roots.project, &params.to_string()].map(str::to_string).to_vec(),
+            fingerprint,
+            absolute_path: component,
+            layer: entry.layer.name().to_string(),
+            package: Some(entry.name.clone()),
+            runner: SANDBOX_RUNNER.to_string(),
+        })
+    });
+    Ok(match resolved {
+        Ok(resolved) => ScriptOutcome::Resolved(resolved),
+        Err(detail) => ScriptOutcome::Unresolved(ScriptUnresolved::CheckUnavailable { name: address.to_string(), detail }),
+    })
+}
+
+/// Компонент пакета и отпечаток его кода.
+fn component(dir: &str, declared: &burnex_manifest::PackageManifest) -> Result<(String, String), String> {
+    let path = join(&[dir, declared.wasm.as_deref().ok_or_else(|| format!("у пакета {} нет компонента wasm", declared.name))?]);
+    let code = fs::read(&path).map_err(|error| format!("не прочитан компонент {path}: {error}"))?;
+    Ok((path, hex(&Sha256::digest(&code))[..16].to_string()))
+}
+
 /// Шаг пакета в песочнице: код лежит в компоненте пакета, имя шага — в его манифесте.
 /// Первое слово команды — `burnex` без пути: им становится исполняемый файл, который ведёт прогон.
 fn sandboxed_step(name: &str, manifest: &Manifest, env: &ScriptEnv) -> Result<ResolvedScript, String> {
     let package = manifest.package.as_deref().ok_or("wasm: true действует только у шага пакета: код берётся из его компонента")?;
     let dir = dirname(&dirname(&manifest.step_dir));
-    let file = join(&[&dir, "package.yml"]);
-    let declared = fs::read_to_string(&file).map_err(|error| format!("не прочитан {file}: {error}"))?;
-    let declared = burnex_manifest::PackageManifest::parse(&declared, package).map_err(|error| format!("{error:#}"))?;
+    let declared = read_kernel_manifest(&dir, package)?;
     if !declared.parts.steps.contains_key(name) {
         return Err(format!("пакет {package} не объявляет шаг {name} в parts.steps"));
     }
-    let component = join(&[&dir, declared.wasm.as_deref().ok_or_else(|| format!("у пакета {package} нет компонента wasm"))?]);
-    let code = fs::read(&component).map_err(|error| format!("не прочитан компонент {component}: {error}"))?;
+    let (component, fingerprint) = component(&dir, &declared)?;
     Ok(ResolvedScript {
         argv: ["burnex", SANDBOX_COMMAND, package, name, &env.step_roots.project].map(str::to_string).to_vec(),
-        fingerprint: hex(&Sha256::digest(&code))[..16].to_string(),
+        fingerprint,
         absolute_path: component,
         layer: manifest.layer.clone(),
         package: manifest.package.clone(),

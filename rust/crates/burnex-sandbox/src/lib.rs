@@ -1,12 +1,13 @@
 //! Песочница пакетов: код пакета исполняется как компонент WASM.
 //!
 //! На каждый вызов создаётся новый экземпляр со своей памятью и своими
-//! пределами. Пакет не видит файлов, сети и окружения: наружу он ходит только
-//! через функции ядра и через библиотеки пакетов, которые ему разрешены.
+//! пределами. Пакет не видит сети и окружения, а файлы — только в разрешённых папках:
+//! наружу он ходит через функции ядра и через библиотеки пакетов, которые ему разрешены.
 
+mod host;
 mod signature;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,7 +18,7 @@ use burnex_manifest::PackageManifest;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use wasmtime::component::types::ComponentItem;
-use wasmtime::component::{Component, HasSelf, InstancePre, Linker, ResourceTable, Val};
+use wasmtime::component::{Component, HasSelf, Instance, InstancePre, Linker, ResourceTable, Val};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -29,12 +30,15 @@ wasmtime::component::bindgen!({
     exports: { default: async },
 });
 
-use burnex::kernel::{http, log, store};
+use burnex::kernel::{events, exec, http, log, secrets, store};
 
+pub use host::find_program;
 pub use burnex::kernel::web::{Request as WebRequest, Response as WebResponse};
 
 /// Шаг часов движка: так часто вычисление в пакете уступает управление.
 const TICK: Duration = Duration::from_millis(10);
+/// Сколько событий один вызов может отправить.
+const MAX_EVENTS: usize = 100;
 /// Сколько пакетов может вызвать друг друга по цепочке.
 const MAX_DEPTH: u32 = 8;
 /// Сколько исходных вызовов исполняется одновременно. Остальные ждут.
@@ -105,6 +109,14 @@ struct Call {
     /// Пакеты, до которых цепочка может дойти, — в версиях на её начало. Замена или
     /// отключение посреди цепочки начатый вызов не обрывает: новое увидит следующий.
     suppliers: Arc<Suppliers>,
+    /// События всей цепочки: подписчики получат их, когда вызов закончится.
+    events: Arc<Mutex<Vec<Emitted>>>,
+}
+
+/// Отправленное событие: `<пакет>/<событие>` и содержимое.
+struct Emitted {
+    name: String,
+    payload: String,
 }
 
 /// Пакет цепочки либо причина, по которой он не загрузился.
@@ -163,6 +175,64 @@ impl store::Host for State {
 
     async fn keys(&mut self) -> Vec<String> {
         self.inner.kernel.store_keys(&self.call.key).unwrap_or_default()
+    }
+}
+
+impl events::Host for State {
+    async fn emit(&mut self, name: String, payload: String) -> Result<(), String> {
+        let manifest = &self.call.manifest;
+        if !manifest.parts.events.contains_key(&name) {
+            let reason = "событие не объявлено в parts.events";
+            self.record("event", &name, Verdict::Denied, reason);
+            return Err(format!("«{name}»: {reason}"));
+        }
+        let mut events = self.call.events.lock().unwrap();
+        if events.len() >= MAX_EVENTS {
+            return Err(format!("за один вызов можно отправить не больше {MAX_EVENTS} событий"));
+        }
+        events.push(Emitted { name: format!("{}/{name}", manifest.name), payload });
+        Ok(())
+    }
+}
+
+impl secrets::Host for State {
+    async fn get(&mut self, name: String) -> Result<String, String> {
+        if !self.call.manifest.permissions.secrets.contains(&name) {
+            let reason = "пакет не просил этот секрет в permissions.secrets";
+            self.record("secret", &name, Verdict::Denied, reason);
+            return Err(format!("«{name}»: {reason}"));
+        }
+        let value = self.inner.kernel.secret(&name);
+        match &value {
+            Ok(_) => self.record("secret", &name, Verdict::Allowed, ""),
+            Err(reason) => self.record("secret", &name, Verdict::Failed, reason),
+        }
+        value
+    }
+}
+
+impl exec::Host for State {
+    async fn run(&mut self, program: String, args: Vec<String>, stdin: Vec<u8>) -> Result<exec::Output, String> {
+        if !self.call.manifest.permissions.programs.contains(&program) {
+            let reason = "пакет не просил эту программу в permissions.programs";
+            self.record("program", &program, Verdict::Denied, reason);
+            return Err(format!("«{program}»: {reason}"));
+        }
+        let cwd = self.inner.kernel.paths.project.as_deref().unwrap_or(&self.call.dir);
+        let output = host::run_program(&program, &args, &stdin, cwd).await;
+        // Аргументы в журнал не идут: среди них может быть значение секрета.
+        match &output {
+            Ok(_) => self.record("program", &program, Verdict::Allowed, ""),
+            Err(reason) => self.record("program", &program, Verdict::Failed, reason),
+        }
+        output
+    }
+}
+
+impl State {
+    fn record(&self, kind: &str, target: &str, verdict: Verdict, reason: &str) {
+        let manifest = &self.call.manifest;
+        self.inner.kernel.access.record(&manifest.name, &manifest.package_version.to_string(), &self.call.chain, kind, target, verdict, reason);
     }
 }
 
@@ -264,36 +334,96 @@ impl Sandbox {
         Ok(outcome)
     }
 
-    /// Исполнить команду или шаг пакета. Вход и выход — строки.
+    /// Исполнить часть пакета, у которой вход и выход — строки. У проверки и события выход пуст.
     pub async fn run(&self, package: &str, kind: PartKind, part: &str, input: &str) -> Result<String> {
-        ensure!(kind != PartKind::Endpoint, "endpoint вызывается запросом, а не строкой");
-        let output = self
-            .invoke(package, kind, part, async |bindings, store| match kind {
-                PartKind::Step => bindings.call_step(store, part, input).await,
-                _ => bindings.call_command(store, part, input).await,
-            })
-            .await?;
-        output.map_err(|error| anyhow!(error))
+        self.call_text(package, kind, export_of(kind)?, part, input).await?.map_err(|error| anyhow!(error))
+    }
+
+    async fn call_text(&self, package: &str, kind: PartKind, export: &str, part: &str, input: &str) -> Result<Result<String, String>> {
+        self.invoke(package, kind, part, async |instance, store| {
+            if matches!(kind, PartKind::Check | PartKind::Event) {
+                let function = instance.get_typed_func::<(&str, &str), (Result<(), String>,)>(&mut *store, export)?;
+                return Ok(function.call_async(store, (part, input)).await?.0.map(|()| String::new()));
+            }
+            let function = instance.get_typed_func::<(&str, &str), (Result<String, String>,)>(&mut *store, export)?;
+            Ok(function.call_async(store, (part, input)).await?.0)
+        })
+        .await
+    }
+
+    /// Событие, которым агент пакета объясняет строку своего вывода; пустая строка — ничего.
+    pub async fn agent_event(&self, package: &str, agent: &str, line: &str) -> Result<String> {
+        self.invoke(package, PartKind::Agent, agent, async |instance, store| {
+            let function = instance.get_typed_func::<(&str, &str), (String,)>(&mut *store, "agent-parse")?;
+            Ok(function.call_async(store, (agent, line)).await?.0)
+        })
+        .await
     }
 
     /// Вызвать endpoint пакета.
     pub async fn endpoint(&self, package: &str, name: &str, request: &WebRequest) -> Result<WebResponse> {
-        self.invoke(package, PartKind::Endpoint, name, async |bindings, store| bindings.call_endpoint(store, name, request).await).await
+        self.invoke(package, PartKind::Endpoint, name, async |instance, store| Parts::new(&mut *store, instance)?.call_endpoint(store, name, request).await).await
     }
 
-    async fn invoke<T>(&self, package: &str, kind: PartKind, part: &str, call_part: impl AsyncFnOnce(&Parts, &mut Store<State>) -> wasmtime::Result<T>) -> Result<T> {
+    /// Сообщить подписчикам о событии встроенного пакета: `<пакет>/<событие>`.
+    pub async fn publish(&self, event: &str, payload: &str) {
+        self.deliver(vec![Emitted { name: event.to_string(), payload: payload.to_string() }]).await;
+    }
+
+    /// Вызов части и события, которые за него отправлены. Событие сообщает о случившемся,
+    /// поэтому доходит и тогда, когда сам вызов кончился отказом.
+    async fn invoke<T>(&self, package: &str, kind: PartKind, part: &str, call_part: impl AsyncFnOnce(&Instance, &mut Store<State>) -> wasmtime::Result<T>) -> Result<T> {
+        let events = Arc::default();
+        let outcome = self.invoke_quietly(package, kind, part, &events, call_part).await;
+        let sent = std::mem::take(&mut *events.lock().unwrap());
+        if !sent.is_empty() {
+            self.deliver(sent).await;
+        }
+        outcome
+    }
+
+    /// Передать события подписчикам по очереди. Отказ подписчика остаётся в журнале обращений
+    /// и отправителя не касается. Ответные события идут следом, пока цепочка не длиннее предела.
+    async fn deliver(&self, sent: Vec<Emitted>) {
+        let mut queue: VecDeque<(Emitted, u32)> = sent.into_iter().map(|event| (event, 0)).collect();
+        while let Some((event, depth)) = queue.pop_front() {
+            let Ok(snapshot) = self.inner.kernel.snapshot() else { return };
+            for entry in snapshot.entries.values().filter(|entry| entry.status == Status::Active && entry.package.manifest.permissions.events.contains(&event.name)) {
+                let (name, version) = (entry.package.name(), entry.package.version());
+                let record = |verdict, reason: &str| self.inner.kernel.access.record(name, &version, &[], "event", &event.name, verdict, reason);
+                if depth >= MAX_DEPTH {
+                    record(Verdict::Denied, &format!("цепочка событий длиннее {MAX_DEPTH}"));
+                    continue;
+                }
+                let events = Arc::default();
+                let outcome = self
+                    .invoke_quietly(name, PartKind::Event, &event.name, &events, async |instance, store| {
+                        let function = instance.get_typed_func::<(&str, &str), (Result<(), String>,)>(&mut *store, "event")?;
+                        Ok(function.call_async(store, (&event.name, &event.payload)).await?.0)
+                    })
+                    .await;
+                match outcome {
+                    Ok(Ok(())) => record(Verdict::Allowed, ""),
+                    Ok(Err(reason)) => record(Verdict::Failed, &reason),
+                    Err(error) => record(Verdict::Failed, &format!("{error:#}")),
+                }
+                queue.extend(std::mem::take(&mut *events.lock().unwrap()).into_iter().map(|event| (event, depth + 1)));
+            }
+        }
+    }
+
+    async fn invoke_quietly<T>(&self, package: &str, kind: PartKind, part: &str, events: &Arc<Mutex<Vec<Emitted>>>, call_part: impl AsyncFnOnce(&Instance, &mut Store<State>) -> wasmtime::Result<T>) -> Result<T> {
         self.inner.kernel.target(package, kind, part)?;
         let _permit = self.inner.permits.acquire().await.context("песочница остановлена")?;
         let snapshot = self.inner.kernel.snapshot()?;
         let compiled = self.inner.compiled(package, &snapshot)?;
         let suppliers = Arc::new(self.inner.suppliers(&compiled, &snapshot));
         let limit = Duration::from_millis(compiled.manifest.limits.call_ms);
-        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0, suppliers };
+        let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain: Vec::new(), deadline: Instant::now() + limit, depth: 0, suppliers, events: events.clone() };
         let mut store = self.inner.store(&compiled, call.clone());
         let work = async {
             let instance = compiled.pre.instantiate_async(&mut store).await?;
-            let bindings = Parts::new(&mut store, &instance)?;
-            call_part(&bindings, &mut store).await
+            call_part(&instance, &mut store).await
         };
         let outcome = tokio::time::timeout_at(call.deadline.into(), work).await;
         self.inner.settle(&call, &store, outcome)
@@ -302,7 +432,7 @@ impl Sandbox {
 
 impl Inner {
     fn store(self: &Arc<Self>, compiled: &Compiled, call: Call) -> Store<State> {
-        // Пустой контекст WASI: ни папок, ни окружения, ни вывода, ни разрешения имён.
+        // Контекст WASI без окружения, вывода и разрешения имён; папки — только разрешённые.
         // Сокеты включены только затем, чтобы попытка соединения дошла до проверки адреса:
         // там она пишется в журнал и отклоняется. Без этого пакет получил бы отказ, о котором ядро не знает.
         let mut builder = WasiCtxBuilder::new();
@@ -316,6 +446,11 @@ impl Inner {
             }
             Box::pin(async move { implicit_bind })
         });
+        for access in &call.manifest.permissions.files {
+            if let Err((verdict, reason)) = host::open_folder(&mut builder, &self.kernel.paths, access) {
+                self.kernel.access.record(&call.manifest.name, &call.manifest.package_version.to_string(), &call.chain, "files", &access.path, verdict, &reason);
+            }
+        }
         let memory = MemoryLimit { max_bytes: compiled.manifest.limits.memory_mb as usize * 1024 * 1024, used: 0, tables: 0, hit: false };
         let state = State { ctx: builder.build(), table: ResourceTable::new(), memory, call, inner: self.clone() };
         let mut store = Store::new(&self.engine, state);
@@ -493,6 +628,14 @@ impl Inner {
         }
         let pre = linker.instantiate_pre(&component).map_err(|error| anyhow!("пакет «{name}»: импорты не связаны: {error}"))?;
 
+        // Объявленная часть без кода видна при включении, а не посреди прогона.
+        let parts = &manifest.parts;
+        let declared = [(!parts.checks.is_empty(), "check"), (!parts.agents.is_empty(), "agent-launch"), (!parts.agents.is_empty(), "agent-parse"), (!parts.secrets.is_empty(), "secret"), (!manifest.permissions.events.is_empty(), "event")];
+        for (_, function) in declared.into_iter().filter(|(declared, _)| *declared) {
+            let given = component.component_type().exports(&self.engine).any(|(export, _)| export == function);
+            ensure!(given, "пакет «{name}» объявляет часть, но его код не экспортирует функцию {function}");
+        }
+
         let mut exports = BTreeMap::new();
         for (export, item) in component.component_type().exports(&self.engine) {
             let ComponentItem::ComponentInstance(interface) = item.ty else { continue };
@@ -530,6 +673,15 @@ impl Inner {
         }
         Ok(component)
     }
+}
+
+/// Функция компонента, которой пакет отвечает за часть этого вида.
+fn export_of(kind: PartKind) -> Result<&'static str> {
+    Ok(match kind {
+        PartKind::Endpoint => bail!("endpoint вызывается запросом, а не строкой"),
+        PartKind::Agent => "agent-launch",
+        kind => kind.label(),
+    })
 }
 
 fn check_import(dependent: &str, import: &Import, supplier: &Compiled) -> Result<()> {
@@ -572,6 +724,6 @@ async fn call_package(inner: Weak<Inner>, caller: Call, target: String, interfac
     let own = Instant::now() + Duration::from_millis(compiled.manifest.limits.call_ms);
     let mut chain = caller.chain.clone();
     chain.push(from.name.clone());
-    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1, suppliers: caller.suppliers.clone() };
+    let call = Call { manifest: compiled.manifest.clone(), dir: compiled.dir.clone(), key: compiled.key.clone(), chain, deadline: own.min(caller.deadline), depth: caller.depth + 1, suppliers: caller.suppliers.clone(), events: caller.events.clone() };
     inner.call_export(compiled, call, &interface, &function, params, results).await
 }

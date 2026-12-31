@@ -2,7 +2,7 @@
 //! означает провал песочницы, поэтому ответ всегда начинается с ПРОШЛО или
 //! ОТКЛОНЕНО.
 
-use burnex_sdk::{Package, Request, Response, fetch, log, store};
+use burnex_sdk::{Package, Request, Response, events, exec, fetch, log, secrets, store};
 
 fn get(connection: &str, url: &str, headers: &[(&str, &str)]) -> String {
     match fetch(connection, "GET", url, headers, None) {
@@ -81,6 +81,23 @@ impl Package for Probe {
             "hang" => get("hang", input, &[]),
             // Чужой адрес по имени: куда оно ведёт, решает DNS.
             "fetch" => get("github", input, &[]),
+            "read" => verdict("чтение", std::fs::read_to_string(input)),
+            "write" => verdict("запись", std::fs::write(input, "след пакета")),
+            "program" => {
+                let mut words = input.split(' ').map(str::to_string);
+                let program = words.next().unwrap_or_default();
+                let output = exec::run(&program, &words.collect::<Vec<_>>(), "вход".as_bytes());
+                verdict("программа", output.map(|output| (output.code, String::from_utf8_lossy(&output.stdout).into_owned())))
+            }
+            "secret" => verdict("секрет", secrets::get(input)),
+            "emit" => {
+                let (name, payload) = input.split_once(' ').unwrap_or((input, ""));
+                let sent = verdict("событие", events::emit(name, payload));
+                if payload == "отказ" {
+                    return Err("команда не удалась".to_string());
+                }
+                sent
+            }
             other => return Err(format!("неизвестная команда {other}")),
         })
     }

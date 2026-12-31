@@ -26,7 +26,7 @@ pub trait Builtin: Send + Sync {
 }
 
 /// Первые слова команд самого ядра: они работают при любом составе пакетов.
-pub const KERNEL_COMMANDS: &[&str] = &["alias", "connection", "help", "package", "package-step"];
+pub const KERNEL_COMMANDS: &[&str] = &["alias", "connection", "help", "package", "package-agent", "package-check", "package-secret", "package-step"];
 
 /// Вид части пакета с кодом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,14 @@ pub enum PartKind {
     Command,
     Step,
     Endpoint,
+    /// Проверка для `expect`.
+    Check,
+    /// Бэкенд агента.
+    Agent,
+    /// Источник секретов.
+    Secret,
+    /// Событие другого пакета, на которое этот подписан.
+    Event,
 }
 
 impl PartKind {
@@ -42,15 +50,24 @@ impl PartKind {
             PartKind::Command => "command",
             PartKind::Step => "step",
             PartKind::Endpoint => "endpoint",
+            PartKind::Check => "check",
+            PartKind::Agent => "agent",
+            PartKind::Secret => "secret",
+            PartKind::Event => "event",
         }
     }
 
-    fn declared(self, manifest: &PackageManifest) -> &BTreeMap<String, String> {
-        match self {
+    fn declared(self, manifest: &PackageManifest) -> Vec<&str> {
+        let parts = match self {
             PartKind::Command => &manifest.commands,
             PartKind::Step => &manifest.parts.steps,
             PartKind::Endpoint => &manifest.parts.endpoints,
-        }
+            PartKind::Check => &manifest.parts.checks,
+            PartKind::Agent => &manifest.parts.agents,
+            PartKind::Secret => &manifest.parts.secrets,
+            PartKind::Event => return manifest.permissions.events.iter().map(String::as_str).collect(),
+        };
+        parts.keys().map(String::as_str).collect()
     }
 }
 
@@ -301,9 +318,8 @@ impl Kernel {
         let entry = find(&snapshot, name)?.clone();
         let package = &entry.package;
         entry.ensure_active()?;
-        let declared = kind.declared(&package.manifest);
-        if !declared.contains_key(part) {
-            let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+        let names = kind.declared(&package.manifest);
+        if !names.contains(&part) {
             let reason = format!("{} не объявлена в манифесте", kind.label());
             self.access.record(name, &package.version(), &[], kind.label(), part, Verdict::Denied, &reason);
             bail!("у пакета «{name}» нет части «{part}» ({}). Объявлены: {}", kind.label(), names.join(", "));
@@ -441,9 +457,17 @@ fn read_manifest(dir: &Path) -> Result<PackageManifest> {
 fn consent_digest(package: &Package) -> String {
     // Порядок ключей закреплён: тот же отпечаток считает движок на Node (`src/parts/packages/composition.ts`).
     let limits = &package.manifest.limits;
+    let Permissions { connections, packages, events, files, programs, secrets } = &package.manifest.permissions;
+    let mut permissions = serde_json::json!({ "connections": connections, "packages": packages });
+    // Права, появившиеся позже, входят, только если пакет их просит: прежние согласия остаются в силе.
+    for (name, asked) in [("events", serde_json::json!(events)), ("files", serde_json::json!(files)), ("programs", serde_json::json!(programs)), ("secrets", serde_json::json!(secrets))] {
+        if asked.as_array().is_some_and(|asked| !asked.is_empty()) {
+            permissions[name] = asked;
+        }
+    }
     let request = serde_json::json!({
         "package": package.key,
-        "permissions": { "connections": package.manifest.permissions.connections, "packages": package.manifest.permissions.packages },
+        "permissions": permissions,
         "limits": { "call_ms": limits.call_ms, "memory_mb": limits.memory_mb },
         "native": package.mark.as_ref().filter(|mark| !mark.native.is_empty()).map(|mark| &mark.digest),
     });

@@ -83,6 +83,8 @@ pub struct RunOptions<'a> {
     pub env_overrides: IndexMap<String, String>,
     /// Профиль или бэкенд агента на этот прогон (`--agent`): конфигурация уже разрешена с ним, здесь — запись манифеста.
     pub agent_override: Option<String>,
+    /// Прогон записан и закончен: исход документом, для события пакетам.
+    pub finished: Box<dyn Fn(&Value) + 'a>,
 }
 
 fn needs_all(job: &Job) -> bool {
@@ -137,7 +139,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
             match &step.body {
                 StepBody::Run { .. } => {}
                 StepBody::Agent { agent, output_schema_path, mcp, profile_context, permissions, effort, .. } => {
-                    let Some(backend) = config.backends.get(agent).filter(|_| backend::BACKENDS.contains(&agent.as_str())) else { return at(&format!("бэкенд {agent}")) };
+                    let Some(backend) = config.backends.get(agent).filter(|_| backend::known(agent)) else { return at(&format!("бэкенд {agent}")) };
                     // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
                     if agent != "claude" {
                         if untranslated_permissions(agent, permissions.as_deref(), backend) {
@@ -897,6 +899,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         engine.bookkeep_run("дозапись хранилища расхода", || burnex_views::ledger::ensure_usage_record(runs_root, &key.to_string_lossy(), &engine.run_id).map(drop).map_err(anyhow::Error::msg))?;
     }
     engine.event(json!({ "kind": "run.finished", "status": status, "exit_code": exit_code }))?;
+    (options.finished)(&json!({ "run_id": run_id, "pipeline": pipeline.name, "status": status, "exit_code": exit_code, "project": options.project_root }));
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));

@@ -79,5 +79,9 @@ describe('экран Connections', () => {
     assert.equal(html.match(/I trust this code/g)?.length, 1);
     assert.equal(html.match(/disabled=""[^>]*>Allow and enable/g)?.length, 1);
     assert.equal(permissionsText({}), 'nothing: no network, no files, no other packages');
+    assert.equal(
+      permissionsText({ events: ['pipelines/run-finished'], files: [{ path: './docs', mode: 'read' }, { path: '~/out', mode: 'write' }], secrets: ['key'], programs: ['git'] }),
+      'events: pipelines/run-finished; reads files in ./docs; reads and writes files in ~/out; secret values: key; programs outside the sandbox with your rights: git',
+    );
   });
 });

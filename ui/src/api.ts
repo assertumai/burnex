@@ -1679,6 +1679,10 @@ export async function removeConnection(name: string): Promise<void> {
 
 /** Права, которые пакет ядра просит в манифесте. */
 export interface KernelPermissions {
+  readonly events?: readonly string[];
+  readonly files?: readonly { readonly path: string; readonly mode: 'read' | 'write' }[];
+  readonly programs?: readonly string[];
+  readonly secrets?: readonly string[];
   readonly connections?: readonly string[];
   readonly packages?: readonly string[];
 }

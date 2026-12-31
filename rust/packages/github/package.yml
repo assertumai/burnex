@@ -3,7 +3,7 @@ kind: package
 name: github
 description: GitHub — PR, ветки и файлы через подключение пользователя
 package_version: 0.2.0
-kernel: ^0.1
+kernel: ^0.2
 wasm: target/wasm32-wasip2/release/github.wasm
 permissions:
   connections: [github]

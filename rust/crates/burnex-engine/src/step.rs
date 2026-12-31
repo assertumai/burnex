@@ -33,6 +33,11 @@ pub(crate) struct StepDone {
     pub cause: &'static str,
 }
 
+/// Файл `burnex`, который ведёт прогон: он же зовёт части пакетов.
+pub(crate) fn own_binary() -> String {
+    std::env::current_exe().map_or_else(|_| "burnex".to_string(), |path| path.to_string_lossy().into_owned())
+}
+
 /// Умеет ли исполнитель эту проверку.
 pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
     match predicate {
@@ -609,7 +614,7 @@ impl Engine<'_> {
                 let mut argv = resolved.argv.clone();
                 // В журнале и ключе шага — имя, а исполняет тот же файл, что ведёт прогон.
                 if resolved.runner == SANDBOX_RUNNER {
-                    argv[0] = std::env::current_exe().map_or_else(|_| argv[0].clone(), |path| path.to_string_lossy().into_owned());
+                    argv[0] = own_binary();
                 }
                 (argv, false, skip_exit_code, output_schema_path, Some(resolved))
             }
@@ -868,8 +873,9 @@ impl Engine<'_> {
                     result
                 }
                 Predicate::Script { path, outcome } => match outcome {
-                    ScriptOutcome::Unresolved(unresolved) => verdict("script", false, json!(path), &|| describe_script_unresolved(unresolved, None)),
+                    ScriptOutcome::Unresolved(unresolved) => verdict(if matches!(unresolved, burnex_document::model::ScriptUnresolved::CheckUnavailable { .. }) { "check" } else { "script" }, false, json!(path), &|| describe_script_unresolved(unresolved, None)),
                     ScriptOutcome::Resolved(script) => {
+                        let packaged = script.runner == SANDBOX_RUNNER;
                         *check.calls += 1;
                         let dir = check.dir.join(format!("script-{}", check.calls));
                         make_dir(&dir)?;
@@ -879,6 +885,12 @@ impl Engine<'_> {
                         if let Some(structured) = check.structured {
                             told["structured"] = structured.clone();
                         }
+                        let mut argv = script.argv.clone();
+                        // Проверка пакета файлов шага не видит: вывод приходит ей во входе.
+                        if packaged {
+                            told["text"] = json!(check.text);
+                            argv[0] = own_binary();
+                        }
                         atomic_write(&input, &document(&told))?;
                         let mut script_env = env.clone();
                         for (name, value) in [("INPUT", &input), ("OUTPUT", &output)] {
@@ -886,14 +898,14 @@ impl Engine<'_> {
                                 script_env.insert(format!("{prefix}{name}"), value.to_string_lossy().into_owned());
                             }
                         }
-                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None, mask: self.masker(), grace: GRACE, stall: None }, check.cancel)?;
+                        let ended = run_process(&Spawn { argv: &argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None, mask: self.masker(), grace: GRACE, stall: None }, check.cancel)?;
                         let code = match ended {
                             Ended::Exited(code) => code,
                             _ => None,
                         };
                         // Причину отказа скрипт называет сам в `output.json`.
                         let told = || fs::read_to_string(&output).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|value| value["reason"].as_str().map(str::to_string));
-                        verdict("script", code == Some(0), json!(path), &|| told().unwrap_or_else(|| format!("код возврата {}", code.map_or_else(|| "нет".to_string(), |code| code.to_string()))))
+                        verdict(if packaged { "check" } else { "script" }, code == Some(0), json!(path), &|| told().unwrap_or_else(|| format!("код возврата {}", code.map_or_else(|| "нет".to_string(), |code| code.to_string()))))
                     }
                 },
                 // Целостность памяти: шаг валит только красное нарушение, жёлтое видно в подробности.

@@ -253,6 +253,14 @@ impl Kernel {
         Ok(token)
     }
 
+    /// Значение секрета, который пользователь завёл в файле подключений.
+    /// Право пакета на него проверяет вызывающий.
+    pub fn secret(&self, name: &str) -> Result<String, String> {
+        let file = self.connections().map_err(|error| format!("{error:#}"))?;
+        let source = file.secrets.get(name).ok_or_else(|| format!("секрет «{name}» не заведён: раздел secrets в {}", self.paths.connections_file().display()))?;
+        self.token(source)
+    }
+
     /// Забыть прочитанные токены: после замены или удаления токена.
     pub fn forget_tokens(&self) {
         self.net.tokens.lock().unwrap().clear();

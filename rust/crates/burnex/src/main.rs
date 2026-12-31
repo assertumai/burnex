@@ -8,6 +8,7 @@ mod connection;
 mod develop;
 mod interface;
 mod marketplace;
+mod parts;
 mod pipelines;
 mod runs;
 mod serve;
@@ -18,9 +19,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use burnex_document::uses::SANDBOX_COMMAND;
 use burnex_kernel::{Ask, DisableOutcome, EnableOutcome, Grant, Kernel, PartKind, Paths, RemoveOutcome, Scope, Status};
-use burnex_manifest::{CLI, INTERFACE, Limits, PIPELINES, Permissions};
+use burnex_manifest::{CLI, FileMode, INTERFACE, Limits, PIPELINES, Permissions};
 use burnex_sandbox::Sandbox;
 
 const HELP: &str = "\
@@ -135,10 +135,12 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", name, "--help" | "-h"] => help(&kernel()?, name),
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
-        [SANDBOX_COMMAND, package, step, project] => package_step(package, step, Path::new(project)),
         ["alias", rest @ ..] => alias(&*kernel()?, rest),
         ["connection", rest @ ..] => connection::run(&kernel()?, rest),
         [command, ..] => {
+            if let Some(code) = parts::run(&words)? {
+                return Ok(code);
+            }
             let kernel = kernel()?;
             match kernel.short_command_owner(command)? {
                 Some(owner) => command_of(&kernel, &owner, command, &args[1..]),
@@ -228,6 +230,18 @@ fn print_permissions(permissions: &Permissions) {
     if !permissions.packages.is_empty() {
         println!("  вызов пакетов: {}", permissions.packages.join(", "));
     }
+    if !permissions.events.is_empty() {
+        println!("  события: {}", permissions.events.join(", "));
+    }
+    for access in &permissions.files {
+        println!("  файлы, {}: {}", if access.mode == FileMode::Write { "чтение и запись" } else { "чтение" }, access.path);
+    }
+    if !permissions.secrets.is_empty() {
+        println!("  значения секретов: {}", permissions.secrets.join(", "));
+    }
+    if !permissions.programs.is_empty() {
+        println!("  программы вне песочницы, с вашими правами: {}", permissions.programs.join(", "));
+    }
 }
 
 fn print_limits(limits: &Limits) {
@@ -243,7 +257,7 @@ pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, mut grant: Grant) -> Resu
             println!("Пакет «{name}» содержит код и просит:");
             print_permissions(&permissions);
             print_limits(&limits);
-            println!("Всё остальное коду в песочнице запрещено.");
+            println!("Всё остальное коду пакета запрещено.");
             grant.permissions = grant.permissions || (asks && confirm("Дать эти права?")?);
         }
         if !native.is_empty() {
@@ -391,26 +405,6 @@ fn command_input(args: &[String]) -> Result<String> {
         }
     }
     Ok(serde_json::Value::Object(fields).to_string())
-}
-
-/// Шаг пакета в песочнице — так его зовёт прогон. Вход и выход те же, что у шага со скриптом:
-/// файлы `BURNEX_INPUT` и `BURNEX_OUTPUT`. Проект назван явно: рабочее дерево прогона — не он.
-fn package_step(package: &str, step: &str, project: &Path) -> Result<i32> {
-    let input = match std::env::var_os("BURNEX_INPUT") {
-        Some(file) => std::fs::read_to_string(&file).with_context(|| format!("не прочитан вход шага {}", file.to_string_lossy()))?,
-        None => "{}".to_string(),
-    };
-    let sandbox = Sandbox::new(Arc::new(kernel_of(project)?))?;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let output = runtime.block_on(sandbox.run(package, PartKind::Step, step, &input))?;
-    println!("{output}");
-    // Выход шага — документ JSON; обычный текст остаётся печатью.
-    if let Some(file) = std::env::var_os("BURNEX_OUTPUT")
-        && serde_json::from_str::<serde_json::Value>(&output).is_ok()
-    {
-        std::fs::write(&file, &output).with_context(|| format!("не записан выход шага {}", file.to_string_lossy()))?;
-    }
-    Ok(0)
 }
 
 fn command_of(kernel: &Arc<Kernel>, name: &str, command: &str, args: &[String]) -> Result<i32> {

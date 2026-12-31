@@ -70,7 +70,7 @@ fn expand_case(case: &Value, engine: &str) -> Value {
 
 /// Текст замка и, по работам, текст, от которого берётся хеш работы.
 fn lint_of(expanded: &ExpandedPipeline, resolved: &burnex_document::config::resolve::Resolved, cwd: &str) -> Value {
-    let adapters = adapters(&resolved.shipped_plugins);
+    let adapters = adapters(resolved);
     json!(lint_pipeline(expanded, &LintOptions { config: &resolved.config, cwd: Some(cwd), adapters: &adapters }))
 }
 

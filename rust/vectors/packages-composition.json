@@ -86,6 +86,39 @@
   }
  },
  {
+  "name": "права на события, файлы, программы и секреты",
+  "home": {
+   "rights": {
+    "package.yml": "version: 2\nkind: package\nname: rights\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { events: [pipelines/run-finished], files: [{ path: ./docs }, { path: ~/out, mode: write }], programs: [git], secrets: [key] }\n"
+   },
+   "wider": {
+    "package.yml": "version: 2\nkind: package\nname: wider\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { events: [pipelines/run-finished], files: [{ path: ./docs }, { path: ~/out, mode: write }], programs: [git], secrets: [key] }\n"
+   }
+  },
+  "state": {
+   "packages": {
+    "rights": {
+     "enabled": true,
+     "consent": {
+      "digest": "0d4adb81273286ab43fa6dee2f0afe84550b328f7fd633316dc7c76e29b55b73",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "wider": {
+     "enabled": true,
+     "consent": {
+      "digest": "a29bb392d336bcfc6bd3f7277eeb1831a71f3c774212a3ed9d2c5920d6efb466",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "expected": {
+   "rights": null,
+   "wider": "ждёт согласия, дать: burnex package enable wider"
+  }
+ },
+ {
   "name": "зависимости",
   "home": {
    "base": {
@@ -130,7 +163,7 @@
    "old": "не работает: нужен пакет «base» версии ^2, установлена 1.2.0",
    "lost": "не работает: нет пакета «nowhere»",
    "runs": "не работает: пакет «pipelines» отключён",
-   "next": "не работает: нужен контракт ядра >=9, у ядра 0.1.0",
+   "next": "не работает: нужен контракт ядра >=9, у ядра 0.2.0",
    "a": "не работает: цикл зависимостей: a → b → a",
    "b": "не работает: цикл зависимостей: b → a → b"
   }

@@ -21,6 +21,7 @@ burnex-runcmd = { path = "../burnex-runcmd" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 burnex-server = { path = "../burnex-server" }
 rpassword.workspace = true
+serde.workspace = true
 indexmap.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
@@ -29,5 +30,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
-serde.workspace = true
 yaml_serde.workspace = true

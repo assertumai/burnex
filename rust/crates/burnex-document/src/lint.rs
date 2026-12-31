@@ -8,19 +8,21 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock};
 
 use burnex_base::Fault;
+use burnex_kernel::Paths;
 use burnex_base::units::{Amount, format_duration, format_money, format_tokens, js_number, parse_duration};
 use indexmap::{IndexMap, IndexSet};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::ajv;
-use crate::config::resolve::cabinet_dir;
+use crate::config::resolve::{Resolved, cabinet_dir};
 use crate::config::typed::{BackendConfig, Config, describe_known_agents};
 use crate::cron::{ScheduleEntry, check_schedule_entry};
 use crate::expr::{parse_expression, references};
 use crate::graph::{AllMarker, Graph, JobNode, Needs, ProblemKind, build_graph};
 use crate::interpolate::Substitution;
 use crate::model::*;
+use crate::packages::{build_package_index, is_package_address, package_part};
 use crate::outputs::{MAX_OUTPUT_KEYS, OutputPolicy, key_rejection, needs_job_segment};
 use crate::paths::{dirname, join, resolve};
 use crate::schema::pattern_matches;
@@ -107,13 +109,14 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../schemas/lint-registry.json")).unwrap_or(Registry { backends: IndexMap::new(), builtin_backends: Vec::new(), secret_providers: IndexMap::new(), published: Map::new() })
 });
 
-/// Бэкенды, у которых есть адаптер: встроенные и те, чей поставляемый модуль
-/// назван в `plugins`.
-pub fn adapters(shipped_plugins: &[String]) -> Vec<String> {
+/// Бэкенды, у которых есть адаптер: встроенные, те, чей поставляемый модуль назван
+/// в `plugins`, и агенты действующих пакетов.
+pub fn adapters(resolved: &Resolved) -> Vec<String> {
     let mut names = REGISTRY.builtin_backends.clone();
-    for shipped in crate::config::typed::SHIPPED.backends.iter().filter(|shipped| shipped_plugins.contains(&shipped.specifier)) {
+    for shipped in crate::config::typed::SHIPPED.backends.iter().filter(|shipped| resolved.shipped_plugins.contains(&shipped.specifier)) {
         names.extend(shipped.backends.as_object().into_iter().flat_map(|backends| backends.keys().cloned()));
     }
+    names.extend(resolved.package_agents.iter().cloned());
     names
 }
 
@@ -262,6 +265,7 @@ pub fn describe_script_unresolved(unresolved: &ScriptUnresolved, uses: Option<&U
     match unresolved {
         ScriptUnresolved::FileNotFound { searched, broken } => format!("Файл скрипта не найден ни в одном слое. Искали: {}{}", searched.join(", "), describe_broken(broken)),
         ScriptUnresolved::ResourceConflict { resource, name, packages } => describe_resource_conflict(resource, name, packages),
+        ScriptUnresolved::CheckUnavailable { name, detail } => format!("Проверка {name} недоступна: {detail}"),
         ScriptUnresolved::UnknownRunner { runner, known } => match uses {
             None => format!("Неизвестный раннер {runner}. Известны: {}", known.join(", ")),
             Some(uses) => format!("Манифест шага {} ({}) называет неизвестный раннер {runner}. Известны: {}", uses.name, manifest(uses), known.join(", ")),
@@ -452,6 +456,13 @@ impl<'a> Lint<'a> {
     fn provider_issue(&self, provider: &str, params: &Map<String, Value>) -> Result<Option<String>, String> {
         match REGISTRY.secret_providers.get(provider) {
             Some(schema) => Ok(params_issue(schema, params)),
+            // Параметры источника из пакета проверяет сам пакет: схемы у него нет.
+            None if is_package_address(provider) => {
+                let home = Path::new(&self.options.config.global_config_dir);
+                let project = Paths::find_project(Path::new(self.options.cwd.unwrap_or(&dirname(&self.pipeline.file))), home);
+                let index = build_package_index(project.as_deref().map(Path::to_string_lossy).as_deref(), &home.join("config.yml").to_string_lossy());
+                package_part(&index, provider, |parts| &parts.secrets).map(|_| None)
+            }
             None => {
                 let known = sorted(REGISTRY.secret_providers.keys().map(String::as_str));
                 Err(if known.is_empty() { "Провайдеров не заведено вовсе".to_string() } else { format!("Доступны: {}", known.join(", ")) })
@@ -1069,7 +1080,7 @@ impl<'a> Lint<'a> {
             structured_output: backend.structured_output && adapter.is_none_or(|adapter| adapter.structured_output),
             strict_permissions: backend.strict_permissions && adapter.is_none_or(|adapter| adapter.strict_permissions),
             mcp: backend.mcp && adapter.is_none_or(|adapter| adapter.mcp),
-            schema_from_text: adapter.is_some_and(|adapter| adapter.schema_from_text),
+            schema_from_text: is_package_address(name) || adapter.is_some_and(|adapter| adapter.schema_from_text),
         }
     }
 
@@ -1213,6 +1224,8 @@ impl<'a> Lint<'a> {
             ScriptUnresolved::StepNotFound { name, searched, broken } => {
                 own(format!("Шаг {address}: переиспользуемый шаг {name} не найден ни в одном слое"), "uses").hint(format!("Искали: {}{}", searched.join(", "), describe_broken(broken)))
             }
+            // Проверку называет только предикат: шаг её не разрешает.
+            ScriptUnresolved::CheckUnavailable { .. } => own(describe_script_unresolved(unresolved, None), "expect"),
             ScriptUnresolved::ManifestInvalid { name, manifest_path, detail } => own(format!("Шаг {address}: манифест шага {name} некорректен"), "uses").hint(format!("{manifest_path}: {detail}")),
             ScriptUnresolved::NameMismatch { name, manifest_name, manifest_path } => own(format!("Шаг {address}: манифест объявляет name: {manifest_name}, а каталог называется {name}"), "uses").hint(manifest_path),
             ScriptUnresolved::StepFileMissing { name, manifest_path, expected_path } => own(format!("Шаг {address}: файл шага {name} не найден"), "uses").hint(format!("Ожидался {expected_path} (манифест {manifest_path})")),
@@ -1233,6 +1246,7 @@ impl<'a> Lint<'a> {
                 Diagnostic::error(format!("Файл предиката script у {label} не найден ни в одном слое")).file(file).at(script_at).hint(format!("Искали: {}{}", searched.join(", "), describe_broken(broken)))
             }
             ScriptUnresolved::ResourceConflict { resource, name, packages } => Diagnostic::error(format!("Предикат script у {label}: {}", describe_resource_conflict(resource, name, packages))).file(file).at(script_at),
+            ScriptUnresolved::CheckUnavailable { name, detail } => Diagnostic::error(format!("Проверка {name} у {label} недоступна: {detail}")).file(file).at(format!("{at}.check")),
             ScriptUnresolved::UnknownRunner { runner, known } => Diagnostic::error(format!("Предикат script у {label} называет неизвестный раннер {runner}")).file(file).at(at).hint(format!("Известны: {}", tables(known))),
             ScriptUnresolved::RunnerUndetermined { extensions } => Diagnostic::error(format!("Раннер предиката script у {label} не определяется ни расширением, ни shebang"))
                 .file(file)

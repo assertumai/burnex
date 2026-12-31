@@ -1,6 +1,6 @@
 //! Сторона пакета Burnex. Пакет с кодом собирается в компонент WASM и работает
-//! в песочнице: у него нет файлов, сети и окружения. Наружу он ходит только
-//! через функции ядра из этого крейта.
+//! в песочнице: у него нет сети и окружения, а файлы есть только в папках из
+//! `permissions.files`. Наружу он ходит через функции ядра из этого крейта.
 //!
 //! ```ignore
 //! use burnex_sdk::Package;
@@ -26,14 +26,14 @@
 pub mod bindings {
     wit_bindgen::generate!({
         path: "wit",
-        world: "parts",
+        world: "full",
         pub_export_macro: true,
         export_macro_name: "export_parts",
         default_bindings_module: "burnex_sdk::bindings",
     });
 }
 
-pub use bindings::burnex::kernel::{http, log, store};
+pub use bindings::burnex::kernel::{events, exec, http, log, secrets, store};
 pub use bindings::{Guest, Request, Response};
 
 /// Части пакета. Реализуйте те, что объявлены в манифесте; остальные отвечают отказом.
@@ -51,6 +51,40 @@ pub trait Package {
     /// Endpoint демона: `/api/packages/<пакет>/<имя>`.
     fn endpoint(name: &str, _request: Request) -> Response {
         Response::text(404, &format!("неизвестный endpoint {name}"))
+    }
+
+    /// Проверка для `expect`: `check: <пакет>/<имя>`. Вход — JSON с полями `params`,
+    /// `exit_code`, `text`, `structured`. `Err` — причина, по которой проверка не пройдена.
+    fn check(name: &str, _input: &str) -> Result<(), String> {
+        Err(format!("неизвестная проверка {name}"))
+    }
+
+    /// Команда запуска агента: JSON `{"command": [...], "env": {...}, "stdin": "..."}`.
+    fn agent_launch(name: &str, _invocation: &str) -> Result<String, String> {
+        Err(format!("неизвестный агент {name}"))
+    }
+
+    /// Строка вывода агента — событием JSON. По умолчанию вывод агента — простой текст ответа.
+    fn agent_parse(_name: &str, line: &str) -> String {
+        let mut quoted = String::from("{\"type\":\"text\",\"text\":\"");
+        for sign in line.chars() {
+            match sign {
+                '"' | '\\' => quoted.extend(['\\', sign]),
+                sign if sign.is_control() => quoted.push_str(&format!("\\u{:04x}", sign as u32)),
+                sign => quoted.push(sign),
+            }
+        }
+        quoted + "\"}"
+    }
+
+    /// Источник секретов: `provider: <пакет>/<имя>`. Вход — JSON с полями `params`, `secret`, `env`.
+    fn secret(name: &str, _input: &str) -> Result<String, String> {
+        Err(format!("неизвестный источник секретов {name}"))
+    }
+
+    /// Событие другого пакета, на которое подписан этот: `<пакет>/<событие>`.
+    fn event(name: &str, _payload: &str) -> Result<(), String> {
+        Err(format!("неизвестное событие {name}"))
     }
 }
 
@@ -89,6 +123,26 @@ macro_rules! export {
 
             fn endpoint(name: String, request: $crate::Request) -> $crate::Response {
                 <$package as $crate::Package>::endpoint(&name, request)
+            }
+
+            fn check(name: String, input: String) -> Result<(), String> {
+                <$package as $crate::Package>::check(&name, &input)
+            }
+
+            fn agent_launch(name: String, invocation: String) -> Result<String, String> {
+                <$package as $crate::Package>::agent_launch(&name, &invocation)
+            }
+
+            fn agent_parse(name: String, line: String) -> String {
+                <$package as $crate::Package>::agent_parse(&name, &line)
+            }
+
+            fn secret(name: String, input: String) -> Result<String, String> {
+                <$package as $crate::Package>::secret(&name, &input)
+            }
+
+            fn event(name: String, payload: String) -> Result<(), String> {
+                <$package as $crate::Package>::event(&name, &payload)
             }
         }
 

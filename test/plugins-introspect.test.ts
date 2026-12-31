@@ -158,7 +158,7 @@ describe('introspect: приписывание вклада строке дер�
 
   // Задача 7.4 (builtin-predicates-as-row): все десять встроенных предикатов
   // числятся за строкой `predicates`, а не за встроенным вне строк.
-  it('строка predicates названа всеми десятью встроенными предикатами', async () => {
+  it('строка predicates названа всеми встроенными предикатами', async () => {
     const place = bed();
     const config = resolved(place, '');
 
@@ -168,7 +168,7 @@ describe('introspect: приписывание вклада строке дер�
     const predicatesRow = model.rows.find((row) => row.id === 'predicates');
     assert.deepEqual(
       [...(predicatesRow?.contributions.predicates ?? [])].sort(),
-      ['changed_only', 'cmd', 'exit_code', 'file_exists', 'judge', 'knowledge_valid', 'matches', 'not_matches', 'schema', 'script'],
+      ['changed_only', 'check', 'cmd', 'exit_code', 'file_exists', 'judge', 'knowledge_valid', 'matches', 'not_matches', 'schema', 'script'],
     );
   });
 

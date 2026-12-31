@@ -2,15 +2,21 @@
 //! Перенос `run/secrets.ts`, провайдера `secrets/envFile.ts` и `run/journal/mask.ts`.
 //!
 //! Значение доходит до двух мест: окружения процесса шага и маскировщика журнала. Ни в замок,
-//! ни в ключ шага, ни в манифест оно не попадает. Из провайдеров перенесён один `env-file`:
-//! связку ключей и провайдеров плагинов исполнитель называет неумением.
+//! ни в ключ шага, ни в манифест оно не попадает. Провайдеров два: `env-file` и источник
+//! из пакета, `<пакет>/<имя>`; связку ключей и провайдеров плагинов исполнитель называет неумением.
 
+use std::io::Write as _;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use burnex_document::config::typed::Config;
 use burnex_document::model::{Pipeline, Predicate, StepBody};
+use burnex_document::packages::is_package_address;
+use burnex_document::uses::SECRET_COMMAND;
 use indexmap::IndexMap;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::step::own_binary;
 
 /// Порог длины значения: короткое замаскировало бы половину журнала.
 const MIN_LENGTH: usize = 8;
@@ -156,6 +162,9 @@ impl Target<'_> {
 
     /// Чего исполнитель с записью не умеет: чужой провайдер либо параметры не по его схеме — их объясняет движок.
     fn unsupported(&self) -> Option<String> {
+        if is_package_address(self.provider) {
+            return None;
+        }
         if self.provider != PROVIDER {
             return Some(format!("провайдер секретов {} ({})", self.provider, self.at));
         }
@@ -167,8 +176,36 @@ impl Target<'_> {
         Refusal { message: format!("{}: {reason}", self.refused), at: self.at.clone(), hint: hint.map(str::to_string) }
     }
 
-    /// Значение записи провайдером `env-file`; путь файла отсчитывается от `root`.
-    fn resolve(&self, root: &Path) -> Result<String, Refusal> {
+    /// Значение записи; путь файла отсчитывается от `root`.
+    fn resolve(&self, root: &Path, project: &Path) -> Result<String, Refusal> {
+        let value = if is_package_address(self.provider) { self.from_package(project)? } else { self.from_file(root)? };
+        if value.is_empty() {
+            return Err(self.refusal(format!("провайдер {} вернул пустое значение", self.provider), None));
+        }
+        if value.encode_utf16().count() < MIN_LENGTH {
+            return Err(self.refusal(format!("значение короче {MIN_LENGTH} символов"), Some("Короткое значение нельзя надёжно замаскировать в журнале: оно совпадало бы с обычным текстом")));
+        }
+        Ok(value)
+    }
+
+    /// Источник из пакета: его зовёт сам `burnex` отдельным процессом. Срок ставит песочница.
+    fn from_package(&self, project: &Path) -> Result<String, Refusal> {
+        let failed = |what: String| self.refusal(format!("провайдер {} завершился ошибкой: секрет {}: {what}", self.provider, self.secret), None);
+        let (package, name) = self.provider.split_once('/').unwrap_or_default();
+        let input = json!({ "params": self.params, "secret": self.secret, "env": self.env }).to_string();
+        let mut child = Command::new(own_binary()).args([SECRET_COMMAND, package, name]).arg(project).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| failed(error.to_string()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let output = child.wait_with_output().map_err(|error| failed(error.to_string()))?;
+        if !output.status.success() {
+            return Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        }
+        String::from_utf8(output.stdout).map_err(|_| failed("значение не текст".to_string()))
+    }
+
+    /// Провайдер `env-file`.
+    fn from_file(&self, root: &Path) -> Result<String, Refusal> {
         let failed = |what: String| self.refusal(format!("провайдер {PROVIDER} завершился ошибкой: секрет {}: {what}", self.secret), None);
         let file = self.text("file").unwrap_or_default();
         let path = if Path::new(file).is_absolute() { Path::new(file).to_path_buf() } else { root.join(file) };
@@ -177,12 +214,6 @@ impl Target<'_> {
         }
         let key = self.text("key").unwrap_or(self.env);
         let Some((_, value)) = parse_env_file(&path).into_iter().rev().find(|(name, _)| name == key) else { return Err(failed(format!("в файле {file} нет ключа {key}"))) };
-        if value.is_empty() {
-            return Err(self.refusal(format!("провайдер {PROVIDER} вернул пустое значение"), None));
-        }
-        if value.encode_utf16().count() < MIN_LENGTH {
-            return Err(self.refusal(format!("значение короче {MIN_LENGTH} символов"), Some("Короткое значение нельзя надёжно замаскировать в журнале: оно совпадало бы с обычным текстом")));
-        }
         Ok(value)
     }
 }
@@ -240,8 +271,8 @@ pub(crate) fn resolve(pipeline: &Pipeline, config: &Config, project_root: &Path)
     let mut vault = Vault::default();
     for (backend, target) in targets(pipeline, config) {
         match backend {
-            None => drop(vault.secrets.insert(target.secret.clone(), target.resolve(project_root)?)),
-            Some(backend) => vault.credentials.entry(backend).or_default().push((target.env.to_string(), target.resolve(Path::new(&config.global_config_dir))?)),
+            None => drop(vault.secrets.insert(target.secret.clone(), target.resolve(project_root, project_root)?)),
+            Some(backend) => vault.credentials.entry(backend).or_default().push((target.env.to_string(), target.resolve(Path::new(&config.global_config_dir), project_root)?)),
         }
     }
     vault.masker = Masker::new(vault.secrets.values().cloned().chain(vault.credentials.values().flatten().map(|(_, value)| value.clone())));
@@ -251,7 +282,6 @@ pub(crate) fn resolve(pipeline: &Pipeline, config: &Config, project_root: &Path)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn longer_values_are_masked_first_and_keys_are_masked_too() {
@@ -275,9 +305,9 @@ mod tests {
             let params: &'static Map<String, Value> = Box::leak(Box::new(params.as_object().cloned().unwrap()));
             Target { refused: "Секрет x не разрешён".into(), at: "secrets.x".into(), provider, params, secret: "x".into(), env }
         };
-        let refused = |params: Value, env: &'static str| target("env-file", params, env).resolve(&dir).unwrap_err();
-        assert_eq!(target("env-file", json!({ "file": "vault.env" }), "TOKEN").resolve(&dir).unwrap(), "значение-длинное");
-        assert_eq!(target("env-file", json!({ "file": "vault.env", "key": "TOKEN_TWO" }), "TOKEN").resolve(&dir).unwrap(), "второе значение");
+        let refused = |params: Value, env: &'static str| target("env-file", params, env).resolve(&dir, &dir).unwrap_err();
+        assert_eq!(target("env-file", json!({ "file": "vault.env" }), "TOKEN").resolve(&dir, &dir).unwrap(), "значение-длинное");
+        assert_eq!(target("env-file", json!({ "file": "vault.env", "key": "TOKEN_TWO" }), "TOKEN").resolve(&dir, &dir).unwrap(), "второе значение");
         let short = refused(json!({ "file": "vault.env" }), "SHORT");
         assert_eq!((short.message.as_str(), short.at.as_str(), short.hint.is_some()), ("Секрет x не разрешён: значение короче 8 символов", "secrets.x", true));
         assert_eq!(refused(json!({ "file": "vault.env" }), "EMPTY").message, "Секрет x не разрешён: провайдер env-file вернул пустое значение");

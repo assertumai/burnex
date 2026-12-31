@@ -96,12 +96,59 @@ pub struct Permissions {
     /// Пакеты, чьи библиотеки он вызывает.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
+    /// События других пакетов, о которых ядро сообщает этому: `<пакет>/<событие>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+    /// Папки пользователя, которые видит код пакета.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileAccess>,
+    /// Программы, которые пакет запускает. Они работают вне песочницы, с правами пользователя.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
+    /// Секреты, значения которых получает код пакета. Токены подключений сюда не входят.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 impl Permissions {
     pub fn is_empty(&self) -> bool {
-        self.connections.is_empty() && self.packages.is_empty()
+        *self == Self::default()
     }
+}
+
+/// Папка и что в ней можно. Путь — `~/…`, `./…` (от корня проекта) либо абсолютный;
+/// тем же путём папку открывает код пакета.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileAccess {
+    pub path: String,
+    #[serde(default)]
+    pub mode: FileMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileMode {
+    #[default]
+    Read,
+    Write,
+}
+
+impl FileAccess {
+    fn is_valid(&self) -> bool {
+        let rooted = ["~/", "./", "/"].iter().find_map(|root| self.path.strip_prefix(root));
+        rooted.is_some_and(|rest| rest.is_empty() || rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+    }
+}
+
+/// Имя программы без пути: ищется в `PATH`.
+fn is_program(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.chars().all(|sign| sign.is_ascii_alphanumeric() || "._+-".contains(sign))
+}
+
+/// Имя части другого пакета: `<пакет>/<часть>`.
+pub fn split_address(address: &str) -> Option<(&str, &str)> {
+    address.split_once('/').filter(|(package, part)| is_slug(package) && is_slug(part))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -145,11 +192,28 @@ pub struct Parts {
     pub endpoints: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub widgets: BTreeMap<String, String>,
+    /// Проверки для `expect`: `check: <пакет>/<имя>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, String>,
+    /// Бэкенды агентов: `agent: <пакет>/<имя>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, String>,
+    /// Источники секретов: `provider: <пакет>/<имя>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
+    /// События, о которых пакет сообщает другим.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, String>,
 }
 
 impl Parts {
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty() && self.endpoints.is_empty() && self.widgets.is_empty()
+        *self == Self::default()
+    }
+
+    /// Части, у которых есть код. Виджеты — файлы интерфейса.
+    fn with_code(&self) -> impl Iterator<Item = &BTreeMap<String, String>> {
+        [&self.steps, &self.endpoints, &self.checks, &self.agents, &self.secrets, &self.events].into_iter()
     }
 }
 
@@ -166,8 +230,8 @@ impl PackageManifest {
         let manifest: Self = yaml_serde::from_str(text).context("package.yml не разобран")?;
         manifest.validate()?;
         if manifest.version == 2 {
-            let code = !manifest.commands.is_empty() || !manifest.parts.steps.is_empty() || !manifest.parts.endpoints.is_empty();
-            ensure!(!code || manifest.wasm.is_some(), "у пакета объявлены команды, шаги или endpoints, но нет поля wasm");
+            let code = !manifest.commands.is_empty() || manifest.parts.with_code().any(|parts| !parts.is_empty());
+            ensure!(!code || manifest.wasm.is_some(), "у пакета объявлены команды или части с кодом, но нет поля wasm");
         }
         Ok(manifest)
     }
@@ -195,11 +259,25 @@ impl PackageManifest {
         for name in self.permissions.connections.iter().chain(&self.permissions.packages).chain(self.requires.packages.keys()) {
             ensure!(is_slug(name), "имя «{name}»: нужны строчные латинские буквы, цифры и дефисы");
         }
-        for name in self.commands.keys().chain(self.parts.steps.keys()).chain(self.parts.endpoints.keys()).chain(self.parts.widgets.keys()) {
+        for name in self.commands.keys().chain(self.parts.with_code().chain([&self.parts.widgets]).flat_map(BTreeMap::keys)) {
             ensure!(is_slug(name), "имя части «{name}»: нужны строчные латинские буквы, цифры и дефисы");
         }
         ensure!(!self.dependencies().any(|name| name == self.name), "пакет не может зависеть от самого себя");
-        ensure!(unique(&self.permissions.connections) && unique(&self.permissions.packages), "повтор в списке прав");
+        let Permissions { connections, packages, events, files, programs, secrets } = &self.permissions;
+        ensure!([connections, packages, events, programs, secrets].into_iter().all(|names| unique(names)) && unique(&files.iter().map(|file| file.path.clone()).collect::<Vec<_>>()), "повтор в списке прав");
+        for event in events {
+            let known = split_address(event).is_some_and(|(package, _)| package != self.name);
+            ensure!(known, "permissions.events: «{event}»: нужно имя события другого пакета, <пакет>/<событие>");
+        }
+        for file in files {
+            ensure!(file.is_valid(), "permissions.files: путь «{}» — ~/…, ./… (от корня проекта) или абсолютный, без «..»", file.path);
+        }
+        for program in programs {
+            ensure!(is_program(program), "permissions.programs: «{program}»: нужно имя программы без пути и аргументов");
+        }
+        for secret in secrets {
+            ensure!(is_slug(secret), "permissions.secrets: «{secret}»: нужны строчные латинские буквы, цифры и дефисы");
+        }
         ensure!((1..=Limits::MAX_CALL_MS).contains(&self.limits.call_ms), "limits.call_ms: от 1 до {}", Limits::MAX_CALL_MS);
         ensure!((1..=Limits::MAX_MEMORY_MB).contains(&self.limits.memory_mb), "limits.memory_mb: от 1 до {}", Limits::MAX_MEMORY_MB);
         if let Some(wasm) = &self.wasm {
@@ -283,5 +361,24 @@ parts:
         assert!(error(&V2.replace("0.2.0", "two"), "github").contains("не разобран"));
         assert!(error(&V2.replace("name: github", "name: list"), "list").contains("занято командой ядра"));
         assert!(error(&V2.replace("call_ms: 500", "call_ms: 0"), "github").contains("limits.call_ms"));
+    }
+
+    #[test]
+    fn rights_name_exactly_what_they_open() {
+        let with = |right: &str| V2.replace("  packages: [tools]\n", &format!("  packages: [tools]\n  {right}\n"));
+        let manifest = PackageManifest::parse(&with("files: [{ path: ~/notes }, { path: ./docs, mode: write }]"), "github").unwrap();
+        assert_eq!(manifest.permissions.files.iter().map(|file| file.mode).collect::<Vec<_>>(), [FileMode::Read, FileMode::Write]);
+        for path in ["notes", "~", "~/../other", "/etc/../root", "./a//b", "~/."] {
+            assert!(error(&with(&format!("files: [{{ path: '{path}' }}]")), "github").contains("permissions.files"), "{path}");
+        }
+        for program in ["/bin/sh", "../sh", "sh -c", "-x", ""] {
+            assert!(error(&with(&format!("programs: ['{program}']")), "github").contains("permissions.programs"), "{program}");
+        }
+        for event in ["ready", "github/own", "a/b/c"] {
+            assert!(error(&with(&format!("events: [{event}]")), "github").contains("permissions.events"), "{event}");
+        }
+        assert!(error(&with("secrets: [API_KEY]"), "github").contains("permissions.secrets"));
+        assert!(error(&with("programs: [gh, gh]"), "github").contains("повтор"));
+        assert!(error(&with("files: [{ path: ~/a, mode: all }]"), "github").contains("не разобран"));
     }
 }

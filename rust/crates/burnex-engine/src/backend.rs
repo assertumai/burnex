@@ -6,11 +6,21 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use burnex_document::config::typed::BackendConfig;
 use burnex_document::model::{McpServers, Permissions};
+use burnex_document::packages::is_package_address;
+use burnex_document::uses::AGENT_COMMAND;
 use burnex_journal::clock::{iso, now_ms};
+use burnex_manifest::split_address;
 use serde_json::{Map, Value, json};
+
+use crate::step::own_binary;
 
 /// Бэкенды, чей поток исполнитель умеет разбирать.
 pub(crate) const BACKENDS: &[&str] = &["claude", "codex", "cursor-agent", "copilot", "antigravity"];
+
+/// Есть ли у исполнителя адаптер бэкенда: встроенный либо агент из пакета, `<пакет>/<имя>`.
+pub(crate) fn known(name: &str) -> bool {
+    BACKENDS.contains(&name) || is_package_address(name)
+}
 
 /// Разрешение, без которого агент в строгом режиме не опубликует данные работы.
 const DATA_COMMAND_PERMISSION: &str = "Bash(burnex data *)";
@@ -38,7 +48,7 @@ pub(crate) fn capabilities(name: &str, config: &BackendConfig) -> Caps {
         (false, "codex") => None,
         (false, _) => Some("text"),
     };
-    Caps { sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity"), schema }
+    Caps { sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity") || is_package_address(name), schema }
 }
 
 /// Расход, пришедший записью потока: счётчики под именами журнала и, если есть, `pricing`.
@@ -81,12 +91,18 @@ pub(crate) struct Launch {
     pub command: Vec<String>,
     /// Переменные, которые запуск добавляет окружению шага.
     pub env: Vec<(String, String)>,
-    /// Запрос подаётся на вход процесса; иначе он уже в аргументах.
-    pub prompt_on_stdin: bool,
+    /// Вход процесса: запрос, если он не в аргументах.
+    pub stdin: String,
 }
 
 pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation) -> Result<Launch> {
     let model = invocation.model.or(config.default_model.as_deref());
+    // Агента пакета зовёт сам `burnex`: команду называет код в песочнице, ядро сверяет её с правами.
+    if let Some((package, agent)) = split_address(name) {
+        let command = vec![own_binary(), AGENT_COMMAND.to_string(), package.to_string(), agent.to_string(), invocation.project.to_string_lossy().into_owned()];
+        let call = json!({ "prompt": invocation.prompt, "model": model, "effort": invocation.effort, "session": invocation.session, "resume": invocation.resume, "scratch": invocation.scratch });
+        return Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), stdin: call.to_string() });
+    }
     let session = invocation.session.filter(|_| invocation.resume && config.sessions);
     let mut command = vec![config.command.clone()];
     let mut push = |items: &[&str]| command.extend(items.iter().map(|item| (*item).to_string()));
@@ -94,7 +110,7 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
     match name {
         "claude" => {
             let (command, env) = launch_claude(config, invocation);
-            return Ok(Launch { command, env, prompt_on_stdin: true });
+            return Ok(Launch { command, env, stdin: invocation.prompt.to_string() });
         }
         "codex" => {
             push(&["exec"]);
@@ -181,7 +197,7 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
         }
         other => bail!("бэкенд {other} исполнитель не ведёт"),
     }
-    Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), prompt_on_stdin })
+    Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), stdin: if prompt_on_stdin { invocation.prompt.to_string() } else { String::new() } })
 }
 
 /// Разобрать строку потока. `fresh` — вызов начал диалог, а не продолжил его.
@@ -199,12 +215,33 @@ pub(crate) fn parse(name: &str, line: &str, fresh: bool) -> Event {
         "codex" => parse_codex(record, fresh),
         "cursor-agent" => parse_cursor(record),
         "antigravity" => parse_antigravity(record),
-        _ => Event::Ignored,
+        _ => parse_packaged(record),
     }
 }
 
 fn text_of(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
+}
+
+/// Событие агента из пакета: его строку уже перевёл `agent-parse`. Незнакомое событие видно в журнале.
+fn parse_packaged(mut record: Value) -> Event {
+    let usage = |raw: &Value| counters(["tokens_in", "tokens_out", "cache_read", "cache_write"].map(|name| (name, raw[name].as_f64())));
+    match record["type"].as_str() {
+        Some("init") => Event::Init { session: text_of(&record["session"]), data: record },
+        Some("tool") => Event::Tool { name: text_of(&record["name"]).unwrap_or_default(), input: record["input"].take(), usage: None },
+        Some("usage") => usage(&record["usage"]).map_or(Event::Ignored, |usage| Event::Usage(Delta { usage, message: text_of(&record["message"]) })),
+        Some("text") => Event::Text(text_of(&record["text"]).unwrap_or_default()),
+        Some("result") => {
+            let refused = &record["error"];
+            let class = ["rate_limit", "unauthenticated"].into_iter().find(|class| refused["class"] == *class);
+            let refusal = class.map(|class| {
+                let message = text_of(&refused["message"]).unwrap_or_default();
+                Refusal { class, reset_at: parse_reset_at(&message, burnex_journal::clock::now_ms()).filter(|_| class == "rate_limit"), message, status_code: None }
+            });
+            Event::Result(Outcome { text: text_of(&record["text"]), usage: usage(&record["usage"]), session_cost_usd: record["cost_usd"].as_f64(), refusal, ..Outcome::default() })
+        }
+        _ => Event::Unparsed(record.to_string()),
+    }
 }
 
 fn parse_claude(record: Value) -> Event {
@@ -510,6 +547,8 @@ pub(crate) struct Invocation<'i> {
     pub schema: Option<&'i Path>,
     /// Серверы MCP, объявленные шагу.
     pub mcp: Option<&'i McpServers>,
+    /// Корень проекта: по нему ядро находит пакеты.
+    pub project: &'i Path,
 }
 
 /// Команда запуска `claude` и переменные, которые она добавляет окружению.
@@ -625,7 +664,7 @@ mod tests {
 
     #[test]
     fn launch_starts_a_session_with_the_default_model() {
-        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None };
+        let invocation = Invocation { prompt: "", model: None, effort: None, session: Some("s-1"), resume: false, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None, project: Path::new("/project") };
         let (command, env) = launch_claude(&backend(), &invocation);
         assert_eq!(command, ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--session-id", "s-1"]);
         assert!(env.is_empty());
@@ -652,7 +691,7 @@ mod tests {
     fn launch_resumes_under_strict_permissions_without_user_connectors() {
         let config = BackendConfig { user_mcp: false, permissions: Some(json!({ "enforce": "strict" })), env: IndexMap::from([("X".to_string(), "1".to_string())]), ..backend() };
         let declared = Permissions { mode: None, allow: Some(vec!["Read".into()]), deny: Some(vec!["WebFetch".into(), "Write".into()]), enforce: None };
-        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None, mcp: None };
+        let invocation = Invocation { prompt: "", model: Some("opus"), effort: Some("high"), session: Some("s-2"), resume: true, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None, mcp: None, project: Path::new("/project") };
         let (command, env) = launch_claude(&config, &invocation);
         let expected = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--model", "opus", "--effort", "high", "--resume", "s-2", "--setting-sources", "project", "--permission-mode", "manual", "--add-dir", "/scratch", "--strict-mcp-config", "--allowedTools", "Read Bash(burnex data *)", "--disallowedTools", "WebFetch Write"];
         assert_eq!(command, expected);
@@ -662,13 +701,13 @@ mod tests {
     #[test]
     fn other_backends_launch_with_the_prompt_where_they_read_it() {
         let config = |command: &str| BackendConfig { command: command.into(), default_model: None, ..backend() };
-        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None };
+        let invocation = |session, resume| Invocation { prompt: "вопрос", model: Some("m"), effort: Some("high"), session, resume, permissions: None, scratch: Path::new("/scratch"), schema: None, mcp: None, project: Path::new("/project") };
         let codex = launch("codex", &config("codex"), &invocation(Some("t-1"), true)).unwrap();
         assert_eq!(codex.command, ["codex", "exec", "resume", "t-1", "--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\"", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-c", "approval_policy=\"never\"", "-"]);
-        assert!(codex.prompt_on_stdin);
+        assert_eq!(codex.stdin, "вопрос");
         let cursor = launch("cursor-agent", &config("cursor-agent"), &invocation(None, false)).unwrap();
         assert_eq!(cursor.command, ["cursor-agent", "-p", "--output-format", "stream-json", "--force", "--model", "m", "--", "вопрос"]);
-        assert!(!cursor.prompt_on_stdin);
+        assert!(cursor.stdin.is_empty());
         let copilot = launch("copilot", &config("copilot"), &invocation(Some("x"), true)).unwrap();
         assert_eq!(copilot.command, ["copilot", "--allow-all", "--no-color", "-s", "--model", "m", "--prompt=вопрос"]);
         let antigravity = launch("antigravity", &config("agy"), &invocation(Some("c-1"), true)).unwrap();

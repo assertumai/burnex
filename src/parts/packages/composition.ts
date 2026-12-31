@@ -19,7 +19,7 @@ import { readPackageManifest } from './manifest.js';
  */
 
 /** Версия контракта ядра: `KERNEL_CONTRACT` в `burnex-kernel`. */
-const KERNEL_CONTRACT = '0.1.0';
+const KERNEL_CONTRACT = '0.2.0';
 
 /** Встроенные пакеты поставки: `rust/crates/burnex-manifest/shipped.json` (сверяет `test/packages-composition.test.ts`). */
 export const SHIPPED_PACKAGES: Readonly<Record<string, string>> = {
@@ -101,6 +101,21 @@ function names(value: unknown, what: string): readonly string[] {
   throw new Error(`${what}: нужен список имён`);
 }
 
+/** Права, появившиеся позже: в отпечаток входят, только если пакет их просит. Порядок ключей — как в ядре. */
+function laterPermissions(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const files = raw.files ?? [];
+  if (!Array.isArray(files) || !files.every((file: unknown) => typeof (file as { path?: unknown } | null)?.path === 'string')) {
+    throw new Error('permissions.files: нужен список папок');
+  }
+  const asked = {
+    events: names(raw.events, 'permissions.events'),
+    files: (files as readonly { path: string; mode?: unknown }[]).map(({ path, mode }) => ({ path, mode: mode ?? 'read' })),
+    programs: names(raw.programs, 'permissions.programs'),
+    secrets: names(raw.secrets, 'permissions.secrets'),
+  };
+  return Object.fromEntries(Object.entries(asked).filter(([, list]) => list.length > 0));
+}
+
 function count(value: unknown, fallback: number, what: string): number {
   if (value === undefined) return fallback;
   if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
@@ -114,7 +129,7 @@ function readCandidate(dir: string, name: string, version: string, key: string):
     readonly kernel?: string;
     readonly wasm?: string;
     readonly requires?: { readonly packages?: Readonly<Record<string, string>> };
-    readonly permissions?: { readonly connections?: unknown; readonly packages?: unknown };
+    readonly permissions?: Readonly<Record<string, unknown>>;
     readonly limits?: { readonly call_ms?: unknown; readonly memory_mb?: unknown };
   };
   const connections = names(raw.permissions?.connections, 'permissions.connections');
@@ -124,7 +139,7 @@ function readCandidate(dir: string, name: string, version: string, key: string):
   // Порядок ключей закреплён: отпечаток сравнивается с тем, что записало ядро.
   const request = {
     package: key,
-    permissions: { connections, packages: called },
+    permissions: { connections, packages: called, ...laterPermissions(raw.permissions ?? {}) },
     limits: {
       call_ms: count(raw.limits?.call_ms, 30_000, 'limits.call_ms'),
       memory_mb: count(raw.limits?.memory_mb, 64, 'limits.memory_mb'),

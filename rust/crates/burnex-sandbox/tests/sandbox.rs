@@ -38,8 +38,12 @@ struct Bench {
 
 impl Bench {
     fn new(transport: Option<Arc<dyn Transport>>, connections: &str) -> Self {
+        Self::of_project(transport, connections, None)
+    }
+
+    fn of_project(transport: Option<Arc<dyn Transport>>, connections: &str, project: Option<&Path>) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let paths = Paths::new(home.path(), None);
+        let paths = Paths::new(home.path(), project.map(Path::to_path_buf));
         std::fs::create_dir_all(home.path().join("kernel")).unwrap();
         std::fs::write(paths.connections_file(), format!("version: 1\nconnections:\n{connections}")).unwrap();
         let kernel = Arc::new(match transport {
@@ -106,7 +110,7 @@ async fn network_goes_only_through_the_kernel() {
         assert_eq!(auth, [&token]);
     }
     // Необъявленная команда до кода не доходит.
-    assert!(bench.run("probe", "secret", "").await.unwrap_err().contains("нет части «secret»"));
+    assert!(bench.run("probe", "undeclared", "").await.unwrap_err().contains("нет части «undeclared»"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -122,6 +126,101 @@ async fn package_sees_no_files_sockets_or_environment() {
     // Попытка открыть сокет дошла до ядра и записана с адресом.
     let sockets: Vec<_> = bench.journal().into_iter().filter(|line| line["kind"] == "socket").collect();
     assert!(sockets.iter().any(|line| line["target"] == "1.1.1.1:443" && line["verdict"] == "denied"), "{sockets:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn granted_folder_opens_and_nothing_around_it() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    for dir in ["docs", "out", "private"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("a.txt"), format!("файл {dir}")).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("private"), root.join("docs/link")).unwrap();
+    let bench = Bench::of_project(None, GITHUB, Some(root));
+    // Состояние ядра не открывает даже согласие: пакет выдал бы права сам себе.
+    let kernel = bench.home.path().join("kernel");
+    let files = format!("files: [{{ path: ./docs }}, {{ path: ./out, mode: write }}, {{ path: ./нет }}, {{ path: '{}', mode: write }}, {{ path: '{}' }}]", kernel.display(), bench.home.path().parent().unwrap().display());
+    bench.install("fixtures/probe", None, |text| text.replace("permissions:", &format!("permissions:\n  {files}")));
+
+    let run = async |command: &str, path: &str| bench.run("probe", command, path).await.unwrap();
+    assert!(run("read", "./docs/a.txt").await.contains("файл docs"));
+    assert!(run("write", "./out/b.txt").await.starts_with("ПРОШЛО"));
+    assert_eq!(std::fs::read_to_string(root.join("out/b.txt")).unwrap(), "след пакета");
+    for path in ["./private/a.txt", "./docs/../private/a.txt", "./docs/link/a.txt", "/etc/hosts", &kernel.join("connections.yml").to_string_lossy()] {
+        let answer = run("read", path).await;
+        assert!(answer.starts_with("ОТКЛОНЕНО"), "{path}: {answer}");
+    }
+    assert!(run("write", "./docs/a.txt").await.starts_with("ОТКЛОНЕНО"));
+    assert!(run("write", &kernel.join("packages.json").to_string_lossy()).await.starts_with("ОТКЛОНЕНО"));
+    let journal = bench.journal();
+    let verdicts = |verdict: &str| journal.iter().filter(|line| line["kind"] == "files" && line["verdict"] == verdict).count();
+    assert!(verdicts("denied") >= 2 && verdicts("failed") >= 1, "{journal:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn programs_and_secrets_need_their_own_right() {
+    // Значение секрета пользователь держит сам; здесь — в переменной, которая есть всегда.
+    let bench = Bench::new(None, &format!("{GITHUB}secrets:\n  key: {{ env: PATH }}\n  other: {{ env: PATH }}\n"));
+    bench.install("fixtures/probe", None, |text| text.replace("permissions:", "permissions:\n  programs: [cat, sh, sleep]\n  secrets: [key, absent]"));
+    let run = async |command: &str, input: &str| bench.run("probe", command, input).await;
+
+    assert!(run("program", "cat").await.unwrap().contains("(Some(0), \"вход\")"));
+    assert!(run("program", "sh -c exit${IFS}3").await.unwrap().contains("Some(3)"));
+    for foreign in ["ls", "/bin/cat"] {
+        assert!(run("program", foreign).await.unwrap().starts_with("ОТКЛОНЕНО"), "{foreign}");
+    }
+    // Программа живёт не дольше вызова, который её запустил.
+    let mark = bench.home.path().join("late");
+    let started = Instant::now();
+    let stopped = run("program", &format!("sh -c sleep${{IFS}}2;touch${{IFS}}{}", mark.display())).await.unwrap_err();
+    assert!(stopped.contains("превышен предел времени") && started.elapsed() < Duration::from_secs(2), "{stopped}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!mark.exists());
+
+    assert!(run("secret", "key").await.unwrap().starts_with("ПРОШЛО"));
+    assert!(run("secret", "other").await.unwrap().contains("не просил этот секрет"));
+    assert!(run("secret", "absent").await.unwrap().contains("не заведён"));
+    let journal = bench.journal();
+    let path = std::env::var("PATH").unwrap();
+    assert!(journal.iter().any(|line| line["kind"] == "secret" && line["verdict"] == "allowed" && line["target"] == "key"));
+    assert!(!journal.iter().any(|line| line.to_string().contains(&path)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn event_reaches_only_its_subscribers() {
+    let bench = Bench::new(None, GITHUB);
+    bench.install("fixtures/probe", None, |text| text).install("fixtures/helper", None, |text| text);
+    assert_eq!(bench.run("helper", "heard", "").await.unwrap(), "тишина");
+    assert!(bench.run("probe", "emit", "done раз").await.unwrap().starts_with("ПРОШЛО"));
+    assert_eq!(bench.run("helper", "heard", "").await.unwrap(), "probe/done: раз");
+    // Необъявленное событие не уходит, а отправленное до отказа команды — доходит.
+    assert!(bench.run("probe", "emit", "secret два").await.unwrap().contains("не объявлено"));
+    assert_eq!(bench.run("helper", "heard", "").await.unwrap(), "probe/done: раз");
+    assert!(bench.run("probe", "emit", "done отказ").await.unwrap_err().contains("команда не удалась"));
+    assert_eq!(bench.run("helper", "heard", "").await.unwrap(), "probe/done: отказ");
+    // Отключённый подписчик событий не получает и отправителю не мешает.
+    bench.kernel.disable("helper", true).unwrap();
+    assert!(bench.run("probe", "emit", "done три").await.unwrap().starts_with("ПРОШЛО"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_parts_answer_in_text() {
+    let bench = Bench::new(None, GITHUB);
+    bench.install("fixtures/helper", None, |text| text);
+    let run = async |kind: PartKind, part: &str, input: &str| bench.sandbox.run("helper", kind, part, input).await.map_err(|error| format!("{error:#}"));
+    assert_eq!(run(PartKind::Check, "short", r#"{"params":{"max":3},"text":"да"}"#).await.unwrap(), "");
+    assert_eq!(run(PartKind::Check, "short", r#"{"params":{"max":1},"text":"да"}"#).await.unwrap_err(), "вывод длиной 2 при пределе 1");
+    assert_eq!(run(PartKind::Secret, "vault", r#"{"params":{"entry":"ключ"}}"#).await.unwrap(), "значение-ключ");
+    assert!(run(PartKind::Agent, "echo", r#"{"prompt":"привет"}"#).await.unwrap().contains("привет"));
+    assert_eq!(bench.sandbox.agent_event("helper", "echo", "шум").await.unwrap(), "");
+    assert!(run(PartKind::Check, "other", "{}").await.unwrap_err().contains("нет части «other»"));
+
+    // Часть объявлена, а кода для неё нет: пакет не включается.
+    let versioned = Bench::new(None, GITHUB);
+    versioned.install("fixtures/versioned", None, |text| text + "\nparts: { checks: { any: Проверка } }\n");
+    let refused = format!("{:#}", versioned.sandbox.check("versioned").unwrap_err());
+    assert!(refused.contains("не экспортирует функцию check"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

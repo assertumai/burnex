@@ -36,6 +36,7 @@
     "name": "pipelines",
     "description": "Пайплайны: запуск, прогоны, очередь",
     "package_version": "0.1.0",
+    "parts": { "events": { "run-finished": "Прогон закончился: run_id, pipeline, status, exit_code, project" } },
     "commands": {
       "apply": "Команда движка: burnex apply --help",
       "assert-clean": "Команда движка: burnex assert-clean --help",

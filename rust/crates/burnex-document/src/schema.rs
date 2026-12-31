@@ -83,6 +83,7 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Option<bool> {
     Some(match pattern {
         "^[a-z0-9]+(-[a-z0-9]+)*$" => !text.is_empty() && text.split('-').all(|part| !part.is_empty() && part.bytes().all(|byte| lower(&byte))),
         _ if pattern.starts_with(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-") => is_semver(text),
+        r"^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*$" => burnex_manifest::split_address(text).is_some(),
         r"\S" => text.chars().any(|symbol| !js_space(symbol)),
         "^[a-z][a-z0-9_-]*$" => bytes.first().is_some_and(u8::is_ascii_lowercase) && bytes.iter().all(slug),
         "^[a-z][a-z0-9_-]{0,63}$" => bytes.first().is_some_and(u8::is_ascii_lowercase) && bytes.iter().all(slug) && bytes.len() <= 64,

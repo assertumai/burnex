@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 burnex-kernel = { path = "../burnex-kernel" }
 burnex-manifest = { path = "../burnex-manifest" }
+libc = "0.2"
 sha2.workspace = true
 tokio.workspace = true
 wasmtime.workspace = true

@@ -483,7 +483,7 @@ impl Engine<'_> {
             // Агенту запрос уходит как есть, на диск — без значений секретов: их мог нести вставленный выход прошлой работы.
             std::io::Write::write_all(&mut file, self.vault.masker.mask(&text).as_bytes())?;
 
-            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref() };
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref(), project: self.project_root };
             let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
             env.extend(launch.env);
@@ -520,7 +520,7 @@ impl Engine<'_> {
                 }
                 exceeded.is_some()
             };
-            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))) }, run.cancel, Some(&mut on_line))?;
+            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(&launch.stdin), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))) }, run.cancel, Some(&mut on_line))?;
             drop(slot);
             stream.text = stream.answer();
             // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.

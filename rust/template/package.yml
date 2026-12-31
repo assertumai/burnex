@@ -3,7 +3,7 @@ kind: package
 name: {{name}}
 description: Новый пакет Burnex
 package_version: 0.1.0
-kernel: ^0.1
+kernel: ^0.2
 wasm: target/wasm32-wasip2/release/{{crate}}.wasm
 # Что пакет просит. Всё, чего здесь нет, ему запрещено.
 # permissions:

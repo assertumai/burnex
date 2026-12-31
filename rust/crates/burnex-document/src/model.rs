@@ -142,6 +142,11 @@ pub enum ScriptUnresolved {
         #[serde(skip_serializing_if = "Option::is_none")]
         broken: Option<Vec<String>>,
     },
+    /// Проверка пакета, которую назвал предикат `check`.
+    CheckUnavailable {
+        name: String,
+        detail: String,
+    },
     ResourceConflict {
         resource: String,
         name: String,

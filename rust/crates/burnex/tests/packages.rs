@@ -65,6 +65,70 @@ fn installed_code_outside_the_sandbox_waits_for_its_own_flag() {
     assert!(printed.contains("отключён"), "{printed}");
 }
 
+/// Каталог последнего прогона.
+fn last_run(bed: &Bed) -> PathBuf {
+    let key = fs::read_dir(bed.0.path().join(".burnex/runs")).unwrap().flatten().map(|entry| entry.path()).find(|path| path.is_dir()).unwrap();
+    let mut runs: Vec<PathBuf> = fs::read_dir(key).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.is_dir() && !path.is_symlink()).collect();
+    runs.sort_by_key(|run| fs::metadata(run.join("run.json")).and_then(|meta| meta.modified()).unwrap());
+    runs.pop().unwrap()
+}
+
+/// Проверка, агент, источник секретов и событие о конце прогона — из одного пакета.
+#[test]
+fn run_uses_every_engine_part_of_a_package() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/helper");
+    assert!(Command::new("cargo").args(["build", "--quiet", "--release", "--target", "wasm32-wasip2"]).current_dir(&source).status().unwrap().success());
+    let bed = Bed::new();
+    let package = bed.project().join(".burnex/packages/helper");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("package.yml"), fs::read_to_string(source.join("package.yml")).unwrap().replace("probe/done", "pipelines/run-finished")).unwrap();
+    fs::copy(source.join("target/wasm32-wasip2/release/helper.wasm"), package.join("helper.wasm")).unwrap();
+    let pipeline = |body: &str| fs::write(bed.project().join("pipeline.yml"), format!("version: 1\nkind: pipeline\nname: one\n{body}\n")).unwrap();
+    let read = |path: &str| fs::read_to_string(last_run(&bed).join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let run = || bed.burnex(&["run", "pipeline.yml"]);
+
+    let check = "jobs: { only: { steps: [{ id: go, run: echo слово, expect: [{ check: helper/short, with: { max: 5 } }] }] } }";
+    pipeline(check);
+    let (code, printed) = run();
+    assert!(code == 2 && printed.contains("Проверка helper/short") && printed.contains("отключён"), "{code} {printed}");
+    let (code, printed) = bed.burnex(&["package", "enable", "helper", "--yes"]);
+    assert!(code == 0 && printed.contains("с вашими правами: sh") && printed.contains("события: pipelines/run-finished"), "{printed}");
+
+    let (code, printed) = run();
+    assert_eq!(code, 0, "{printed}");
+    let (_, heard) = bed.burnex(&["package", "helper", "heard"]);
+    assert!(heard.starts_with("pipelines/run-finished: ") && heard.contains(r#""status":"success""#), "{heard}");
+    pipeline(&check.replace("max: 5", "max: 2"));
+    assert_eq!(run().0, 1);
+    let verdict: serde_json::Value = serde_json::from_str(&read("jobs/only/steps/01-go/expect.json")).unwrap();
+    assert_eq!((&verdict["results"][0]["predicate"], &verdict["results"][0]["detail"]), (&"check".into(), &"вывод длиной 5 при пределе 2".into()));
+    pipeline(&check.replace("helper/short", "helper/absent"));
+    let (code, printed) = run();
+    assert!(code == 2 && printed.contains("Объявлены: short"), "{code} {printed}");
+
+    // Значение доходит до шага, а в журнал — нет.
+    pipeline("secrets: { key: { provider: helper/vault, env: KEY, entry: ключ } }\njobs: { only: { steps: [{ id: go, secrets: [key], run: 'echo \"$KEY\" > \"$HOME/seen\"; echo \"$KEY\"' }] } }");
+    let (code, printed) = run();
+    assert_eq!(code, 0, "{printed}");
+    assert_eq!(fs::read_to_string(bed.0.path().join("seen")).unwrap(), "значение-ключ\n");
+    assert_eq!(read("jobs/only/steps/01-go/stdout.log"), "***\n");
+    pipeline("secrets: { key: { provider: helper/vault, env: KEY } }\njobs: { only: { steps: [{ id: go, secrets: [key], run: 'true' }] } }");
+    let (code, printed) = run();
+    assert!(code == 2 && printed.contains("нужен параметр entry"), "{code} {printed}");
+
+    let agent = "jobs: { only: { steps: [{ id: go, agent: helper/echo, prompt: привет, expect: [{ matches: привет }] }] } }";
+    pipeline(agent);
+    let (code, printed) = run();
+    assert_eq!(code, 0, "{printed}");
+    let usage: serde_json::Value = serde_json::from_str(&read("usage.json")).unwrap();
+    assert!(usage.to_string().contains(r#""tokens_in":7"#), "{usage}");
+    // Программу, которой нет в правах, агент не запустит.
+    pipeline(&agent.replace("prompt:", "model: foreign, prompt:"));
+    let (code, printed) = run();
+    assert_eq!(code, 1, "{printed}");
+    assert!(read("jobs/only/steps/01-go/stderr.log").contains("permissions.programs"));
+}
+
 /// Шаг, код которого лежит в компоненте пакета, прогон исполняет в песочнице. Согласие дано
 /// пакету проекта, а работа идёт в отдельном дереве: проект у шага остаётся прежним.
 #[test]

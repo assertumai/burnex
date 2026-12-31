@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::merge::{Layer, MergeOptions, MergeResult, Source, flatten, matches_key_pattern, merge_layers, unflatten};
 use super::typed::{Config, SHIPPED, build_config};
+use crate::packages::package_agents;
 use crate::schema::{Kind, explain, normalized, schema_of};
 
 pub const CABINET_DIR_NAME: &str = ".burnex";
@@ -104,6 +105,8 @@ pub struct Resolved {
     pub foreign_plugins: Vec<String>,
     /// Поставляемые модули ключа `plugins`, принятые в расчёт.
     pub shipped_plugins: Vec<String>,
+    /// Агенты действующих пакетов, `<пакет>/<имя>`: каждый — бэкенд со своим именем.
+    pub package_agents: Vec<String>,
     cwd: PathBuf,
     home: PathBuf,
 }
@@ -195,6 +198,12 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
             None => foreign_plugins.push(module),
         }
     }
+    let home = global_path.parent().unwrap_or(&options.home);
+    let package_agents = package_agents(burnex_kernel::Paths::find_project(&options.cwd, home).as_deref(), home);
+    for agent in &package_agents {
+        let package = agent.split('/').next().unwrap_or_default().to_string();
+        layers.push(Layer { source: Source::Plugin { name: package }, values: serde_json::json!({ "backends": { agent: { "command": agent } } }) });
+    }
     if let Some(config) = global {
         reject_misplaced(&config, &global_path, &RULES.project_only, "проектной", "Перенесите значение в .burnex/config.yml")?;
         layers.push(Layer { source: file_source(&global_path), values: config });
@@ -211,7 +220,7 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     }
     let merged = merge_layers(&layers, &RULES.merge)?;
     let config = build_config(&merged, &options.cwd.to_string_lossy(), &options.home.to_string_lossy(), &global_path.to_string_lossy())?;
-    Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, shipped_plugins, cwd: options.cwd.clone(), home: options.home.clone() })
+    Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, shipped_plugins, package_agents, cwd: options.cwd.clone(), home: options.home.clone() })
 }
 
 fn has_subdirs(dir: &Path) -> bool {

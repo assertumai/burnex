@@ -27,7 +27,7 @@ use crate::params::{ParamContext, resolve_params};
 use crate::paths::{dirname, glob_files, has_wildcard, is_absolute, join, normalize, read_text, resolve};
 use crate::schema::pattern_matches;
 use crate::strategy::{Member, StrategyKind, StrategyLoad, hex, resolve_strategy};
-use crate::uses::{ScriptEnv, deferred_namespaces, resolve_declared_path, resolve_schema_path, resolve_script, resolve_uses_step};
+use crate::uses::{ScriptEnv, deferred_namespaces, resolve_declared_path, resolve_check, resolve_schema_path, resolve_script, resolve_uses_step};
 
 const PROJECT_NAMES: [&str; 10] = ["check", "tools", "edit_paths", "spec.dir", "spec.rules", "spec.tool", "spec.check", "knowledge.dir", "knowledge.rules", "knowledge.provider"];
 const STEP_COMMON_KEYS: [&str; 11] = ["id", "env", "context", "context_inherit", "context_exclude", "context_max_tokens", "timeout", "budget", "expect", "attempts", "secrets"];
@@ -335,11 +335,14 @@ impl Expansion<'_> {
         } else if value("script").is_some() {
             let path = string("script");
             Predicate::Script { outcome: resolve_script(&path, &[], None, declaring_file, &self.env, &format!("{at}.script"))?, path }
+        } else if value("check").is_some() {
+            let path = string("check");
+            Predicate::Script { outcome: resolve_check(&path, value("with"), &self.env, at)?, path }
         } else if value("judge").is_some() {
             Predicate::Judge { claim: string("judge"), hard: value("hard").and_then(Value::as_bool).unwrap_or(false), agent: text(raw, "agent"), model: text(raw, "model") }
         } else {
             let name = raw.as_object().and_then(|fields| fields.keys().next()).map_or("(без ключа)", String::as_str);
-            return Err(Fault::new(format!("Неизвестный предикат {name}")).at(Some(at)).hint("Доступны: changed_only, cmd, exit_code, file_exists, judge, knowledge_valid, matches, not_matches, schema, script"));
+            return Err(Fault::new(format!("Неизвестный предикат {name}")).at(Some(at)).hint("Доступны: changed_only, check, cmd, exit_code, file_exists, judge, knowledge_valid, matches, not_matches, schema, script"));
         })
     }
 

@@ -202,7 +202,7 @@ impl Engine<'_> {
         // Свежий разговор без продолжения: судья не попадает в сессию шага. Идентификатор заводится только там, где его принимает бэкенд.
         let session = (!caps.backend_ids).then(uuid);
         let scratch = trial.run.job_dir.join("scratch");
-        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None };
+        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None, project: self.project_root };
         let launch = backend::launch(name, config, &invocation)?;
         let dir = trial.dir.join(format!("judge-{call}"));
         make_dir(&dir)?;
@@ -220,7 +220,7 @@ impl Engine<'_> {
             stream.apply(backend::parse(name, line, true));
             false
         };
-        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(trial.run, trial.step, silent))) }, trial.run.cancel, Some(&mut on_line))?;
+        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(&launch.stdin), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(trial.run, trial.step, silent))) }, trial.run.cancel, Some(&mut on_line))?;
         drop(slot);
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());

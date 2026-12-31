@@ -13,11 +13,15 @@ pub struct ConnectionsFile {
     pub version: u32,
     #[serde(default)]
     pub connections: BTreeMap<String, Connection>,
+    /// Секреты пользователя: имя и где лежит значение. Получает их только пакет, которому
+    /// они разрешены правом `permissions.secrets`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "yaml_serde::with::singleton_map_recursive")]
+    pub secrets: BTreeMap<String, TokenSource>,
 }
 
 impl Default for ConnectionsFile {
     fn default() -> Self {
-        Self { version: 1, connections: BTreeMap::new() }
+        Self { version: 1, connections: BTreeMap::new(), secrets: BTreeMap::new() }
     }
 }
 
