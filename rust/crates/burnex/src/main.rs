@@ -122,7 +122,7 @@ fn run(args: &[String]) -> Result<i32> {
             if let Some(extra) = rest.iter().find(|word| !["--yes", "--allow-native"].contains(word)) {
                 bail!("лишний аргумент {extra}. Вызов: burnex package enable <пакет> [--yes] [--allow-native]");
             }
-            enable(&kernel()?, name, Grant { permissions: rest.contains(&"--yes"), native: rest.contains(&"--allow-native") })
+            enable(&kernel()?, name, Grant { permissions: rest.contains(&"--yes"), native: rest.contains(&"--allow-native"), seen: None })
         }
         ["package", "disable", name, rest @ ..] => disable(&kernel()?, name, rest.contains(&"--yes")),
         ["package", "new", name] => develop::new(&*kernel()?, name, &std::env::current_dir()?),
@@ -251,7 +251,7 @@ fn print_limits(limits: &Limits) {
 /// Включить пакет. `grant` — согласия, данные флагами; недостающие спрашиваются в терминале.
 pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, mut grant: Grant) -> Result<i32> {
     // Права показываются всегда, и с флагами тоже: пользователь видит, на что согласился.
-    if let EnableOutcome::NeedsConsent(Ask { code, permissions, limits, native }) = kernel.enable(name, Grant::default())? {
+    if let EnableOutcome::NeedsConsent(Ask { code, permissions, limits, native, digest }) = kernel.enable(name, Grant::default())? {
         let asks = std::io::stdin().is_terminal();
         if code {
             println!("Пакет «{name}» содержит код и просит:");
@@ -270,8 +270,9 @@ pub(crate) fn enable(kernel: &Arc<Kernel>, name: &str, mut grant: Grant) -> Resu
             println!("Пакет не включён. Дать согласие: burnex package enable {name} {}", missing.join(" "));
             return Ok(1);
         }
+        grant.seen = Some(digest);
     }
-    let EnableOutcome::Enabled(status) = Sandbox::new(kernel.clone())?.enable(name, grant)? else { bail!("согласие не сохранено") };
+    let EnableOutcome::Enabled(status) = Sandbox::new(kernel.clone())?.enable(name, grant)? else { bail!("пакет «{name}» изменился, пока вы отвечали: он просит другие права. Повторите команду") };
     println!("Пакет «{name}» включён: {}", describe(&status));
     Ok(i32::from(status != Status::Active))
 }

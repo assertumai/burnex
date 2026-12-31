@@ -7,7 +7,7 @@ use burnex_manifest::{Connection, ConnectionsFile, Integration, TokenSource};
 
 use crate::lock::{with_lock, write_atomic};
 use crate::net::{HttpRequest, Refusal, read_integration};
-use crate::registry::{Kernel, find};
+use crate::registry::{Kernel, Package, find};
 
 /// Откуда взять токен нового подключения.
 pub enum TokenInput {
@@ -21,16 +21,21 @@ pub enum TokenInput {
     Secret(String),
 }
 
-impl Kernel {
+impl Package {
     /// Интеграция пакета: что он просит у сервиса.
-    pub fn integration(&self, package: &str) -> Result<Integration> {
-        let snapshot = self.snapshot()?;
-        let entry = find(&snapshot, package)?;
-        let dir = entry.package.dir.as_deref().ok_or_else(|| anyhow!("у встроенного пакета «{package}» нет интеграции"))?;
-        let integration = read_integration(dir)?.ok_or_else(|| anyhow!("у пакета «{package}» нет интеграции: файла integration.yml"))?;
-        let asked = entry.package.manifest.permissions.connections.contains(&integration.service);
-        ensure!(asked, "пакет «{package}» не просит подключение «{}» в манифесте", integration.service);
+    pub fn integration(&self) -> Result<Integration> {
+        let name = self.name();
+        let dir = self.dir.as_deref().ok_or_else(|| anyhow!("у встроенного пакета «{name}» нет интеграции"))?;
+        let integration = read_integration(dir)?.ok_or_else(|| anyhow!("у пакета «{name}» нет интеграции: файла integration.yml"))?;
+        ensure!(self.manifest.permissions.connections.contains(&integration.service), "пакет «{name}» не просит подключение «{}» в манифесте", integration.service);
         Ok(integration)
+    }
+}
+
+impl Kernel {
+    /// Интеграция пакета по его имени.
+    pub fn integration(&self, package: &str) -> Result<Integration> {
+        find(&self.snapshot()?, package)?.package.integration()
     }
 
     pub(crate) fn change_connections<T>(&self, change: impl FnOnce(&mut ConnectionsFile) -> Result<T>) -> Result<T> {
@@ -69,7 +74,6 @@ impl Kernel {
                 Some(own.clone())
             }
         };
-        self.forget_tokens();
 
         // Токен, который положило ядро, больше никому не нужен, если подключение его не берёт.
         let orphaned = source.as_ref() != Some(&own) && existing.as_ref().is_some_and(|connection| connection.token.as_ref() == Some(&own));
@@ -95,7 +99,6 @@ impl Kernel {
                 };
                 restored.context("откат токена не удался")?;
             }
-            self.forget_tokens();
             return Err(error);
         }
         if let TokenSource::Keychain { service, account } = own
@@ -132,7 +135,6 @@ impl Kernel {
         {
             self.net.store.delete(service, account)?;
         }
-        self.forget_tokens();
         Ok(())
     }
 
@@ -337,5 +339,20 @@ mod tests {
         assert!(bench.mock.requests().is_empty(), "отказ до сети");
         inside.connect("gh", TokenInput::None, false).await.unwrap();
         assert!(inside.fetch(&caller, "github", request()).await.is_ok());
+    }
+
+    /// Демон работает, а токен меняют и отзывают командой в терминале: это другой процесс со своим ядром.
+    #[tokio::test]
+    async fn token_changed_by_another_process_is_used_at_once() {
+        let bench = bench(&[200, 200]);
+        let dir = bench.home.path().join("packages/gh");
+        bench.kernel.connect("gh", secret("прежний"), false).await.unwrap();
+        fetch(&bench, &dir).await.unwrap();
+        let terminal = Kernel::new(Paths::new(bench.home.path(), None), vec![]).with_transport(bench.mock.clone()).with_token_store(bench.store.clone());
+        terminal.connect("gh", secret("новый"), false).await.unwrap();
+        fetch(&bench, &dir).await.unwrap();
+        assert_eq!([authorization(&bench, 0), authorization(&bench, 1)], ["Bearer прежний", "Bearer новый"]);
+        bench.store.delete("burnex-github", "github").unwrap();
+        assert!(fetch(&bench, &dir).await.unwrap_err().contains("токена нет"));
     }
 }

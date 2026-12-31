@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use burnex_kernel::{Kernel, Paths};
@@ -174,6 +175,32 @@ fn journal_of_a_killed_runner_is_brought_to_failure() {
     // Повторный вызов ничего не меняет.
     assert!(!finalize_interrupted_run(&runs, "key1", &exit).unwrap());
     assert_eq!(fs::read_to_string(run.join("events.ndjson")).unwrap().lines().count(), 5);
+}
+
+/// Прогон кончился успехом: журнал событий при его завершении не читается вовсе.
+#[test]
+fn journal_of_a_finished_run_is_not_read() {
+    let work = tempfile::tempdir().unwrap();
+    let (home, _project, _engine) = prepare(work.path(), "success", 4242);
+    let runs = home.join(".burnex/runs");
+    // Чтение именованного канала без писателя не вернулось бы никогда.
+    assert!(std::process::Command::new("mkfifo").arg(runs.join("key1").join(RUN).join("events.ndjson")).status().unwrap().success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(finalize_interrupted_run(&runs, "key1", &RunnerExit { pid: 4242, exit_code: Some(0), signal: None }).unwrap()));
+    assert!(!receiver.recv_timeout(Duration::from_secs(20)).expect("журнал законченного прогона читается"));
+}
+
+/// Последняя строка оборвана посреди буквы: события до неё не теряются, нумерация продолжается.
+#[test]
+fn journal_torn_inside_a_letter_keeps_its_numbering() {
+    let work = tempfile::tempdir().unwrap();
+    let (home, _project, _engine) = prepare(work.path(), "running", 4242);
+    let runs = home.join(".burnex/runs");
+    let file = runs.join("key1").join(RUN).join("events.ndjson");
+    fs::write(&file, b"{\"ts\":\"2026-03-05T06:00:00.000Z\",\"seq\":7,\"kind\":\"run.started\"}\n{\"detail\":\"\xd0").unwrap();
+    assert!(finalize_interrupted_run(&runs, "key1", &RunnerExit { pid: 4242, exit_code: None, signal: None }).unwrap());
+    let numbers: Vec<Option<i64>> = String::from_utf8_lossy(&fs::read(&file).unwrap()).lines().map(|line| serde_json::from_str::<Value>(line).ok()?["seq"].as_i64()).collect();
+    assert_eq!(numbers, [Some(7), None, Some(8), Some(9)]);
 }
 
 async fn serve(home: &Path, engine: &Path) -> u16 {

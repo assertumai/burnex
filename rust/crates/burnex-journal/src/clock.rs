@@ -43,7 +43,7 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     let (clock, millis) = time.split_once('.').unwrap_or((time, "0"));
     let mut clock = clock.splitn(3, ':').map(|part| part.parse::<i64>().ok());
     let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
-    let millis: i64 = format!("{millis:0<3}")[..3].parse().ok()?;
+    let millis: i64 = format!("{millis:0<3}").get(..3)?.parse().ok()?;
     Some(days_from_civil(year, month, day) * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis)
 }
 
@@ -64,6 +64,7 @@ mod tests {
         }
         assert_eq!(parse_iso("2026-12-30T10:20:30Z"), parse_iso("2026-12-30T10:20:30.000Z"));
         assert_eq!(parse_iso("вчера"), None);
+        assert_eq!(parse_iso("2026-12-30T10:20:30.яяZ"), None);
         assert_eq!(run_id(parse_iso("2026-12-30T10:20:30.123Z").unwrap(), "ab12cd"), "2026-12-30T10-20-30Z-ab12cd");
     }
 }

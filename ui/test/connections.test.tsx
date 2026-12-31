@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { ConnectionOfferCard, ConnectionsTable, tokenTitle } from '../src/pages/Connections';
+import { enableKernelPackage } from '../src/api';
 import { KernelPackagesTable, permissionsText } from '../src/pages/KernelPackages';
 import { BUILTIN_SCREENS } from '../src/screens/index';
 import type { ConnectionView } from '../src/api';
@@ -61,9 +62,9 @@ describe('экран Connections', () => {
     const html = renderToStaticMarkup(
       <KernelPackagesTable
         packages={[
-          { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: { connections: ['github'] }, limits, native: [] },
-          { name: 'foreign', version: '1.0.0', description: 'Foreign', scope: 'home', status: { state: 'disabled' }, code: false, permissions: {}, limits, native: ['scripts', 'widgets'] },
-          { name: 'marketplace', version: '0.1.0', description: 'Install', scope: 'builtin', status: { state: 'active' }, code: false, permissions: {}, limits, native: [] },
+          { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: { connections: ['github'] }, limits, native: [], digest: 'd1' },
+          { name: 'foreign', version: '1.0.0', description: 'Foreign', scope: 'home', status: { state: 'disabled' }, code: false, permissions: {}, limits, native: ['scripts', 'widgets'], digest: 'd2' },
+          { name: 'marketplace', version: '0.1.0', description: 'Install', scope: 'builtin', status: { state: 'active' }, code: false, permissions: {}, limits, native: [], digest: 'd3' },
         ]}
         busy={false}
         onEnable={noop}
@@ -83,5 +84,18 @@ describe('экран Connections', () => {
       permissionsText({ events: ['pipelines/run-finished'], files: [{ path: './docs', mode: 'read' }, { path: '~/out', mode: 'write' }], secrets: ['key'], programs: ['git'] }),
       'events: pipelines/run-finished; reads files in ./docs; reads and writes files in ~/out; secret values: key; programs outside the sandbox with your rights: git',
     );
+  });
+
+  it('согласие уходит с отпечатком показанных прав', async (t) => {
+    const sent: unknown[] = [];
+    t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
+      if (init?.body !== undefined) sent.push([path, JSON.parse(String(init.body))]);
+      return Response.json(path === '/api/kernel/session' ? { token: 't' } : {});
+    });
+    await enableKernelPackage(
+      { name: 'tool', version: '0.2.0', description: 'Example', scope: 'home', status: { state: 'needs-consent' }, code: true, permissions: {}, limits, native: [], digest: 'seen' },
+      false,
+    );
+    assert.deepEqual(sent, [['/api/kernel/packages/tool/enable', { grant: true, native: false, digest: 'seen' }]]);
   });
 });

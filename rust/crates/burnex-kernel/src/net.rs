@@ -4,7 +4,7 @@
 //! пользователь дал его этому пакету. Затем каждый адрес, включая каждое
 //! перенаправление: https и одобренный хост. Авторизацию подставляет ядро.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -182,13 +182,11 @@ impl Transport for MockTransport {
 pub(crate) struct Net {
     transport: Arc<dyn Transport>,
     pub(crate) store: Arc<dyn TokenStore>,
-    /// Токены, прочитанные из хранилища: ключ — источник, чтобы смена источника не отдала старый токен.
-    tokens: Mutex<BTreeMap<String, String>>,
 }
 
 impl Net {
     pub(crate) fn new() -> Self {
-        Self { transport: Arc::new(RealTransport::new()), store: Arc::new(SystemStore), tokens: Mutex::default() }
+        Self { transport: Arc::new(RealTransport::new()), store: Arc::new(SystemStore) }
     }
 }
 
@@ -236,21 +234,17 @@ impl Kernel {
         self
     }
 
+    /// Токен читается на каждый запрос: заменить или отозвать его может и другой процесс — команда
+    /// в терминале при работающем демоне.
     fn token(&self, source: &TokenSource) -> Result<String, String> {
-        let key = format!("{source:?}");
-        if let Some(token) = self.net.tokens.lock().unwrap().get(&key) {
-            return Ok(token.clone());
-        }
-        let token = match source {
-            TokenSource::Env(name) => std::env::var(name).map_err(|_| format!("переменная окружения {name} не задана"))?,
+        match source {
+            TokenSource::Env(name) => std::env::var(name).map_err(|_| format!("переменная окружения {name} не задана")),
             TokenSource::Keychain { service, account } => match self.net.store.read(service, account) {
-                Ok(Some(token)) => token,
-                Ok(None) => return Err("токена нет в хранилище".to_string()),
-                Err(error) => return Err(format!("{error:#}")),
+                Ok(Some(token)) => Ok(token),
+                Ok(None) => Err("токена нет в хранилище".to_string()),
+                Err(error) => Err(format!("{error:#}")),
             },
-        };
-        self.net.tokens.lock().unwrap().insert(key, token.clone());
-        Ok(token)
+        }
     }
 
     /// Значение секрета, который пользователь завёл в файле подключений.
@@ -259,11 +253,6 @@ impl Kernel {
         let file = self.connections().map_err(|error| format!("{error:#}"))?;
         let source = file.secrets.get(name).ok_or_else(|| format!("секрет «{name}» не заведён: раздел secrets в {}", self.paths.connections_file().display()))?;
         self.token(source)
-    }
-
-    /// Забыть прочитанные токены: после замены или удаления токена.
-    pub fn forget_tokens(&self) {
-        self.net.tokens.lock().unwrap().clear();
     }
 
     /// Запрос пакета через подключение. Отказ и успех пишутся в журнал обращений.

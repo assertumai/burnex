@@ -131,6 +131,11 @@ impl Package {
         self.mark.as_ref().map(|mark| mark.native.as_slice()).unwrap_or_default()
     }
 
+    /// Отпечаток того, на что пакет просит согласия.
+    pub fn consent_digest(&self) -> String {
+        consent_digest(self)
+    }
+
     /// Пакет не работает, пока пользователь не согласился: на права кода в песочнице
     /// либо на исполнение чужого кода вне её.
     pub fn needs_consent(&self) -> bool {
@@ -216,13 +221,18 @@ pub struct Ask {
     pub limits: Limits,
     /// Части чужого пакета, которые исполняются вне песочницы.
     pub native: Vec<String>,
+    /// Отпечаток этого запроса: с ним согласие приходит обратно.
+    pub digest: String,
 }
 
 /// Согласие пользователя. Код вне песочницы разрешается отдельно от прав: песочница его не сдерживает.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     pub permissions: bool,
     pub native: bool,
+    /// Отпечаток запроса, который пользователь видел. Пакет обновился, пока он отвечал, —
+    /// согласие на новые права не ложится. `None` — согласие дано не на показанный запрос.
+    pub seen: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -291,13 +301,15 @@ impl Kernel {
             let consented = package.consent.is_some();
             let native = package.native_parts();
             let agreed = (grant.permissions || !package.manifest.has_code()) && (grant.native || native.is_empty());
+            let digest = consent_digest(package);
+            let agreed = agreed && grant.seen.as_ref().is_none_or(|seen| *seen == digest);
             if package.needs_consent() && !consented && !agreed {
-                return Ok(EnableOutcome::NeedsConsent(Ask { code: package.manifest.has_code(), permissions: package.manifest.permissions.clone(), limits: package.manifest.limits, native: native.to_vec() }));
+                return Ok(EnableOutcome::NeedsConsent(Ask { code: package.manifest.has_code(), permissions: package.manifest.permissions.clone(), limits: package.manifest.limits, native: native.to_vec(), digest }));
             }
             let saved = state.packages.entry(package.key.clone()).or_default();
             saved.enabled = Some(true);
             if package.needs_consent() && !consented {
-                saved.consent = Some(Consent { digest: consent_digest(package), granted_at: now_iso() });
+                saved.consent = Some(Consent { digest, granted_at: now_iso() });
             }
             Ok(EnableOutcome::Enabled(self.snapshot_with(state).entries[name].status.clone()))
         })
@@ -340,7 +352,12 @@ impl Kernel {
 
     /// Отказ, если встроенный пакет отключён. Ядро, собранное без него, ничего не требует.
     pub fn require_builtin(&self, name: &str) -> Result<()> {
-        self.snapshot()?.entries.get(name).filter(|entry| entry.package.scope == Scope::Builtin).map_or(Ok(()), Entry::ensure_active)
+        // Демон спрашивает об этом на каждый запрос. Папок с диска ответ не требует: встроенный пакет
+        // никто не перекрывает, и зависит он только от встроенных.
+        let packages = builtin_packages(self.builtins.iter().map(|builtin| builtin.manifest()));
+        let Some(package) = packages.get(name).cloned() else { return Ok(()) };
+        let status = statuses(&packages, &state::read(&self.paths)?)[name].clone();
+        Entry { package, status }.ensure_active()
     }
 
     /// Сокращения пользователя: слово и имя пакета.
@@ -385,12 +402,13 @@ pub fn composition(paths: &Paths, builtins: impl IntoIterator<Item = PackageMani
     Ok(compose(paths, builtins, &state::read(paths)?))
 }
 
+fn builtin_packages(manifests: impl IntoIterator<Item = PackageManifest>) -> BTreeMap<String, Package> {
+    manifests.into_iter().map(|manifest| (manifest.name.clone(), Package { scope: Scope::Builtin, dir: None, key: manifest.name.clone(), manifest, mark: None, consent: None })).collect()
+}
+
 fn compose(paths: &Paths, builtins: impl IntoIterator<Item = PackageManifest>, state: &State) -> Snapshot {
-    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+    let mut packages = builtin_packages(builtins);
     let mut broken = Vec::new();
-    for manifest in builtins {
-        packages.insert(manifest.name.clone(), Package { scope: Scope::Builtin, dir: None, key: manifest.name.clone(), manifest, mark: None, consent: None });
-    }
 
     // Порядок слоёв: домашние, добавленные, проект. Поздний слой перекрывает ранний, встроенный не перекрывает никто.
     let mut folders: Vec<(Scope, PathBuf)> = subfolders(&paths.home_packages()).into_iter().map(|dir| (Scope::Home, dir)).collect();
@@ -619,13 +637,13 @@ mod tests {
         let EnableOutcome::NeedsConsent(asked) = kernel.enable("gh", Grant::default()).unwrap() else { panic!("ожидался запрос прав") };
         assert_eq!(asked.permissions.connections, ["github"]);
         assert_eq!(status(&kernel, "gh"), Status::Disabled);
-        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false, seen: None }).unwrap(), EnableOutcome::Enabled(Status::Active));
 
         // Код меняется свободно, новые права требуют нового согласия.
         write(&packages, "gh", &format!("{CODE}permissions: {{ connections: [github, jira] }}\n"));
         assert_eq!(status(&kernel, "gh"), Status::NeedsConsent);
         assert!(format!("{:#}", kernel.target("gh", PartKind::Command, "go").unwrap_err()).contains("ждёт согласия"));
-        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("gh", Grant { permissions: true, native: false, seen: None }).unwrap(), EnableOutcome::Enabled(Status::Active));
     }
 
     #[test]
@@ -687,7 +705,7 @@ mod tests {
         let inside = kernel(home.path(), Some(project.path()));
         assert_eq!(inside.snapshot().unwrap().entries["tool"].package.scope, Scope::Project);
         assert_eq!(status(&inside, "tool"), Status::Disabled);
-        inside.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        inside.enable("tool", Grant { permissions: true, native: false, seen: None }).unwrap();
         assert_eq!(status(&inside, "tool"), Status::Active);
         // Согласие дано пакету этого проекта, домашний пакет с тем же именем его не получает.
         assert_eq!(status(&outside, "tool"), Status::Active);
@@ -721,7 +739,7 @@ mod tests {
         write(&home.path().join("packages"), "gh", &code);
         write(&project.path().join(".burnex/packages"), "gh", &code);
         let (outside, inside) = (kernel(home.path(), None), kernel(home.path(), Some(project.path())));
-        outside.enable("gh", Grant { permissions: true, native: false }).unwrap();
+        outside.enable("gh", Grant { permissions: true, native: false, seen: None }).unwrap();
         write(&home.path().join("packages"), "gh", &format!("{code}limits: {{ call_ms: 600000, memory_mb: 4096 }}\n"));
         assert_eq!(status(&outside, "gh"), Status::NeedsConsent);
 
@@ -764,5 +782,33 @@ mod tests {
             .collect();
         threads.into_iter().for_each(|thread| drop(thread.join().unwrap()));
         assert!(names.iter().all(|name| status(&kernel, name) == Status::Disabled));
+    }
+
+    /// Согласие относится к показанному запросу: пакет сменился, пока пользователь читал, — спросить заново.
+    #[test]
+    fn consent_belongs_to_the_shown_request() {
+        let home = tempfile::tempdir().unwrap();
+        let packages = home.path().join("packages");
+        write(&packages, "gh", "version: 2\nwasm: gh.wasm\npermissions:\n  connections: [github]\ncommands:\n  go: Да\n");
+        let kernel = kernel(home.path(), None);
+        let EnableOutcome::NeedsConsent(shown) = kernel.enable("gh", Grant::default()).unwrap() else { panic!("ожидался запрос прав") };
+        write(&packages, "gh", "version: 2\nwasm: gh.wasm\npermissions:\n  connections: [github]\n  secrets: [key]\ncommands:\n  go: Да\n");
+        let agree = |digest: &str| kernel.enable("gh", Grant { permissions: true, native: false, seen: Some(digest.to_string()) }).unwrap();
+        let EnableOutcome::NeedsConsent(fresh) = agree(&shown.digest) else { panic!("согласие легло на новые права") };
+        assert_eq!(fresh.permissions.secrets, ["key"]);
+        assert_eq!(agree(&fresh.digest), EnableOutcome::Enabled(Status::Active));
+    }
+
+    /// Встроенный пакет отвечает за себя и без чтения папок с диска.
+    #[test]
+    fn builtin_state_does_not_depend_on_folders() {
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join("packages"), "shell", "version: 2\n");
+        let kernel = kernel(home.path(), None);
+        assert!(kernel.require_builtin("shell").is_ok() && kernel.require_builtin("absent").is_ok());
+        kernel.disable("shell", true).unwrap();
+        assert!(kernel.require_builtin("shell").unwrap_err().to_string().contains("отключён"));
+        kernel.enable("shell", Grant::default()).unwrap();
+        assert!(kernel.require_builtin("shell").is_ok());
     }
 }

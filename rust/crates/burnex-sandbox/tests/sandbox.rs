@@ -64,7 +64,7 @@ impl Bench {
         let manifest = manifest.lines().map(|line| if line.starts_with("wasm:") { format!("wasm: {name}.wasm") } else { line.to_string() }).collect::<Vec<_>>().join("\n");
         std::fs::write(target.join("package.yml"), manifest).unwrap();
         self.replace(&name, &wasm(dir, feature));
-        self.kernel.enable(&name, Grant { permissions: true, native: false }).unwrap();
+        self.kernel.enable(&name, Grant { permissions: true, native: false, seen: None }).unwrap();
         self
     }
 
@@ -386,7 +386,7 @@ async fn chain_survives_disabling_in_the_middle() {
 #[tokio::test(flavor = "multi_thread")]
 async fn old_code_does_not_outlive_its_consent() {
     let bench = Bench::new(None, "");
-    let granted = Grant { permissions: true, native: false };
+    let granted = Grant { permissions: true, native: false, seen: None };
     bench.install("fixtures/versioned", None, |text| text);
     assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "one");
     let folder = bench.home.path().join("packages/versioned");
@@ -395,13 +395,13 @@ async fn old_code_does_not_outlive_its_consent() {
     // Права сократили, новый компонент не загружается: старый код со старыми правами не работает.
     std::fs::write(folder.join("package.yml"), manifest.replace("connections: [slow]", "connections: []")).unwrap();
     std::fs::write(folder.join("versioned.wasm"), b"not wasm").unwrap();
-    bench.kernel.enable("versioned", granted).unwrap();
+    bench.kernel.enable("versioned", granted.clone()).unwrap();
     assert!(bench.run("versioned", "tag", "").await.unwrap_err().contains("не загружен"));
 
     // Пакет удалили и поставили одноимённый сломанный.
     std::fs::write(folder.join("package.yml"), &manifest).unwrap();
     bench.replace("versioned", &wasm("fixtures/versioned", None));
-    bench.kernel.enable("versioned", granted).unwrap();
+    bench.kernel.enable("versioned", granted.clone()).unwrap();
     assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "one");
     bench.kernel.remove("versioned", true).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
@@ -519,7 +519,7 @@ async fn broken_update_leaves_the_working_version() {
     };
     let good = std::fs::read(wasm("fixtures/versioned", None)).unwrap();
     place("7.0.0", &good).unwrap();
-    bench.sandbox.enable("versioned", Grant { permissions: true, native: false }).unwrap();
+    bench.sandbox.enable("versioned", Grant { permissions: true, native: false, seen: None }).unwrap();
 
     let refusal = format!("{:#}", place("7.0.1", b"not a component").unwrap_err());
     assert!(refusal.contains("пакет не поставлен") && refusal.contains("«versioned» не загружен"), "{refusal}");

@@ -57,8 +57,9 @@ export function KernelPackagesTable({
   readonly onRemove: (pack: KernelPackage) => void;
 }): JSX.Element {
   const [trusted, setTrusted] = useState<ReadonlySet<string>>(new Set());
-  const trust = (name: string, agreed: boolean): void =>
-    setTrusted((current) => new Set(agreed ? [...current, name] : [...current].filter((other) => other !== name)));
+  // Отметка относится к показанному запросу: пакет сменился — доверие спрашивается заново.
+  const trust = (digest: string, agreed: boolean): void =>
+    setTrusted((current) => new Set(agreed ? [...current, digest] : [...current].filter((other) => other !== digest)));
   return (
     <table className="connections-table">
       <thead>
@@ -95,8 +96,8 @@ export function KernelPackagesTable({
                   <label>
                     <input
                       type="checkbox"
-                      checked={trusted.has(pack.name)}
-                      onChange={(event) => trust(pack.name, event.target.checked)}
+                      checked={trusted.has(pack.digest)}
+                      onChange={(event) => trust(pack.digest, event.target.checked)}
                     />{' '}
                     I trust this code
                   </label>
@@ -105,7 +106,7 @@ export function KernelPackagesTable({
               <td>
                 <div className="connections-actions">
                   {waits ? (
-                    <Button size="sm" disabled={busy || (untrusted(pack) && !trusted.has(pack.name))} onClick={() => onEnable(pack)}>
+                    <Button size="sm" disabled={busy || (untrusted(pack) && !trusted.has(pack.digest))} onClick={() => onEnable(pack)}>
                       {pack.code || untrusted(pack) ? 'Allow and enable' : 'Enable'}
                     </Button>
                   ) : null}
@@ -134,7 +135,9 @@ export function KernelPackages(): JSX.Element | null {
   const act = useCallback((action: () => Promise<void>): void => {
     setBusy(true);
     setError(undefined);
+    // Список обновляется и после отказа: пакет мог смениться, пока страница была открыта.
     action()
+      .catch((failure: Error) => setError(failure.message))
       .then(async () => setPackages(await fetchKernelPackages()))
       .catch((failure: Error) => setError(failure.message))
       .finally(() => setBusy(false));
@@ -170,7 +173,7 @@ export function KernelPackages(): JSX.Element | null {
         busy={busy}
         // Нажатие и есть согласие на права из той же строки; код вне песочницы пользователь
         // подтвердил отметкой, без неё кнопка недоступна.
-        onEnable={(pack) => act(() => enableKernelPackage(pack.name, untrusted(pack)))}
+        onEnable={(pack) => act(() => enableKernelPackage(pack, untrusted(pack)))}
         onRemove={(pack) => act(() => removeKernelPackage(pack.name))}
       />
       <form className="connections-form" onSubmit={install}>

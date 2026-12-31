@@ -1699,6 +1699,8 @@ export interface KernelPackage {
   readonly limits: { readonly call_ms: number; readonly memory_mb: number };
   /** Части чужого пакета, которые работают вне песочницы: на них согласие отдельное. */
   readonly native: readonly string[];
+  /** Отпечаток запроса на права: согласие относится ровно к нему. */
+  readonly digest: string;
 }
 
 export async function fetchKernelPackages(): Promise<readonly KernelPackage[]> {
@@ -1710,9 +1712,11 @@ export async function installKernelPackage(source: string, sha256?: string): Pro
   await kernelJson(await kernelWrite('POST', '/api/kernel/packages/install', { source, ...(sha256 === undefined ? {} : { sha256 }) }));
 }
 
-/** Включить пакет с согласием на права, показанные пользователю; `native` — согласие на код вне песочницы. */
-export async function enableKernelPackage(name: string, native: boolean): Promise<void> {
-  await kernelJson(await kernelWrite('POST', `/api/kernel/packages/${encodeURIComponent(name)}/enable`, { grant: true, native }));
+/** Включить пакет с согласием ровно на те права, что показаны в `pack`; `native` — согласие на код вне песочницы. */
+export async function enableKernelPackage(pack: KernelPackage, native: boolean): Promise<void> {
+  await kernelJson(
+    await kernelWrite('POST', `/api/kernel/packages/${encodeURIComponent(pack.name)}/enable`, { grant: true, native, digest: pack.digest }),
+  );
 }
 
 export async function removeKernelPackage(name: string): Promise<void> {

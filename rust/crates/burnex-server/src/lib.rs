@@ -30,7 +30,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
-use burnex_kernel::{Ask, EnableOutcome, Grant, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
+use burnex_kernel::{Ask, EnableOutcome, Entry, Grant, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
 use burnex_manifest::{PIPELINES, TokenSource};
 use burnex_marketplace::Source;
 use burnex_sandbox::{Sandbox, WebRequest};
@@ -135,13 +135,16 @@ async fn guard_host(State(app): Shared, request: Request, next: Next) -> Respons
     next.run(request).await
 }
 
-/// Изменяющий запрос к маршрутам ядра и пакетов: своя страница и токен сеанса.
-fn guard_write(app: &App, method: &Method, headers: &HeaderMap) -> Result<(), Response> {
+/// Запрос к маршрутам ядра и пакетов идёт со своей страницы, изменяющий несёт ещё и токен сеанса.
+/// Чтение тоже закрыто: endpoint пакета исполняет его код и ходит в сеть с токеном пользователя.
+/// `Origin` у простого чтения браузер не шлёт, о чужой странице говорит `Sec-Fetch-Site`.
+fn guard(app: &App, method: &Method, headers: &HeaderMap) -> Result<(), Response> {
+    let cross_site = headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none");
+    if cross_site || !own_origin(headers, app.port) {
+        return Err(fail(StatusCode::FORBIDDEN, "запрос пришёл с чужой страницы"));
+    }
     if matches!(*method, Method::GET | Method::HEAD) {
         return Ok(());
-    }
-    if !own_origin(headers, app.port) {
-        return Err(fail(StatusCode::FORBIDDEN, "запрос пришёл с чужой страницы"));
     }
     let sent = headers.get(SESSION_HEADER).and_then(|value| value.to_str().ok()).unwrap_or_default();
     if !same(sent, &app.token) {
@@ -171,18 +174,14 @@ async fn guard_pipelines(State(app): Shared, request: Request, next: Next) -> Re
 }
 
 async fn guard_kernel(State(app): Shared, request: Request, next: Next) -> Response {
-    match guard_write(&app, request.method(), request.headers()) {
+    match guard(&app, request.method(), request.headers()) {
         Ok(()) => next.run(request).await,
         Err(refusal) => refusal,
     }
 }
 
 /// Токен сеанса. Чужая страница ответ не прочтёт: заголовков CORS сервер не ставит.
-async fn session(State(app): Shared, headers: HeaderMap) -> Response {
-    let cross_site = headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none");
-    if cross_site || !own_origin(&headers, app.port) {
-        return fail(StatusCode::FORBIDDEN, "запрос пришёл с чужой страницы");
-    }
+async fn session(State(app): Shared) -> Response {
     ([("cache-control", "no-store")], axum::Json(json!({ "token": app.token }))).into_response()
 }
 
@@ -207,9 +206,8 @@ fn connections_view(kernel: &Kernel) -> Result<Value> {
         .values()
         .filter(|entry| entry.status == Status::Active)
         .filter_map(|entry| {
-            let name = entry.package.name();
-            let integration = kernel.integration(name).ok()?;
-            Some(json!({ "package": name, "service": integration.service, "hosts": integration.hosts, "check": integration.check.is_some() }))
+            let integration = entry.package.integration().ok()?;
+            Some(json!({ "package": entry.package.name(), "service": integration.service, "hosts": integration.hosts, "check": integration.check.is_some() }))
         })
         .collect();
     Ok(json!({ "connections": connections, "available": available }))
@@ -285,12 +283,10 @@ fn status_view(status: &Status) -> Value {
     }
 }
 
-fn package_view(kernel: &Kernel, name: &str) -> Result<Value> {
-    let snapshot = kernel.snapshot()?;
-    let entry = snapshot.entries.get(name).with_context(|| format!("нет пакета «{name}»"))?;
+fn package_view(entry: &Entry) -> Value {
     let package = &entry.package;
-    Ok(json!({
-        "name": name,
+    json!({
+        "name": package.name(),
         "version": package.version(),
         "description": package.manifest.description,
         "scope": match package.scope { Scope::Builtin => "builtin", Scope::Home => "home", Scope::Added => "added", Scope::Project => "project" },
@@ -299,13 +295,17 @@ fn package_view(kernel: &Kernel, name: &str) -> Result<Value> {
         "permissions": package.manifest.permissions,
         "limits": package.manifest.limits,
         "native": package.native_parts(),
-    }))
+        "digest": package.consent_digest(),
+    })
+}
+
+fn package_now(kernel: &Kernel, name: &str) -> Result<Value> {
+    kernel.snapshot()?.entries.get(name).map(package_view).with_context(|| format!("нет пакета «{name}»"))
 }
 
 async fn list_packages(State(app): Shared) -> Response {
-    let listed = app.kernel.snapshot().and_then(|snapshot| snapshot.entries.keys().map(|name| package_view(&app.kernel, name)).collect::<Result<Vec<Value>>>());
-    match listed {
-        Ok(packages) => axum::Json(json!({ "packages": packages })).into_response(),
+    match app.kernel.snapshot() {
+        Ok(snapshot) => axum::Json(json!({ "packages": snapshot.entries.values().map(package_view).collect::<Vec<Value>>() })).into_response(),
         Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
     }
 }
@@ -336,7 +336,7 @@ async fn install_package(State(app): Shared, axum::Json(asked): axum::Json<Insta
         };
         let staged = burnex_marketplace::fetch(&source, work.path()).await?;
         let done = app.sandbox.install(&staged, &source.origin())?;
-        let mut view = package_view(&app.kernel, &done.name)?;
+        let mut view = package_now(&app.kernel, &done.name)?;
         view["previous"] = json!(done.previous);
         Ok::<_, anyhow::Error>(view)
     };
@@ -355,13 +355,15 @@ struct Enable {
     /// Отдельное согласие на код чужого пакета вне песочницы.
     #[serde(default)]
     native: bool,
+    /// Отпечаток запроса (`digest`), который пользователь видел на экране. Без него согласие не принимается.
+    digest: Option<String>,
 }
 
 async fn enable_package(State(app): Shared, Path(name): Path<String>, asked: Option<axum::Json<Enable>>) -> Response {
-    let grant = asked.map(|asked| Grant { permissions: asked.grant, native: asked.native }).unwrap_or_default();
+    let grant = asked.map(|asked| Grant { permissions: asked.grant, native: asked.native, seen: Some(asked.digest.clone().unwrap_or_default()) }).unwrap_or_default();
     match app.sandbox.enable(&name, grant) {
-        Ok(EnableOutcome::NeedsConsent(Ask { permissions, limits, native, .. })) => (StatusCode::CONFLICT, axum::Json(json!({ "error": "пакет просит права: нужно согласие", "permissions": permissions, "limits": limits, "native": native }))).into_response(),
-        Ok(EnableOutcome::Enabled(_)) => match package_view(&app.kernel, &name) {
+        Ok(EnableOutcome::NeedsConsent(Ask { permissions, limits, native, digest, .. })) => (StatusCode::CONFLICT, axum::Json(json!({ "error": "нужно согласие на права, которые пакет просит сейчас: проверьте их и подтвердите ещё раз", "permissions": permissions, "limits": limits, "native": native, "digest": digest }))).into_response(),
+        Ok(EnableOutcome::Enabled(_)) => match package_now(&app.kernel, &name) {
             Ok(view) => axum::Json(view).into_response(),
             Err(error) => fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
         },
@@ -390,7 +392,7 @@ fn pairs(headers: &HeaderMap, skip: &[&str]) -> Vec<(String, String)> {
 async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let parts: Vec<&str> = parts.split('/').collect();
     let [package, name, rest @ ..] = parts.as_slice() else { return forward(&app, method, uri, headers, body).await };
-    if let Err(refusal) = guard_write(&app, &method, &headers) {
+    if let Err(refusal) = guard(&app, &method, &headers) {
         return refusal;
     }
     if let Err(error) = app.kernel.target(package, PartKind::Endpoint, name) {
@@ -412,7 +414,8 @@ async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method:
     *response.status_mut() = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, value) in answer.headers {
         let name = name.to_ascii_lowercase();
-        if HOP_HEADERS.contains(&name.as_str()) || name == "set-cookie" {
+        // Разрешить чтение ответа чужой странице пакет не может.
+        if HOP_HEADERS.contains(&name.as_str()) || name == "set-cookie" || name.starts_with("access-control-") {
             continue;
         }
         if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {

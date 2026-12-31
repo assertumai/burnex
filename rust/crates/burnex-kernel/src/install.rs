@@ -322,7 +322,7 @@ mod tests {
         assert!(!placed.join(".git").exists() && !placed.join("target/мусор-сборки").exists());
         let EnableOutcome::NeedsConsent(asked) = kernel.enable("tool", Grant::default()).unwrap() else { panic!("ожидался запрос прав") };
         assert_eq!(asked.permissions.connections, ["github"]);
-        assert_eq!(kernel.enable("tool", Grant { permissions: true, native: false }).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("tool", Grant { permissions: true, native: false, seen: None }).unwrap(), EnableOutcome::Enabled(Status::Active));
         kernel.store_set("tool", "ключ", Some("значение")).unwrap();
 
         // Обновление с теми же правами: пакет продолжает работать.
@@ -364,9 +364,9 @@ mod tests {
 
         let source = place(work.path(), "echo раз");
         assert_eq!(put(&kernel, &source).unwrap().status, Status::Disabled);
-        let EnableOutcome::NeedsConsent(asked) = kernel.enable("helper", Grant { permissions: true, native: false }).unwrap() else { panic!("права песочницы чужой код не разрешают") };
+        let EnableOutcome::NeedsConsent(asked) = kernel.enable("helper", Grant { permissions: true, native: false, seen: None }).unwrap() else { panic!("права песочницы чужой код не разрешают") };
         assert_eq!(asked.native, ["scripts"]);
-        assert_eq!(kernel.enable("helper", Grant { permissions: false, native: true }).unwrap(), EnableOutcome::Enabled(Status::Active));
+        assert_eq!(kernel.enable("helper", Grant { permissions: false, native: true, seen: None }).unwrap(), EnableOutcome::Enabled(Status::Active));
 
         // То же содержимое — согласие в силе, другое — нужно новое.
         assert_eq!(put(&kernel, &source).unwrap().status, Status::Active);
@@ -449,7 +449,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
         put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
-        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false, seen: None }).unwrap();
         fs::write(kernel.paths.connections_file(), "version: 1\nconnections:\n  github: { approved_hosts: [api.github.com], packages: [tool, other] }\n").unwrap();
         let granted = || kernel.connections().unwrap().connections["github"].packages.clone();
 
@@ -463,7 +463,7 @@ mod tests {
         // Пакет, который пользователь написал сам, тоже не уступает своего согласия.
         let own = home.path().join("packages/tool");
         fs::remove_file(own.join(".burnex-install.json")).unwrap();
-        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false, seen: None }).unwrap();
         assert_eq!(kernel.snapshot().unwrap().entries["tool"].status, Status::Active);
         assert_eq!(put(&kernel, &source(work.path(), "0.1.1", "github")).unwrap().status, Status::NeedsConsent);
     }
@@ -474,7 +474,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
         put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
-        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false, seen: None }).unwrap();
         let placed = home.path().join("packages/tool");
         let refused = kernel.install(&source(work.path(), "0.2.0", "github"), "источник", |candidate| {
             assert_eq!((candidate.version().as_str(), placed.is_dir()), ("0.2.0", true), "проверяется новая версия, пока прежняя на месте");

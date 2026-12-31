@@ -114,6 +114,9 @@ impl Package for Probe {
             let names: Vec<String> = request.headers.iter().map(|(name, _)| format!("\"{name}\"")).collect();
             return Response::json(200, &format!("[{}]", names.join(",")));
         }
+        if name == "open" {
+            return Response { status: 200, headers: vec![("Access-Control-Allow-Origin".to_string(), "*".to_string())], body: Vec::new() };
+        }
         let body = format!("{} {name}/{}?{} {}", request.method, request.path, request.query, String::from_utf8_lossy(&request.body));
         Response { status: 201, headers: vec![("x-probe".to_string(), "1".to_string())], body: body.into_bytes() }
     }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -222,6 +222,28 @@ require('node:fs').writeFileSync(process.argv[1] + '.' + (process.argv.includes(
     assert.ok(readManifest(journal.paths).finished_at !== undefined);
     assert.equal(readUsage(journal.paths).partial, undefined);
     assert.equal(readEvents(journal.paths).at(-1)?.kind, 'run.finished');
+  });
+
+  it('у успешного прогона журнал событий не читается', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    const pid = 987654;
+    const journal = seedRun(runsRoot, projectRoot, { runId: 'done', status: 'success', manifest: { started_at: new Date().toISOString(), pid } });
+    // Каталог вместо файла: любая попытка чтения кончилась бы ошибкой.
+    rmSync(journal.paths.events, { force: true });
+    mkdirSync(journal.paths.events);
+    assert.equal(finalizeInterruptedRun(runsRoot, projectKey(projectRoot), { pid, exitCode: 0, signal: null }), false);
+  });
+
+  it('журнал длиннее порции чтения сохраняет нумерацию, оборванная строка закрывается', () => {
+    const { runsRoot, projectRoot } = makeJournalBed();
+    const pid = 987653;
+    const journal = seedRun(runsRoot, projectRoot, { runId: 'long', status: 'running', manifest: { started_at: new Date().toISOString(), pid } });
+    const lines = Array.from({ length: 3000 }, (_, seq) => JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', seq, kind: 'run.started', detail: 'я'.repeat(seq % 90) }));
+    writeFileSync(journal.paths.events, `${lines.join('\n')}\n{"обор`);
+    assert.equal(finalizeInterruptedRun(runsRoot, projectKey(projectRoot), { pid, exitCode: 1, signal: null }), true);
+    const tail = readFileSync(journal.paths.events, 'utf8').trimEnd().split('\n').slice(3000);
+    assert.equal(tail[0], '{"обор');
+    assert.deepEqual(tail.slice(1).map((line) => [JSON.parse(line).seq, JSON.parse(line).kind]), [[3000, 'run.interrupted'], [3001, 'run.finished']]);
   });
 
   it('повторяет прерванное восстановление и сообщает только окончательный отказ', async () => {

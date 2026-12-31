@@ -3,7 +3,7 @@
 //! `src/parts/pipeline/run/journal/recover.ts` (`finalizeInterruptedRun`).
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -32,26 +32,52 @@ pub fn signal_name(number: i32) -> String {
     known.iter().find(|(known, _)| *known == number).map_or_else(|| format!("SIG{number}"), |(_, name)| (*name).to_string())
 }
 
-/// События журнала: строка, которая не разбирается, пропускается.
-fn read_events(file: &Path) -> Vec<Value> {
-    fs::read_to_string(file).unwrap_or_default().split('\n').filter(|line| !line.trim().is_empty()).filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(Value::is_object).collect()
+/// Что восстановлению нужно от событий журнала. Журнал читается построчно: он бывает в сотни
+/// мегабайт, а демон живёт долго.
+#[derive(Default)]
+struct Seen {
+    /// Номер следующего события.
+    next: i64,
+    /// Файл кончается недописанной строкой.
+    torn: bool,
+    /// Момент события `run.interrupted` этого процесса.
+    interrupted: Option<String>,
+    finished: bool,
+}
+
+impl Seen {
+    fn read(file: &Path, pid: u32) -> Self {
+        let mut seen = Self::default();
+        let Ok(file) = fs::File::open(file) else { return seen };
+        let (mut reader, mut line) = (BufReader::new(file), Vec::new());
+        while reader.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+            seen.torn = !line.ends_with(b"\n");
+            // Строка, которая не разбирается, пропускается.
+            let event: Value = serde_json::from_slice(&line).unwrap_or_default();
+            line.clear();
+            seen.next = seen.next.max(event["seq"].as_i64().map_or(0, |seq| seq + 1));
+            if seen.interrupted.is_none() && event["kind"] == "run.interrupted" && event["pid"].as_u64() == Some(u64::from(pid)) {
+                seen.interrupted = Some(event["ts"].as_str().unwrap_or_default().to_string());
+            }
+            seen.finished |= event["kind"] == "run.finished" && event["status"] == "failed";
+        }
+        seen
+    }
+
+    /// Дописать событие восстановления следующим номером; оборванная последняя строка закрывается.
+    fn append(&mut self, file: &Path, event: Value) -> Result<()> {
+        let mut line = fields(json!({ "ts": iso(now_ms()), "seq": self.next }));
+        line.append(&mut fields(event));
+        let boundary = if self.torn { "\n" } else { "" };
+        let mut handle = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(file).with_context(|| format!("не открыт {}", file.display()))?;
+        handle.write_all(format!("{boundary}{}\n", Value::Object(line)).as_bytes()).with_context(|| format!("не дописан {}", file.display()))?;
+        (self.next, self.torn) = (self.next + 1, false);
+        Ok(())
+    }
 }
 
 fn document(value: &Value) -> Result<String> {
     Ok(format!("{}\n", serde_json::to_string_pretty(value)?))
-}
-
-/// Дописать событие восстановления следующим номером; оборванная последняя строка закрывается.
-fn append_event(file: &Path, existing: &[Value], mut fields: Map<String, Value>) -> Result<()> {
-    let raw = fs::read_to_string(file).unwrap_or_default();
-    let sequence = existing.iter().filter_map(|event| event["seq"].as_i64()).max().unwrap_or(-1) + 1;
-    let mut line = Map::new();
-    line.insert("ts".to_string(), json!(iso(now_ms())));
-    line.insert("seq".to_string(), json!(sequence));
-    line.append(&mut fields);
-    let boundary = if !raw.is_empty() && !raw.ends_with('\n') { "\n" } else { "" };
-    let mut handle = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(file).with_context(|| format!("не открыт {}", file.display()))?;
-    handle.write_all(format!("{boundary}{}\n", Value::Object(line)).as_bytes()).with_context(|| format!("не дописан {}", file.display()))
 }
 
 fn fields(value: Value) -> Map<String, Value> {
@@ -72,9 +98,12 @@ pub fn finalize_interrupted_run(runs_root: &Path, project_key: &str, exit: &Runn
         }
         let Some(status) = read_status_soft(&paths).data else { return Ok(false) };
         let events_file = paths.dir.join("events.ndjson");
-        let events = read_events(&events_file);
-        let interrupted = events.iter().find(|event| event["kind"] == "run.interrupted" && event["pid"].as_u64() == Some(u64::from(exit.pid)));
-        if status.status != StatusValue::Running && interrupted.is_none() {
+        // Начатое восстановление оставляет статус `failed`; прогон с другим исходом закончил сам исполнитель.
+        if !matches!(status.status, StatusValue::Running | StatusValue::Failed) {
+            return Ok(false);
+        }
+        let mut seen = Seen::read(&events_file, exit.pid);
+        if status.status == StatusValue::Failed && seen.interrupted.is_none() {
             return Ok(false);
         }
 
@@ -103,7 +132,7 @@ pub fn finalize_interrupted_run(runs_root: &Path, project_key: &str, exit: &Runn
         }
         terminal_status.insert("updated_at".to_string(), json!(now));
 
-        let finished_at = manifest.finished_at.clone().or_else(|| interrupted.and_then(|event| event["ts"].as_str().map(str::to_string))).unwrap_or_else(|| now.clone());
+        let finished_at = manifest.finished_at.clone().or_else(|| seen.interrupted.clone()).unwrap_or_else(|| now.clone());
         let mut terminal_manifest = fields(plain(&manifest));
         terminal_manifest.insert("finished_at".to_string(), json!(finished_at));
         terminal_manifest.insert("status".to_string(), json!("failed"));
@@ -112,9 +141,8 @@ pub fn finalize_interrupted_run(runs_root: &Path, project_key: &str, exit: &Runn
 
         let usage = read_usage_soft(&paths).data;
         let partial = usage.as_ref().is_some_and(|usage| usage.partial == Some(true));
-        let finished = events.iter().any(|event| event["kind"] == "run.finished" && event["status"] == "failed");
-        let complete = interrupted.is_some()
-            && finished
+        let complete = seen.interrupted.is_some()
+            && seen.finished
             && status.status == StatusValue::Failed
             && blocked.is_none()
             && manifest.status == Some(StatusValue::Failed)
@@ -125,8 +153,8 @@ pub fn finalize_interrupted_run(runs_root: &Path, project_key: &str, exit: &Runn
             return Ok(false);
         }
 
-        if interrupted.is_none() {
-            append_event(&events_file, &events, fields(json!({ "kind": "run.interrupted", "pid": exit.pid, "exit_code": exit.exit_code, "signal": exit.signal, "detail": INTERRUPTED_DETAIL })))?;
+        if seen.interrupted.is_none() {
+            seen.append(&events_file, json!({ "kind": "run.interrupted", "pid": exit.pid, "exit_code": exit.exit_code, "signal": exit.signal, "detail": INTERRUPTED_DETAIL }))?;
         }
         atomic_write(&paths.status(), &document(&Value::Object(terminal_status))?)?;
         atomic_write(&paths.manifest(), &document(&Value::Object(terminal_manifest))?)?;
@@ -135,8 +163,8 @@ pub fn finalize_interrupted_run(runs_root: &Path, project_key: &str, exit: &Runn
             terminal.shift_remove("partial");
             atomic_write(&paths.usage(), &document(&Value::Object(terminal))?)?;
         }
-        if !finished {
-            append_event(&events_file, &read_events(&events_file), fields(json!({ "kind": "run.finished", "status": "failed", "exit_code": exit_code })))?;
+        if !seen.finished {
+            seen.append(&events_file, json!({ "kind": "run.finished", "status": "failed", "exit_code": exit_code }))?;
         }
         return Ok(true);
     }

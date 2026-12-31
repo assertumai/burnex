@@ -109,7 +109,7 @@ impl Bench {
         for file in ["package.yml", "integration.yml"] {
             std::fs::copy(rust_dir().join("packages/github").join(file), github.join(file)).unwrap();
         }
-        kernel.enable("github", Grant { permissions: true, native: false }).unwrap();
+        kernel.enable("github", Grant { permissions: true, native: false, seen: None }).unwrap();
 
         let probe = home.path().join("packages/probe");
         std::fs::create_dir_all(&probe).unwrap();
@@ -118,7 +118,7 @@ impl Bench {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         std::fs::copy(source.join("package.yml"), probe.join("package.yml")).unwrap();
         std::fs::copy(source.join("target/wasm32-wasip2/release/probe.wasm"), probe.join("probe.wasm")).unwrap();
-        kernel.enable("probe", Grant { permissions: true, native: false }).unwrap();
+        kernel.enable("probe", Grant { permissions: true, native: false, seen: None }).unwrap();
 
         let release = Arc::new(Notify::new());
         let upstream = upstream(release.clone()).await;
@@ -249,6 +249,16 @@ async fn package_endpoint_answers_without_page_rights() {
     let names: Vec<&str> = headers.as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
     assert!(names.contains(&"accept") && !names.contains(&"cookie") && !names.contains(&"authorization") && !names.contains(&SESSION_HEADER), "{names:?}");
 
+    // Пакет разрешает чтение всем, но заголовок до браузера не доходит; чужая страница кода пакета не запускает.
+    let open = bench.client.get(bench.url("/api/packages/probe/open")).send().await.unwrap();
+    assert_eq!((open.status().as_u16(), open.headers().get("access-control-allow-origin")), (200, None));
+    for (header, value) in [("sec-fetch-site", "cross-site"), ("sec-fetch-site", "same-site"), ("origin", "https://evil.example")] {
+        let foreign = bench.client.get(bench.url("/api/packages/probe/open")).header(header, value).send().await.unwrap();
+        assert_eq!(foreign.status(), 403, "{header}: {value}");
+    }
+    let page = bench.client.get(bench.url("/api/packages/probe/open")).header("sec-fetch-site", "same-origin").send().await.unwrap();
+    assert_eq!(page.status(), 200);
+
     assert_eq!(bench.client.get(bench.url("/api/packages/probe/secret")).send().await.unwrap().status(), 404);
     assert_eq!(bench.client.get(bench.url("/api/packages/nobody/echo")).send().await.unwrap().status(), 404);
 }
@@ -276,12 +286,23 @@ async fn package_is_installed_enabled_and_removed_from_the_screen() {
 
     let asked = post("/api/kernel/packages/tool/enable", json!({})).send().await.unwrap();
     assert_eq!(asked.status(), 409);
-    assert_eq!(asked.json::<Value>().await.unwrap()["permissions"]["connections"], json!(["github"]));
+    let asked: Value = asked.json().await.unwrap();
+    assert_eq!((&asked["permissions"]["connections"], &asked["digest"]), (&json!(["github"]), &view["digest"]));
     // Согласие на права не разрешает чужой код вне песочницы.
-    let partial = post("/api/kernel/packages/tool/enable", json!({ "grant": true })).send().await.unwrap();
+    let partial = post("/api/kernel/packages/tool/enable", json!({ "grant": true, "digest": view["digest"] })).send().await.unwrap();
     assert_eq!(partial.status(), 409);
     assert_eq!(partial.json::<Value>().await.unwrap()["native"], json!(["scripts"]));
-    let enabled: Value = post("/api/kernel/packages/tool/enable", json!({ "grant": true, "native": true })).send().await.unwrap().json().await.unwrap();
+    // Согласие без отпечатка показанного запроса не принимается.
+    assert_eq!(post("/api/kernel/packages/tool/enable", json!({ "grant": true, "native": true })).send().await.unwrap().status(), 409);
+    // Пакет обновился при открытой странице: согласие на прежние права на новые не ложится.
+    let manifest = std::fs::read_to_string(source.join("package.yml")).unwrap();
+    std::fs::write(source.join("package.yml"), manifest.replace("  connections: [github]\n", "  connections: [github]\n  programs: [git]\n")).unwrap();
+    assert_eq!(post("/api/kernel/packages/install", json!({ "source": source })).send().await.unwrap().status(), 201);
+    let stale = post("/api/kernel/packages/tool/enable", json!({ "grant": true, "native": true, "digest": view["digest"] })).send().await.unwrap();
+    assert_eq!(stale.status(), 409);
+    let stale: Value = stale.json().await.unwrap();
+    assert_eq!(stale["permissions"]["programs"], json!(["git"]));
+    let enabled: Value = post("/api/kernel/packages/tool/enable", json!({ "grant": true, "native": true, "digest": stale["digest"] })).send().await.unwrap().json().await.unwrap();
     assert_eq!(enabled["status"]["state"], "active");
 
     let listed: Value = bench.client.get(bench.url("/api/kernel/packages")).send().await.unwrap().json().await.unwrap();
