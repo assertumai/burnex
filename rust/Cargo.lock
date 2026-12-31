@@ -217,6 +217,7 @@ dependencies = [
  "burnex-journal",
  "burnex-knowledge",
  "burnex-lanes",
+ "burnex-views",
  "getrandom 0.3.4",
  "indexmap",
  "jiff",

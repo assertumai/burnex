@@ -832,6 +832,11 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     manifest["exit_code"] = json!(exit_code);
     let typed: RunManifest = serde_json::from_value(manifest).context("run.json не подходит под схему журнала")?;
     engine.state().writer.write_manifest(&typed)?;
+    // Хранилище расхода получает прогон терминальной записью, рядом со сводкой; отказ дозаписи
+    // завершившийся прогон не роняет.
+    if let (Some(runs_root), Some(key)) = (engine.run_dir.parent().and_then(Path::parent), engine.run_dir.parent().and_then(Path::file_name)) {
+        engine.bookkeep_run("дозапись хранилища расхода", || burnex_views::ledger::ensure_usage_record(runs_root, &key.to_string_lossy(), &engine.run_id).map(drop).map_err(anyhow::Error::msg))?;
+    }
     engine.event(json!({ "kind": "run.finished", "status": status, "exit_code": exit_code }))?;
     engine.say(&format!("прогон: {status} (код {exit_code})"));
     let mut state = engine.state();
