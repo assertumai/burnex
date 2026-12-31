@@ -71,6 +71,12 @@ pub fn build(kernel: &Kernel, target: &str) -> Result<i32> {
         let Some(entry) = snapshot.entries.get(target) else { bail!("нет пакета «{target}». Список: burnex package list") };
         entry.package.dir.clone().with_context(|| format!("у встроенного пакета «{target}» нет исходников"))?
     };
+    // `build.rs` исполняется вне песочницы, а согласия на сборку у чужого пакета никто не спрашивал.
+    let source = dir.canonicalize()?;
+    let foreign = kernel.snapshot()?.entries.into_values().find(|entry| entry.package.is_installed() && entry.package.dir.as_ref().and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| source.starts_with(dir)));
+    if let Some(entry) = foreign {
+        bail!("пакет «{}» поставлен готовым из внешнего источника: сборка исполнила бы его код вне песочницы. Собирайте свою копию исходников", entry.package.name());
+    }
     ensure!(dir.join("Cargo.toml").is_file(), "в папке {} нет Cargo.toml: собирать нечего", dir.display());
     let status = cargo().args(["build", "--release", "--target", "wasm32-wasip2"]).current_dir(&dir).status().context("cargo не запущен: установите Rust через https://rustup.rs")?;
     if !status.success() {

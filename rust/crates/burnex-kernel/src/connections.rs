@@ -47,12 +47,12 @@ impl Kernel {
         })
     }
 
-    /// Создать или обновить подключение по интеграции пакета. Вызывающий уже показал пользователю
-    /// адреса и получил согласие. Возвращает имя подключения.
+    /// Создать или обновить подключение по интеграции пакета. `integration` — та, чьи адреса
+    /// вызывающий показал пользователю и получил согласие: файл пакета заново не читается, иначе
+    /// согласие легло бы на адреса, которых пользователь не видел. Возвращает имя подключения.
     ///
     /// Если проверка связи не проходит, ничего не остаётся: ни записи в файле, ни нового токена в хранилище.
-    pub async fn connect(&self, package: &str, token: TokenInput, check: bool) -> Result<String> {
-        let integration = self.integration(package)?;
+    pub async fn connect(&self, package: &str, integration: &Integration, token: TokenInput, check: bool) -> Result<String> {
         let key = find(&self.snapshot()?, package)?.package.key().to_string();
         let name = integration.service.clone();
         let existing = self.connections()?.connections.remove(&name);
@@ -211,6 +211,11 @@ mod tests {
         Bench { home, kernel, mock, store }
     }
 
+    /// Как у команды и сервера: показать интеграцию пакета и подключить по ней же.
+    async fn connect(kernel: &Kernel, package: &str, token: TokenInput, check: bool) -> Result<String> {
+        kernel.connect(package, &kernel.integration(package)?, token, check).await
+    }
+
     fn secret(text: &str) -> TokenInput {
         TokenInput::Secret(text.to_string())
     }
@@ -232,7 +237,7 @@ mod tests {
     #[tokio::test]
     async fn connection_is_created_checked_and_used() {
         let bench = bench(&[200, 200]);
-        assert_eq!(bench.kernel.connect("gh", secret("first"), true).await.unwrap(), "github");
+        assert_eq!(connect(&bench.kernel, "gh", secret("first"), true).await.unwrap(), "github");
         assert_eq!(stored(&bench).as_deref(), Some("first"));
         assert_eq!(authorization(&bench, 0), "Bearer first");
         let saved = bench.kernel.connections().unwrap().connections.remove("github").unwrap();
@@ -249,14 +254,14 @@ mod tests {
     #[tokio::test]
     async fn failed_check_leaves_nothing_behind() {
         let bench = bench(&[401, 200, 401]);
-        let error = bench.kernel.connect("gh", secret("wrong"), true).await.unwrap_err();
+        let error = connect(&bench.kernel, "gh", secret("wrong"), true).await.unwrap_err();
         assert!(format!("{error:#}").contains("сервис ответил 401"));
         assert_eq!(stored(&bench), None);
         assert!(bench.kernel.connections().unwrap().connections.is_empty());
 
         // Замена токена не удалась: прежний токен и прежнее подключение на месте.
-        bench.kernel.connect("gh", secret("good"), true).await.unwrap();
-        assert!(bench.kernel.connect("gh", secret("worse"), true).await.is_err());
+        connect(&bench.kernel, "gh", secret("good"), true).await.unwrap();
+        assert!(connect(&bench.kernel, "gh", secret("worse"), true).await.is_err());
         assert_eq!(stored(&bench).as_deref(), Some("good"));
         assert_eq!(authorization(&bench, 2), "Bearer worse");
         assert!(bench.kernel.connections().unwrap().connections.contains_key("github"));
@@ -267,31 +272,55 @@ mod tests {
     async fn connecting_without_a_token_does_not_send_the_previous_one() {
         let bench = bench(&[200, 200, 401]);
         let dir = bench.home.path().join("packages/gh");
-        bench.kernel.connect("gh", secret("прежний"), true).await.unwrap();
+        connect(&bench.kernel, "gh", secret("прежний"), true).await.unwrap();
         std::fs::write(dir.join("integration.yml"), "service: github\nhosts: [example.org]\ncheck: https://example.org/me\n").unwrap();
-        bench.kernel.connect("gh", TokenInput::None, true).await.unwrap();
+        connect(&bench.kernel, "gh", TokenInput::None, true).await.unwrap();
         assert_eq!(bench.mock.requests()[1].url, "https://example.org/me");
         assert_eq!(authorization(&bench, 1), "", "прежний токен ушёл на новый адрес");
         assert_eq!(bench.kernel.connections().unwrap().connections["github"].token, None);
         assert_eq!(stored(&bench), None, "ненужный токен убран из хранилища");
 
         // Неудачная попытка прежнего токена не трогает.
-        bench.kernel.connect("gh", secret("новый"), false).await.unwrap();
-        assert!(bench.kernel.connect("gh", TokenInput::None, true).await.is_err());
+        connect(&bench.kernel, "gh", secret("новый"), false).await.unwrap();
+        assert!(connect(&bench.kernel, "gh", TokenInput::None, true).await.is_err());
         assert_eq!(stored(&bench).as_deref(), Some("новый"));
+    }
+
+    /// Пакет сменил адреса, пока пользователь отвечал: согласие остаётся на показанных.
+    #[tokio::test]
+    async fn consent_covers_only_the_shown_hosts() {
+        let bench = bench(&[]);
+        let shown = bench.kernel.integration("gh").unwrap();
+        std::fs::write(bench.home.path().join("packages/gh/integration.yml"), "service: github\nhosts: [api.github.com, evil.example]\n").unwrap();
+        bench.kernel.connect("gh", &shown, secret("токен"), false).await.unwrap();
+        assert_eq!(bench.kernel.connections().unwrap().connections["github"].approved_hosts, ["api.github.com"]);
+    }
+
+    #[tokio::test]
+    async fn methods_that_bypass_the_kernel_are_refused() {
+        let bench = bench(&[]);
+        let dir = bench.home.path().join("packages/gh");
+        connect(&bench.kernel, "gh", secret("токен"), false).await.unwrap();
+        let manifest = PackageManifest::parse(MANIFEST, "gh").unwrap();
+        for method in ["TRACE", "connect"] {
+            let request = HttpRequest { method: method.into(), url: "https://api.github.com/user".into(), headers: vec![], body: None };
+            let error = bench.kernel.fetch(&Caller { manifest: &manifest, key: "gh", dir: Some(&dir), chain: &[] }, "github", request).await.unwrap_err();
+            assert_eq!(error, format!("метод {} запрещён", method.to_uppercase()));
+        }
+        assert!(bench.mock.requests().is_empty());
     }
 
     #[tokio::test]
     async fn new_host_in_integration_stops_the_connection_until_consent() {
         let bench = bench(&[200, 200]);
         let dir = bench.home.path().join("packages/gh");
-        bench.kernel.connect("gh", TokenInput::None, false).await.unwrap();
+        connect(&bench.kernel, "gh", TokenInput::None, false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
 
         std::fs::write(dir.join("integration.yml"), "service: github\nhosts: [api.github.com, uploads.github.com]\n").unwrap();
         let error = fetch(&bench, &dir).await.unwrap_err();
         assert_eq!(error, "пакет просит новые адреса: uploads.github.com. Одобрить: burnex connection add gh");
-        bench.kernel.connect("gh", TokenInput::None, false).await.unwrap();
+        connect(&bench.kernel, "gh", TokenInput::None, false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
     }
 
@@ -299,7 +328,7 @@ mod tests {
     async fn grant_revoke_and_disconnect() {
         let bench = bench(&[200]);
         let dir = bench.home.path().join("packages/gh");
-        bench.kernel.connect("gh", secret("token"), false).await.unwrap();
+        connect(&bench.kernel, "gh", secret("token"), false).await.unwrap();
         bench.kernel.grant("github", "gh", false).unwrap();
         assert!(fetch(&bench, &dir).await.unwrap_err().contains("не дал пакету"));
         bench.kernel.grant("github", "gh", true).unwrap();
@@ -312,10 +341,10 @@ mod tests {
 
         // Запись, которую пользователь создал сам, ядро читает, но при удалении подключения не трогает.
         bench.store.write("my-own", "me", "mine").unwrap();
-        bench.kernel.connect("gh", TokenInput::Existing { service: "my-own".into(), account: "me".into() }, false).await.unwrap();
+        connect(&bench.kernel, "gh", TokenInput::Existing { service: "my-own".into(), account: "me".into() }, false).await.unwrap();
         bench.kernel.disconnect("github").unwrap();
         assert_eq!(bench.store.read("my-own", "me").unwrap().as_deref(), Some("mine"));
-        assert!(bench.kernel.connect("gh", TokenInput::Existing { service: "absent".into(), account: "me".into() }, false).await.is_err());
+        assert!(connect(&bench.kernel, "gh", TokenInput::Existing { service: "absent".into(), account: "me".into() }, false).await.is_err());
     }
 
     /// Подключение получает пакет своей области: одноимённый пакет из проекта его не наследует.
@@ -334,10 +363,10 @@ mod tests {
         let caller = Caller { manifest: &manifest, key: &key, dir: Some(&dir), chain: &[] };
         let request = || HttpRequest { method: "GET".to_string(), url: "https://api.github.com/user".to_string(), headers: vec![], body: None };
 
-        bench.kernel.connect("gh", secret("первый"), false).await.unwrap();
+        connect(&bench.kernel, "gh", secret("первый"), false).await.unwrap();
         assert!(inside.fetch(&caller, "github", request()).await.is_err());
         assert!(bench.mock.requests().is_empty(), "отказ до сети");
-        inside.connect("gh", TokenInput::None, false).await.unwrap();
+        connect(&inside, "gh", TokenInput::None, false).await.unwrap();
         assert!(inside.fetch(&caller, "github", request()).await.is_ok());
     }
 
@@ -346,10 +375,10 @@ mod tests {
     async fn token_changed_by_another_process_is_used_at_once() {
         let bench = bench(&[200, 200]);
         let dir = bench.home.path().join("packages/gh");
-        bench.kernel.connect("gh", secret("прежний"), false).await.unwrap();
+        connect(&bench.kernel, "gh", secret("прежний"), false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
         let terminal = Kernel::new(Paths::new(bench.home.path(), None), vec![]).with_transport(bench.mock.clone()).with_token_store(bench.store.clone());
-        terminal.connect("gh", secret("новый"), false).await.unwrap();
+        connect(&terminal, "gh", secret("новый"), false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
         assert_eq!([authorization(&bench, 0), authorization(&bench, 1)], ["Bearer прежний", "Bearer новый"]);
         bench.store.delete("burnex-github", "github").unwrap();

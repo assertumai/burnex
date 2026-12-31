@@ -98,6 +98,12 @@ fn connection_is_created_by_command_without_editing_files() {
     assert!(burnex(home.path(), &["connection", "list"]).out.contains("Подключений нет"));
 }
 
+/// Новый пакет приходит без `Cargo.lock`; тест берёт закреплённые версии у фикстуры, чтобы не зависеть от свежих выпусков.
+fn pin(package: &Path) {
+    let lock = std::fs::read_to_string(repo().join("rust/fixtures/probe/Cargo.lock")).unwrap();
+    std::fs::write(package.join("Cargo.lock"), lock.replace("name = \"probe\"", &format!("name = \"{}\"", package.file_name().unwrap().to_str().unwrap()))).unwrap();
+}
+
 #[test]
 fn new_package_is_built_enabled_and_run() {
     let home = tempfile::tempdir().unwrap();
@@ -105,6 +111,7 @@ fn new_package_is_built_enabled_and_run() {
     let created = burnex(home.path(), &["package", "new", "my-tool", "--dir", work.path().to_str().unwrap()]);
     assert_eq!(created.code, 0, "{}", created.err);
     assert!(work.path().join("my-tool/AGENTS.md").is_file());
+    pin(&work.path().join("my-tool"));
     let built = burnex(home.path(), &["package", "build", "my-tool"]);
     assert_eq!(built.code, 0, "{}{}", built.out, built.err);
     let enabled = burnex(home.path(), &["package", "enable", "my-tool", "--yes"]);
@@ -127,6 +134,7 @@ fn package_is_installed_updated_with_new_permission_and_removed() {
     let dir = work.path().to_str().unwrap();
     assert_eq!(burnex(home.path(), &["package", "new", "my-tool", "--dir", dir]).code, 0);
     let source = work.path().join("my-tool");
+    pin(&source);
     assert_eq!(burnex(home.path(), &["package", "build", "my-tool"]).code, 0);
     // Пакет разработчика убран из реестра: дальше он ставится как чужой, из папки.
     assert_eq!(burnex(home.path(), &["package", "remove", "my-tool"]).code, 0);
@@ -136,6 +144,11 @@ fn package_is_installed_updated_with_new_permission_and_removed() {
     assert!(installed.out.contains("Пакет «my-tool» 0.1.0 установлен") && installed.out.contains("включён: работает"), "{}{}", installed.out, installed.err);
     assert_eq!(burnex(home.path(), &["package", "my-tool", "hello", r#"{"name":"мир"}"#]).out.trim(), "привет, мир");
     assert!(home.path().join("packages/my-tool/package.yml").is_file());
+    // Сборка исполняет `build.rs` вне песочницы: поставленный пакет не собирается ни по имени, ни по папке.
+    for target in ["my-tool".to_string(), home.path().join("packages/my-tool").to_string_lossy().into_owned()] {
+        let refused = burnex(home.path(), &["package", "build", &target]);
+        assert!(refused.code != 0 && refused.err.contains("поставлен готовым из внешнего источника"), "{}{}", refused.out, refused.err);
+    }
 
     // Новая версия просит новое право: без согласия пакет не работает.
     let manifest = std::fs::read_to_string(source.join("package.yml")).unwrap();

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -210,11 +210,12 @@ function problemMessage(forms: ProblemSubject, problem: JournalProblem): string 
 }
 
 /** Прогоны проекта, новейшие первыми. */
+/** Прогоны проекта, новейшие первыми. Ссылка прогоном не считается: уборка прошла бы по ней в чужой каталог. */
 export function listRuns(runsRoot: string, projectRoot: string): string[] {
   const projectDir = join(runsRoot, projectKey(projectRoot));
   if (!existsSync(projectDir)) return [];
   return readdirSync(projectDir)
-    .filter((name) => name !== 'latest' && statSync(join(projectDir, name)).isDirectory())
+    .filter((name) => name !== 'latest' && lstatSync(join(projectDir, name)).isDirectory())
     .sort()
     .reverse();
 }
@@ -268,7 +269,7 @@ export function listRunsByKey(runsRoot: string, key: string): string[] {
     .filter((name) => {
       if (name === 'latest') return false;
       try {
-        return statSync(join(projectDir, name)).isDirectory();
+        return lstatSync(join(projectDir, name)).isDirectory();
       } catch {
         return false;
       }

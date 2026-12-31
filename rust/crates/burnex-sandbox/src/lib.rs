@@ -18,7 +18,7 @@ use burnex_manifest::PackageManifest;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use wasmtime::component::types::ComponentItem;
-use wasmtime::component::{Component, HasSelf, Instance, InstancePre, Linker, ResourceTable, Val};
+use wasmtime::component::{Component, HasSelf, Instance, InstancePre, Linker, ResourceTable, ResourceTableError, Val};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -49,6 +49,8 @@ const MAX_CONCURRENT: usize = 64;
 const MAX_PARTS: usize = 64;
 /// Сколько всего записей может быть в таблицах экземпляра.
 const MAX_TABLE_ENTRIES: usize = 100_000;
+/// Сколько файлов, сокетов и других объектов WASI вызов держит разом: у процесса их число ограничено.
+const MAX_HANDLES: usize = 128;
 
 /// Отказывает пакету в памяти сверх предела и запоминает, что отказ был:
 /// по одной ловушке панику от нехватки памяти не отличить. Предел общий на вызов:
@@ -458,7 +460,9 @@ impl Inner {
             }
         }
         let memory = MemoryLimit { max_bytes: compiled.manifest.limits.memory_mb as usize * 1024 * 1024, used: 0, tables: 0, hit: false };
-        let state = State { ctx: builder.build(), table: ResourceTable::new(), memory, call, inner: self.clone() };
+        let mut table = ResourceTable::new();
+        table.set_max_capacity(MAX_HANDLES);
+        let state = State { ctx: builder.build(), table, memory, call, inner: self.clone() };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.memory);
         // На каждом шаге часов вычисление уступает управление: срок вызова снимает его, а соседи не ждут.
@@ -476,6 +480,7 @@ impl Inner {
             Ok(Err(trap)) => match trap.downcast_ref::<Trap>() {
                 Some(Trap::UnreachableCodeReached) => "паника в пакете".to_string(),
                 Some(other) => format!("ловушка: {other}"),
+                None if matches!(trap.downcast_ref::<ResourceTableError>(), Some(ResourceTableError::Full)) => format!("превышен предел открытых файлов и сокетов: {MAX_HANDLES}"),
                 None => format!("{trap:#}"),
             },
         };
@@ -670,26 +675,28 @@ impl Inner {
 
     /// Компонент пакета. Скомпилированный вид лежит в домашнем каталоге и берётся оттуда,
     /// пока файл пакета не изменился: компиляция занимает десятки миллисекунд, загрузка готового — доли.
+    /// Отпечаток исходного файла стоит в имени: демон и команда, загружающие разные версии, не подменят
+    /// друг другу код.
     fn component(&self, key: &str, file: &std::path::Path) -> Result<Component> {
         let bytes = std::fs::read(file).with_context(|| format!("не прочитан {}", file.display()))?;
         let digest: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
         let cache = self.kernel.paths.cache_dir();
         let base = key_file(key);
-        let (ready, mark): (PathBuf, PathBuf) = (cache.join(format!("{base}.cwasm")), cache.join(format!("{base}.sha256")));
-        if std::fs::read_to_string(&mark).is_ok_and(|saved| saved == digest) {
-            // Файл записан этим же ядром в домашний каталог пользователя; чужой или устаревший движок отклонит сам.
-            if let Ok(component) = unsafe { Component::deserialize_file(&self.engine, &ready) } {
-                return Ok(component);
-            }
+        let ready = cache.join(format!("{base}.{digest}.cwasm"));
+        // Файл записан этим же ядром в домашний каталог пользователя; чужой или устаревший движок отклонит сам.
+        if ready.is_file()
+            && let Ok(component) = unsafe { Component::deserialize_file(&self.engine, &ready) }
+        {
+            return Ok(component);
         }
         let compiled = self.engine.precompile_component(&bytes).map_err(|error| anyhow!("{error:#}"))?;
         let component = unsafe { Component::deserialize(&self.engine, &compiled) }.map_err(|error| anyhow!("{error:#}"))?;
         // Кеш — ускорение, не обязательство: сбой записи загрузку не роняет.
         let _ = std::fs::create_dir_all(&cache);
-        let _ = std::fs::remove_file(&mark);
         let temporary = cache.join(format!("{base}.{}.tmp", std::process::id()));
-        if std::fs::write(&temporary, &compiled).and_then(|()| std::fs::rename(&temporary, &ready)).is_ok() {
-            let _ = std::fs::write(&mark, &digest);
+        if std::fs::write(&temporary, &compiled).is_ok() {
+            self.kernel.paths.forget_compiled(key);
+            let _ = std::fs::rename(&temporary, &ready);
         }
         Ok(component)
     }

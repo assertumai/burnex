@@ -60,12 +60,12 @@ pub fn short_run_id(run_id: &str) -> &str {
     run_id.rsplit('-').next().unwrap_or(run_id)
 }
 
-/// Прогоны проекта, от нового к старому.
+/// Прогоны проекта, от нового к старому. Ссылка прогоном не считается: уборка прошла бы по ней в чужой каталог.
 pub fn list_runs(runs_root: &Path, key: &str) -> Vec<String> {
     let Ok(entries) = fs::read_dir(runs_root.join(key)) else { return Vec::new() };
     let mut runs: Vec<String> = entries
         .flatten()
-        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name != "latest")
         .collect();

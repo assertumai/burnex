@@ -38,12 +38,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-wasip2 && rustup default stable
+      # Версия закреплена: новый clippy не должен ронять проверку сам по себе.
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --target wasm32-wasip2 && rustup default 1.101.0
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+            rust/fixtures/*/target
+            rust/packages/*/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/**/Cargo.lock') }}
       - run: npm run check:rust

@@ -115,6 +115,11 @@ impl Package {
         &self.manifest.name
     }
 
+    /// Пришёл ли пакет из внешнего источника.
+    pub fn is_installed(&self) -> bool {
+        self.mark.is_some()
+    }
+
     pub fn version(&self) -> String {
         self.manifest.package_version.to_string()
     }

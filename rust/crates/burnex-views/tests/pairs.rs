@@ -64,7 +64,7 @@ impl World {
         }
         if source.join("git").exists() {
             for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {
-                assert!(Command::new("git").args(args).current_dir(&project).status().unwrap().success(), "git {args:?}");
+                assert!(Command::new("git").args(args).current_dir(&project).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap().success(), "git {args:?}");
             }
         }
         let args = fs::read_to_string(source.join("args")).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();

@@ -147,7 +147,7 @@ fn pipeline_runs_a_sandboxed_step_of_a_project_package() {
     fs::write(step.join("step.yml"), format!("{manifest}output_schema: ./out.json\n")).unwrap();
     fs::write(bed.project().join("pipeline.yml"), "version: 1\nkind: pipeline\nname: one\nworkspace: { mode: worktree }\njobs: { only: { steps: [{ id: go, uses: same, with: { word: привет } }] } }\n").unwrap();
     for args in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]] {
-        assert!(Command::new("git").args(args).current_dir(bed.project()).status().unwrap().success());
+        assert!(Command::new("git").args(args).current_dir(bed.project()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap().success());
     }
 
     // Без согласия шага нет, с согласием на права он работает: код вне песочницы пакет не несёт.

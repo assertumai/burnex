@@ -47,7 +47,7 @@ fn show(args: &[&str], ran: &Ran) {
 }
 
 fn sh(dir: &Path, program: &str, args: &[&str]) -> String {
-    let output = Command::new(program).args(args).current_dir(dir).output().unwrap();
+    let output = Command::new(program).args(args).current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
     assert!(output.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -548,6 +548,20 @@ fn gc_removes_run_contents_and_worktree_records() {
     assert_eq!(sh(&fixture.project, "git", &["worktree", "list"]).lines().count(), 1);
     // Убранные прогоны остаются кандидатами: убирать в них уже нечего.
     fixture.same_changing(&["gc", "--older-than=0"]);
+}
+
+/// Посторонняя ссылка в каталоге прогонов — не прогон: уборка по ней не идёт.
+#[test]
+fn gc_does_not_follow_links() {
+    let fixture = Fixture::scenario("copy", false);
+    let outside = fixture.root.join("чужое");
+    fs::create_dir_all(outside.join("jobs")).unwrap();
+    fs::write(outside.join("jobs/важное.txt"), "данные").unwrap();
+    let runs = fixture.runs()[0].parent().unwrap().to_path_buf();
+    std::os::unix::fs::symlink(&outside, runs.join("2020-01-01T00-00-00Z-link")).unwrap();
+    let ran = fixture.same_changing(&["gc", "--older-than", "0s"]);
+    assert!(ran.out.contains("удалён: ") && !ran.out.contains("link"), "{}", ran.out);
+    assert_eq!(fs::read_to_string(outside.join("jobs/важное.txt")).unwrap(), "данные");
 }
 
 #[test]

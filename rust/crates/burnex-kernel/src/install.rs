@@ -272,9 +272,10 @@ impl Kernel {
     fn forget_data(&self, key: &str) {
         let base = key_file(key);
         let kernel = self.paths.kernel_dir();
-        for file in [kernel.join("store").join(format!("{base}.json")), kernel.join("logs").join(format!("{base}.log")), kernel.join("logs").join(format!("{base}.old")), self.paths.cache_dir().join(format!("{base}.cwasm")), self.paths.cache_dir().join(format!("{base}.sha256"))] {
+        for file in [kernel.join("store").join(format!("{base}.json")), kernel.join("logs").join(format!("{base}.log")), kernel.join("logs").join(format!("{base}.old"))] {
             let _ = fs::remove_file(file);
         }
+        self.paths.forget_compiled(key);
     }
 }
 

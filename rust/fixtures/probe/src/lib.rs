@@ -47,6 +47,11 @@ impl Package for Probe {
                 "соединение с 1.1.1.1:443",
                 std::net::TcpStream::connect("1.1.1.1:443").map(|s| s.peer_addr().ok()),
             ),
+            // Сокеты держатся открытыми: дескрипторы у демона общие.
+            "hoard" => {
+                let held: Result<Vec<_>, _> = (0..1000).map(|_| std::net::UdpSocket::bind("0.0.0.0:0")).collect();
+                verdict("тысяча открытых сокетов", held.map(|sockets| sockets.len()))
+            }
             "env" => {
                 let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
                 if vars.is_empty() {

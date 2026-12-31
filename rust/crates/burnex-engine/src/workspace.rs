@@ -390,3 +390,35 @@ pub(crate) fn check_nested(pipeline: &Pipeline, cwd: &Path, nested: &[String]) -
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn directory_of_a_live_run_is_not_taken() {
+        let base = tempfile::tempdir().unwrap();
+        let (dir, runs) = (base.path().join("tree"), base.path().join("runs"));
+        let (other, own) = (runs.join("2026-01-01T00-00-00Z-aaaa"), runs.join("2026-01-01T00-00-01Z-bbbb"));
+        for path in [&dir, &other, &own] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let refusal = || check_dir_owner(&dir, &own).unwrap_err().to_string();
+        assert!(refusal().contains("ни один прогон проекта его не заводил"));
+
+        let workspace = json!({ "mode": "copy", "path": dir.to_string_lossy() });
+        let record = |status: &str| {
+            let started = burnex_journal::clock::iso(burnex_journal::clock::now_ms());
+            let manifest = json!({ "run_id": "a", "pipeline": "demo", "pipeline_file": "demo.yml", "lock_hash": "0", "project_root": "/", "workspace": { "mode": "copy" }, "inputs": {}, "git": {}, "backends": {}, "started_at": started, "pid": std::process::id() });
+            let state = json!({ "run_id": "a", "pipeline": "demo", "lock_hash": "0", "status": status, "workspace": { "mode": "copy" }, "inputs": {}, "jobs": [{ "id": "build", "status": status, "workspace": workspace, "steps": [] }], "budget": { "tokens_used": 0, "wallclock_ms": 0 }, "updated_at": started });
+            fs::write(other.join("run.json"), manifest.to_string()).unwrap();
+            fs::write(other.join("status.json"), state.to_string()).unwrap();
+        };
+        record("running");
+        assert!(refusal().contains("занят идущим прогоном aaaa"), "{}", refusal());
+        record("success");
+        check_dir_owner(&dir, &own).unwrap();
+    }
+}

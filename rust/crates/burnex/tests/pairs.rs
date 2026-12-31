@@ -135,7 +135,7 @@ impl Stage<'_> {
             for repo in &repos {
                 for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=pairs", "-c", "user.email=pairs@example.com", "commit", "-q", "-m", "init"]] {
                     let moment = "2026-01-01T00:00:00Z";
-                    assert!(Command::new("git").args(args).current_dir(repo).env("GIT_AUTHOR_DATE", moment).env("GIT_COMMITTER_DATE", moment).stderr(Stdio::null()).status().unwrap().success(), "git {args:?}");
+                    assert!(Command::new("git").args(args).current_dir(repo).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_AUTHOR_DATE", moment).env("GIT_COMMITTER_DATE", moment).stderr(Stdio::null()).status().unwrap().success(), "git {args:?}");
                 }
             }
         }

@@ -241,10 +241,10 @@ pub fn shown_projects(runs_root: &Path) -> Vec<(String, Option<String>)> {
     shown
 }
 
-/// Прогоны проекта, новейшие первыми.
+/// Прогоны проекта, новейшие первыми. Ссылка прогоном не считается: удаление прошло бы по ней в чужой каталог.
 pub fn list_runs(runs_root: &Path, key: &str) -> Vec<String> {
     let dir = runs_root.join(key);
-    let mut runs: Vec<String> = dir_names(&dir).into_iter().filter(|name| name != "latest" && is_dir(&dir.join(name))).collect();
+    let mut runs: Vec<String> = dir_names(&dir).into_iter().filter(|name| name != "latest" && fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_dir())).collect();
     runs.reverse();
     runs
 }

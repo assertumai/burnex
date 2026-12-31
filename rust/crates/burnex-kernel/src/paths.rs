@@ -50,6 +50,17 @@ impl Paths {
         self.kernel_dir().join("cache")
     }
 
+    /// Убрать скомпилированные версии пакета: `<ключ>.<отпечаток>.cwasm` и файлы прежней раскладки.
+    pub fn forget_compiled(&self, package_key: &str) {
+        let prefix = format!("{}.", key_file(package_key));
+        for entry in std::fs::read_dir(self.cache_dir()).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && (name.ends_with(".cwasm") || name.ends_with(".sha256")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// Подключения пользователя.
     pub fn connections_file(&self) -> PathBuf {
         self.kernel_dir().join("connections.yml")

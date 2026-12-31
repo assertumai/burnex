@@ -431,3 +431,54 @@ pub fn publish_onto_branch(options: &PublishOnto, events: &mut MergeEvents, on_p
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// Отказ после сдвига ветки: ветка, индекс и дерево возвращаются к состоянию до публикации.
+    #[test]
+    fn failure_after_the_branch_moved_is_rolled_back() {
+        let base = tempfile::tempdir().unwrap();
+        let (repo, state) = (base.path().join("repo"), base.path().join("state"));
+        fs::create_dir_all(&repo).unwrap();
+        make_private_dir(&state).unwrap();
+        let run = |args: &[&str]| git(&repo, args).unwrap().trim().to_string();
+        run(&["init", "-q", "-b", "main"]);
+        for (name, value) in [("user.name", "test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks")] {
+            run(&["config", name, value]);
+        }
+        let commit = |content: &str| {
+            fs::write(repo.join("a.txt"), content).unwrap();
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", content]);
+            run(&["rev-parse", "HEAD"])
+        };
+        let source = commit("было");
+        let target = commit("стало");
+        run(&["reset", "-q", "--hard", &source]);
+        fs::write(repo.join("b.txt"), "своё").unwrap();
+        run(&["add", "b.txt"]);
+        let prepared = prepare_publication(&PrepareOptions { repo_dir: &repo, base: &source, target: &target, state_dir: &state, exclude: &[] }).unwrap();
+
+        // Сдвиг ветки занимает индекс, поэтому следующий шаг публикации отказывает; обратный сдвиг его освобождает.
+        let hook = repo.join(".git/hooks/reference-transaction");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n[ \"$1\" = committed ] || exit 0\nif grep -q ' {target} '; then : > '{0}'; else rm -f '{0}'; fi\n", repo.join(".git/index.lock").display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = publish_prepared(&repo, &prepared, &state).unwrap_err();
+        assert!(stderr_of(&error).contains("index.lock"), "{}", stderr_of(&error));
+        assert_eq!(run(&["rev-parse", "HEAD"]), source);
+        assert_eq!(run(&["status", "--porcelain"]), "A  b.txt");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "было");
+        assert_eq!(fs::read_to_string(repo.join("b.txt")).unwrap(), "своё");
+
+        fs::remove_file(&hook).unwrap();
+        publish_prepared(&repo, &prepared, &state).unwrap();
+        assert_eq!(run(&["rev-parse", "HEAD"]), target);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "стало");
+    }
+}

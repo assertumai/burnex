@@ -120,7 +120,7 @@ async fn add(kernel: &Kernel, package: &str, flags: &[&str]) -> Result<i32> {
             TokenInput::Secret(secret.trim().to_string())
         }
     };
-    let name = kernel.connect(package, input, check).await?;
+    let name = kernel.connect(package, &integration, input, check).await?;
     let checked = if check && integration.check.is_some() { ", связь проверена" } else { "" };
     println!("Подключение «{name}» создано{checked}. Пакет «{package}» может им пользоваться.");
     Ok(0)

@@ -254,7 +254,7 @@ async fn create_connection(State(app): Shared, axum::Json(new): axum::Json<NewCo
         (None, Some(variable)) => TokenInput::Env(variable),
         (None, None) => TokenInput::None,
     };
-    match app.kernel.connect(&new.package, input, new.check).await {
+    match app.kernel.connect(&new.package, &integration, input, new.check).await {
         Ok(name) => (StatusCode::CREATED, axum::Json(json!({ "name": name }))).into_response(),
         Err(error) => fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")),
     }

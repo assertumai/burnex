@@ -9,7 +9,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use burnex_manifest::{Auth, Connection, ConnectionsFile, Integration, PackageManifest, TokenSource};
 use reqwest::Url;
@@ -56,7 +56,9 @@ pub trait Transport: Send + Sync {
 }
 
 pub(crate) struct RealTransport {
-    client: reqwest::Client,
+    lookup: Lookup,
+    /// Создаётся при первом запросе: большинству команд сеть не нужна.
+    client: OnceLock<reqwest::Client>,
 }
 
 impl RealTransport {
@@ -65,13 +67,18 @@ impl RealTransport {
     }
 
     fn with_lookup(lookup: Lookup) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(PublicResolver { lookup }))
-            .user_agent(concat!("burnex/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("сетевой клиент");
-        Self { client }
+        Self { lookup, client: OnceLock::new() }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(PublicResolver { lookup: self.lookup }))
+                .user_agent(concat!("burnex/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("сетевой клиент")
+        })
     }
 }
 
@@ -79,7 +86,7 @@ impl Transport for RealTransport {
     fn send<'a>(&'a self, request: &'a HttpRequest) -> BoxFuture<'a, Result<HttpResponse, String>> {
         Box::pin(async move {
             let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "метод не разобран".to_string())?;
-            let mut builder = self.client.request(method, &request.url);
+            let mut builder = self.client().request(method, &request.url);
             for (key, value) in &request.headers {
                 builder = builder.header(key, value);
             }
@@ -139,14 +146,21 @@ impl reqwest::dns::Resolve for PublicResolver {
 fn is_private(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
-            let shared = v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64;
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || shared
+            let [first, second, ..] = v4.octets();
+            let shared = first == 100 && (second & 0xc0) == 64;
+            // Нулевая сеть, групповые и зарезервированные адреса: сервиса в интернете там нет.
+            let special = first == 0 || first >= 224;
+            special || v4.is_private() || v4.is_loopback() || v4.is_link_local() || shared
         }
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => is_private(IpAddr::V4(v4)),
             None => {
-                let first = v6.segments()[0];
-                v6.is_loopback() || v6.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                let [first, second, .., high, low] = v6.segments();
+                // NAT64 (64:ff9b::/96) ведёт на адрес IPv4, записанный в конце.
+                if (first, second) == (0x64, 0xff9b) {
+                    return is_private(IpAddr::V4((u32::from(high) << 16 | u32::from(low)).into()));
+                }
+                v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || (first & 0xfe00) == 0xfc00 || (first & 0xff80) == 0xfe80
             }
         },
     }
@@ -283,6 +297,10 @@ impl Kernel {
         let manifest = caller.manifest;
         if !manifest.permissions.connections.iter().any(|asked| asked == name) {
             return Err(deny("пакет не просил это подключение в манифесте"));
+        }
+        // TRACE возвращает запрос вместе с токеном, CONNECT открывает туннель мимо проверки адреса.
+        if matches!(method, "TRACE" | "CONNECT") {
+            return Err(Refusal::Denied(format!("метод {method} запрещён")));
         }
         let mut connections = self.connections().map_err(|error| Refusal::Failed(format!("{error:#}")))?;
         let Some(connection) = connections.connections.remove(name) else { return Err(deny("такого подключения нет")) };
@@ -455,10 +473,10 @@ mod tests {
 
     #[test]
     fn private_addresses_are_recognized() {
-        for address in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1"] {
+        for address in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "0.1.2.3", "224.0.0.1", "240.0.0.1", "255.255.255.255", "fc00::1", "fe80::1", "fec0::1", "ff02::1", "::ffff:10.0.0.1", "64:ff9b::a00:1"] {
             assert!(is_private(address.parse().unwrap()), "{address}");
         }
-        for address in ["140.82.112.5", "1.1.1.1", "2606:4700::1111"] {
+        for address in ["140.82.112.5", "1.1.1.1", "2606:4700::1111", "64:ff9b::101:101"] {
             assert!(!is_private(address.parse().unwrap()), "{address}");
         }
     }

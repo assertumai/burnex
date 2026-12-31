@@ -143,6 +143,7 @@ impl Panel<'_, '_> {
     pub fn record(&self, file: &str, entry: &Value) -> Result<()> {
         let path = self.place.dir.join(file);
         let mut target = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&path).with_context(|| format!("не открыт {}", path.display()))?;
+        let entry = self.engine.masker().map_or_else(|| entry.clone(), |masker| masker.mask_value(entry.clone()));
         target.write_all(format!("{entry}\n").as_bytes()).with_context(|| format!("не дописан {}", path.display()))
     }
 
@@ -273,7 +274,7 @@ impl Panel<'_, '_> {
             record["reason"] = json!(reason);
         }
         record["attempts"] = json!(done.attempts);
-        atomic_write(&dir.join("step.json"), &document(&record))?;
+        engine.write(&dir.join("step.json"), &document(&record))?;
         if let Some(structured) = &done.structured {
             atomic_write(&dir.join("output.json"), &document(structured))?;
         }
