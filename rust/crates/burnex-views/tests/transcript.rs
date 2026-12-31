@@ -12,9 +12,6 @@ fn line(value: Value) -> String {
 
 #[test]
 fn transcript_matches_node() {
-    if std::env::var_os("BURNEX_VIEWS_SKIP_PAIRS").is_some() {
-        return;
-    }
     let init = line(json!({ "type": "system", "subtype": "init", "session_id": "sess-1", "model": "claude-x" }));
     let reply = line(json!({ "type": "assistant", "message": { "id": "msg-1", "content": [{ "type": "text", "text": "Читаю файл." }] } }));
     let thinking = line(json!({ "type": "assistant", "message": { "id": "msg-2", "content": [{ "type": "thinking", "thinking": "Сначала гляну на структуру." }] } }));

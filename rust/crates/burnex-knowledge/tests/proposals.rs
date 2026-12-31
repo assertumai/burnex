@@ -7,7 +7,7 @@ use std::path::Path;
 
 use burnex_knowledge::proposals::{ProposalOrigin, ProposeInput, accept_proposal, build_proposal_id, parse_proposal_target, propose_entry, read_proposals_dir, reject_proposal};
 use burnex_knowledge::ui::{build_proposals, proposals_dir_fingerprint, proposals_get, proposals_post, proposals_stream_payload};
-use common::{Call, Lab, normalized, reference_available};
+use common::{Call, Lab, normalized, require_reference};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_798_653_593_080;
@@ -29,9 +29,7 @@ fn filled(mut value: Value) -> Value {
 
 #[test]
 fn propose_command() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     lab.file("proj/.burnex/widgets/clock.tsx", "old\n");
     lab.file("proj/sub/keep.txt", "x");
@@ -94,9 +92,7 @@ fn propose_command() {
 /// Внутри шага проект берётся из манифеста прогона, а не из рабочей директории шага.
 #[test]
 fn propose_inside_run() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     lab.file("content.txt", "из прогона\n");
     lab.file("worktree/file.txt", "x");
@@ -137,9 +133,7 @@ fn node_input(target: &str, content: &str) -> Value {
 /// Постановка, принятие и отклонение функциями хранилища; запись одного движка решает другой.
 #[test]
 fn store_matches_reference() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     lab.file("proj/.burnex/widgets/clock.tsx", "old\n");
     let (node, rust) = (lab.side("node"), lab.side("rust"));
@@ -234,9 +228,7 @@ fn seed_queue(lab: &Lab) {
 /// Модель экрана: обзор очереди, событие потока, отпечаток каталога и маршрут `/api/proposals`.
 #[test]
 fn screen_model_matches_reference() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     seed_queue(&lab);
     // Реестр добавленных проектов: показываются только они, пропавший проект пропускается.

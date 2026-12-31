@@ -145,12 +145,11 @@ fn pipelines_expand_as_typescript_does() {
     let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/expand.json")).unwrap();
     let engine = engine_root().to_string_lossy().into_owned();
     let only = std::env::var("EXPAND_CASE").ok();
+    let chosen: Vec<&Value> = cases.iter().filter(|case| only.as_ref().is_none_or(|only| case["name"].as_str().unwrap().contains(only.as_str()))).collect();
+    assert!(!chosen.is_empty(), "EXPAND_CASE не называет ни одного случая");
     let mut failures = Vec::new();
-    for case in &cases {
+    for case in chosen {
         let name = case["name"].as_str().unwrap();
-        if only.as_ref().is_some_and(|only| !name.contains(only.as_str())) {
-            continue;
-        }
         let got = expand_case(case, &engine);
         let lint = || common::diff(&got["lint"], case.get("lint").unwrap_or(&Value::Null)).map(|difference| format!("lint: {difference}"));
         if let Some(difference) = common::diff(&got["expected"], &case["expected"]).or_else(|| lock_diff(&got["lock"], case.get("lock").unwrap_or(&Value::Null))).or_else(lint) {

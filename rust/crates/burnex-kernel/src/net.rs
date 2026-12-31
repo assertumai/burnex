@@ -59,9 +59,13 @@ pub(crate) struct RealTransport {
 
 impl RealTransport {
     pub(crate) fn new() -> Self {
+        Self::with_lookup(|name| Box::pin(async move { Ok(tokio::net::lookup_host((name.as_str(), 0)).await?.collect()) }))
+    }
+
+    fn with_lookup(lookup: Lookup) -> Self {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(PublicResolver))
+            .dns_resolver(Arc::new(PublicResolver { lookup }))
             .user_agent(concat!("burnex/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("сетевой клиент");
@@ -109,12 +113,18 @@ fn chain(error: &dyn std::error::Error) -> String {
 /// Разрешение имён, которое не отдаёт адреса локальных и частных сетей.
 /// Одобренное имя не должно привести пакет во внутреннюю сеть пользователя.
 /// Адрес, одобренный цифрами (`127.0.0.1:9443`), сюда не попадает: его пользователь назвал сам.
-struct PublicResolver;
+struct PublicResolver {
+    lookup: Lookup,
+}
+
+/// Поиск адресов имени: система, в тестах — заданный ответ.
+type Lookup = fn(String) -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>>;
 
 impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let lookup = self.lookup;
         Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let found = lookup(name.as_str().to_string()).await?;
             let public: Vec<SocketAddr> = found.into_iter().filter(|address| !is_private(address.ip())).collect();
             if public.is_empty() {
                 return Err(format!("имя {} ведёт в локальную или частную сеть", name.as_str()).into());
@@ -424,6 +434,24 @@ mod tests {
         assert_eq!(error, "перенаправление на codeload.github.com: адрес codeload.github.com не одобрен для подключения");
         let urls: Vec<String> = bench.mock.requests().into_iter().map(|request| request.url).collect();
         assert_eq!(urls, ["https://api.github.com/a", "https://api.github.com/next", "https://git.example.com:8443/x"]);
+    }
+
+    #[tokio::test]
+    async fn a_name_leading_into_a_private_network_is_never_connected() {
+        // Имя из двух адресов: частный отбрасывается, остаётся внешний.
+        let resolver = PublicResolver { lookup: |_| Box::pin(async { Ok(vec!["10.0.0.7:0".parse().unwrap(), "1.1.1.1:0".parse().unwrap()]) }) };
+        let found: Vec<SocketAddr> = reqwest::dns::Resolve::resolve(&resolver, "mixed.example.com".parse().unwrap()).await.unwrap().collect();
+        assert_eq!(found, ["1.1.1.1:0".parse().unwrap()]);
+
+        // Имя ведёт на слушающий порт этой машины: клиент обязан отказать, не соединяясь.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let transport = RealTransport::with_lookup(|_| Box::pin(async { Ok(vec!["127.0.0.1:0".parse().unwrap()]) }));
+        let request = HttpRequest { method: "GET".into(), url: format!("http://inner.example.com:{port}/"), headers: vec![], body: None };
+        let error = transport.send(&request).await.unwrap_err();
+        assert!(error.contains("ведёт в локальную или частную сеть"), "{error}");
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[test]

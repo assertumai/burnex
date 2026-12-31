@@ -15,9 +15,10 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
-/// Эталон доступен: собранный движок и Node на месте.
-pub fn reference_available() -> bool {
-    repo().join("dist/src/bin.js").exists() && Command::new("node").arg("--version").output().is_ok()
+/// Без эталона сверять не с чем: тест падает, а не проходит молча.
+pub fn require_reference() {
+    let bin = repo().join("dist/src/bin.js");
+    assert!(bin.exists(), "нет {}: выполните npm run build", bin.display());
 }
 
 fn clean<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {

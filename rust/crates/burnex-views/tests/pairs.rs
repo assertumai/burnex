@@ -329,9 +329,6 @@ fn compare(world: &World, stage: &str, requests: Vec<String>, failures: &mut Vec
 
 #[test]
 fn screens_match_node() {
-    if std::env::var_os("BURNEX_VIEWS_SKIP_PAIRS").is_some() {
-        return;
-    }
     let work = tempfile::tempdir().unwrap();
     let world = World::new(work.path());
     for scenario in ["linear", "outputs", "failure", "agent", "agent-flow", "agent-rounds", "loops", "until", "decision", "retries", "budget", "conditions", "context", "parallel", "resume-loops", "resume-plain", "scripts", "inputs", "job-retries-plain"] {
@@ -381,9 +378,6 @@ fn screens_match_node() {
 /// дням и моделям, прежнее хранилище расхода, битые журналы.
 #[test]
 fn fixtures_match_node() {
-    if std::env::var_os("BURNEX_VIEWS_SKIP_PAIRS").is_some() {
-        return;
-    }
     let work = tempfile::tempdir().unwrap();
     let world = World::new(work.path());
     fs::create_dir_all(world.runs_root()).unwrap();

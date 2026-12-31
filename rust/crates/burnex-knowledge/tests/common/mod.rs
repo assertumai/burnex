@@ -20,12 +20,10 @@ fn dist() -> PathBuf {
     repo().join("dist")
 }
 
-pub fn reference_available() -> bool {
-    let ready = dist().join("src/bin.js").exists() && Command::new("node").arg("--version").output().is_ok_and(|output| output.status.success());
-    if !ready {
-        eprintln!("пропуск: нет node или собранного dist/ — сверка с прежним движком не выполнена");
-    }
-    ready
+/// Без эталона сверять не с чем: тест падает, а не проходит молча.
+pub fn require_reference() {
+    let bin = dist().join("src/bin.js");
+    assert!(bin.exists(), "нет {}: выполните npm run build", bin.display());
 }
 
 /// Моменты времени и отпечатки у двух прогонов разные — в сравнении они заменяются метками.

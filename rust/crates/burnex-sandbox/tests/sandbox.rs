@@ -179,13 +179,18 @@ async fn package_calls_library_of_another_package_only_with_permission() {
     assert_eq!(mock.requests().len(), 1);
 }
 
-/// Транспорт, который отвечает не сразу: вызов успевают застать замены версии.
-struct Slow;
+/// Транспорт с барьером: сообщает, что запрос дошёл, и держит ответ, пока его не отпустят.
+#[derive(Default)]
+struct Held {
+    asked: tokio::sync::Notify,
+    released: tokio::sync::Notify,
+}
 
-impl Transport for Slow {
+impl Transport for Held {
     fn send<'a>(&'a self, _: &'a HttpRequest) -> std::pin::Pin<Box<dyn Future<Output = Result<HttpResponse, String>> + Send + 'a>> {
         Box::pin(async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.asked.notify_one();
+            self.released.notified().await;
             Ok(json(200, "{}"))
         })
     }
@@ -194,7 +199,10 @@ impl Transport for Slow {
 #[tokio::test(flavor = "multi_thread")]
 async fn version_is_replaced_while_calls_are_running() {
     let connections = "  slow:\n    approved_hosts: [slow.example.com]\n    packages: [versioned]\n";
-    let bench = Arc::new(Bench::new(Some(Arc::new(Slow)), connections));
+    // Обе версии собраны заранее: сборка посреди вызова съела бы его срок.
+    let two = wasm("fixtures/versioned", Some("two"));
+    let held = Arc::new(Held::default());
+    let bench = Arc::new(Bench::new(Some(held.clone()), connections));
     bench.install("fixtures/versioned", None, |text| text).install("fixtures/caller", None, |text| text.replace("packages: [github, versioned]", "packages: [versioned]"));
     assert_eq!(bench.run("caller", "tag", "").await.unwrap(), "caller видит one");
 
@@ -202,11 +210,13 @@ async fn version_is_replaced_while_calls_are_running() {
         let bench = bench.clone();
         async move { bench.run("versioned", "slow", "https://slow.example.com/").await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    bench.replace("versioned", &wasm("fixtures/versioned", Some("two")));
+    held.asked.notified().await;
+    bench.replace("versioned", &two);
     // Новые вызовы сразу идут в новую версию, начатый заканчивается на старой.
     assert_eq!(bench.run("versioned", "tag", "").await.unwrap(), "two");
     assert_eq!(bench.run("caller", "tag", "").await.unwrap(), "caller видит two");
+    assert!(!running.is_finished(), "старый вызов кончился раньше замены: перекрытия не было");
+    held.released.notify_one();
     assert_eq!(running.await.unwrap().unwrap(), "one");
 
     // Версия с другим типом функции сломала бы пакет caller: замена отклонена, работает прежняя.

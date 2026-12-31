@@ -49,7 +49,8 @@
     "test:ui": "node --test \"dist/ui-test/**/*.test.js\"",
     "build:plugin-example": "tsc -p examples/plugins/typed/tsconfig.json",
     "check:rust": "bash scripts/check-rust.sh",
-    "check": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
+    "check:node": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
+    "check": "npm run check:node && npm run check:rust",
     "schema": "npm run build:node && node dist/scripts/generate-schema.js",
     "schema:rust": "npm run build:node && node scripts/generate-rust-journal.mjs",
     "vectors:rust": "npm run build:node && node scripts/generate-rust-vectors.mjs"

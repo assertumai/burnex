@@ -123,10 +123,7 @@ fn unknown_field_and_newer_format_are_refused() {
 fn written_run_passes_the_strict_typescript_reader() {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let reader = repo.join("dist/src/parts/pipeline/run/journal/reader.js");
-    if !reader.exists() || Command::new("node").arg("--version").output().is_err() {
-        eprintln!("нет собранного dist/ или node: сверка с читателем TypeScript пропущена");
-        return;
-    }
+    assert!(reader.exists(), "нет {}: выполните npm run build", reader.display());
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("project");
     std::fs::create_dir_all(project.join(".git")).unwrap();

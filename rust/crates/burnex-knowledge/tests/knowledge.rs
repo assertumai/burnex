@@ -4,7 +4,7 @@
 mod common;
 
 use burnex_knowledge::{FsKnowledgeSource, FsSourceOptions, KnowledgeSource, Selector};
-use common::{Call, Lab, reference_available};
+use common::{Call, Lab, require_reference};
 use serde_json::{Value, json};
 
 const FS_CONFIG: &str = "project:\n  knowledge:\n    provider: fs\n    dir: knowledge\n  spec:\n    dir: openspec/changes\n";
@@ -25,9 +25,7 @@ fn write_units(lab: &Lab, units: &Value) -> common::Seen {
 
 #[test]
 fn calls_and_refusals() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     for args in [vec!["index"], vec![], vec!["bogus"], vec!["check", "--bogus"], vec!["index", "extra"], vec!["select", "--scope"], vec!["index", "--json=maybe"], vec!["--help"]] {
         lab.pair("knowledge", &args);
@@ -69,9 +67,7 @@ fn calls_and_refusals() {
 
 #[test]
 fn write_select_check_cycle() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     write_units(&lab, &json!({"id": "a-one", "title": "Заголовок: с двоеточием", "scope": ["src/**"], "anchors": ["src/a.rs"], "body": "Тело единицы.\n\nВторой абзац.\n\n"}));
     lab.pair("knowledge", &["index"]);
@@ -118,9 +114,7 @@ fn write_select_check_cycle() {
 /// Шапку пишет `yaml`: кавычки, блоки и переносы по ширине обязаны совпасть посимвольно.
 #[test]
 fn head_is_printed_like_yaml() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     let long = "слово ".repeat(40);
     let titles = [
@@ -169,9 +163,7 @@ fn head_is_printed_like_yaml() {
 /// Нарушения проверки на дереве, набранном руками.
 #[test]
 fn check_reports_problems() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     lab.file("proj/.burnex/config.yml", "project:\n  knowledge:\n    provider: fs\n    dir: ./knowledge/\n    unit_max_tokens: 20\n    index_max_tokens: 30\n    spec_index_max_tokens: 5\n    stale_after: 1d\n  spec:\n    dir: openspec/changes\n");
     lab.file("proj/openspec/changes/beta/README.md", "\n\nОчень длинная первая строка каталога beta, которая заведомо длиннее восьмидесяти знаков, чтобы её обрезало по границе слова: вот так\n");
@@ -204,9 +196,7 @@ fn check_reports_problems() {
 /// Единица, которую нельзя прочитать, — отказ с названным файлом и полем.
 #[test]
 fn broken_units_are_refused() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     for unit in [
         "без шапки\n",
         "---\nid: [a\n---\nтело\n",
@@ -243,9 +233,7 @@ fn broken_units_are_refused() {
 
 #[test]
 fn supersedes_rules() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     // Имя файла не совпадает с идентификатором; у второй единицы строки status нет вовсе.
     lab.file("proj/knowledge/b.md", "---\nid: a\ntitle: Первая\nscope: [src/**]\n---\nтело a\n");
@@ -265,9 +253,7 @@ fn supersedes_rules() {
 /// Источник за внешней командой: запрос на вводе, ответ на выводе, отказы — словами движка.
 #[test]
 fn command_source() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = Lab::new();
     lab.file("proj/.burnex/config.yml", "project:\n  knowledge:\n    provider: cmd\n    command: sh ./source.sh\n    timeout: 2s\n");
     lab.file(
@@ -326,9 +312,7 @@ esac
 /// `check --publish` пишет признак переполнения оглавления в данные работы.
 #[test]
 fn publish_writes_job_data() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     let call = |env: &[(&'static str, &'static str)]| Call { env: env.to_vec(), ..Call::default() };
     let job = call(&[("BURNEX_JOB_DIR", "{side}/job")]);
@@ -371,9 +355,7 @@ fn options(side: &std::path::Path, spec_index_max_tokens: f64) -> FsSourceOption
 /// укладкой каталогов в предел и отбор с бюджетом.
 #[test]
 fn select_for_step_context() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let lab = fs_lab();
     for index in 0..12 {
         lab.file(&format!("proj/openspec/changes/change-{index:02}/proposal.md"), &format!("Изменение номер {index}: что-то делает с проектом\n"));

@@ -10,7 +10,7 @@ use std::fs;
 use burnex_backlog::board::{self, ColumnSpec};
 use burnex_backlog::lock::LockWait;
 use burnex_backlog::ui::{self, ProjectRef, Reply};
-use common::{Sandbox, driver, reference_available};
+use common::{Sandbox, driver, require_reference};
 use serde_json::{Value, json};
 
 fn item(slug: &str, status: &str, extra: &str) -> String {
@@ -51,15 +51,12 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(setup: impl Fn(&Sandbox)) -> Option<Self> {
-        if !reference_available() {
-            eprintln!("эталон недоступен: нет dist/src/bin.js или node");
-            return None;
-        }
+    fn new(setup: impl Fn(&Sandbox)) -> Self {
+        require_reference();
         let pair = Self { reference: Sandbox::new(), ours: Sandbox::new() };
         setup(&pair.reference);
         setup(&pair.ours);
-        Some(pair)
+        pair
     }
 
     /// Запрос к маршруту доски: ответ и файлы должны совпасть.
@@ -106,7 +103,7 @@ impl Pair {
 
 #[test]
 fn request_bodies_are_checked_like_zod() {
-    let Some(pair) = Pair::new(project) else { return };
+    let pair = Pair::new(project);
     for body in [
         "",
         "{",
@@ -179,7 +176,7 @@ fn request_bodies_are_checked_like_zod() {
 
 #[test]
 fn board_moves_items() {
-    let Some(pair) = Pair::new(project) else { return };
+    let pair = Pair::new(project);
     let mv = |slug: &str, column: &str, before: Option<&str>| {
         let mut body = json!({ "project": "key1", "slug": slug, "column": column });
         if let Some(before) = before {
@@ -211,14 +208,12 @@ fn board_moves_items() {
 
 #[test]
 fn board_moves_into_fresh_archive_and_custom_column() {
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         project(sandbox);
         fs::remove_file(sandbox.path("p1/archived.md")).unwrap();
         sandbox.write("p1/backlog.md", format!("{}{}", item("one", "todo", ""), item("two", "review", "")).trim_end());
         sandbox.write("p1/.burnex/board.yml", "columns:\n  - id: todo\n  - id: review\n    title: На ревью\n  - id: in_progress\n  - id: done\n  - id: archive\n");
-    }) else {
-        return;
-    };
+    });
     let mv = |slug: &str, column: &str| pair.route("/api/backlog/move", json!({ "project": "key1", "slug": slug, "column": column }));
     assert_eq!(mv("one", "review").0.status, 200);
     assert_eq!(mv("two", "archive").0.status, 200);
@@ -230,7 +225,7 @@ fn board_moves_into_fresh_archive_and_custom_column() {
 
 #[test]
 fn board_edits_item_fields() {
-    let Some(pair) = Pair::new(project) else { return };
+    let pair = Pair::new(project);
     let edit = |slug: &str, fields: Value| pair.route("/api/backlog/item", json!({ "project": "key1", "slug": slug, "fields": fields }));
     assert_eq!(edit("two", json!({ "title": "  Новое название ", "group": "", "track": " ", "needs": "one, old", "why": "Причина" })).0.status, 200);
     assert_eq!(edit("one", json!({ "repos": "web, docs", "group": "shared", "done_when": "Готово" })).0.status, 200);
@@ -254,16 +249,14 @@ fn board_edits_item_fields() {
 
 #[test]
 fn board_reports_broken_files_and_busy_queue() {
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         project(sandbox);
         sandbox.write("p1/archived.md", "## x\nмусор\n");
         let owner = json!({ "pid": std::process::id(), "host": burnex_backlog::lock::hostname(), "command": "backlog pick", "acquired_at": burnex_journal::clock::iso(burnex_journal::clock::now_ms()) });
         sandbox.write("p2/backlog.md", &queue());
         sandbox.write("p2/.backlog.lock", &format!("{owner}\n"));
         sandbox.write("p2/.burnex/board.yml", "columns: {}\n");
-    }) else {
-        return;
-    };
+    });
     // Неразбираемый архив: перенос и правка отказывают с местом.
     assert_eq!(pair.route("/api/backlog/move", json!({ "project": "key1", "slug": "one", "column": "done" })).0.status, 400);
     assert_eq!(pair.route("/api/backlog/item", json!({ "project": "key1", "slug": "old", "fields": { "why": "x" } })).0.status, 400);
@@ -280,7 +273,7 @@ fn board_reports_broken_files_and_busy_queue() {
 
 #[test]
 fn board_columns_are_written_as_yaml() {
-    let Some(pair) = Pair::new(project) else { return };
+    let pair = Pair::new(project);
     let add = |id: &str, title: Option<&str>, index: u64| {
         let mut body = json!({ "project": "key1", "id": id, "index": index });
         if let Some(title) = title {
@@ -310,7 +303,7 @@ fn board_columns_are_written_as_yaml() {
 
 #[test]
 fn overview_lists_items_failures_columns_and_lock() {
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         project(sandbox);
         sandbox.write("only-archive/archived.md", &archive());
         sandbox.write("unparsed/backlog.md", "## Bad Heading\n");
@@ -324,9 +317,7 @@ fn overview_lists_items_failures_columns_and_lock() {
         sandbox.write("empty/.backlog.lock", &owner.to_string());
         let foreign = json!({ "pid": 1.5, "host": "другая-машина", "command": "backlog add", "acquired_at": "давно" });
         sandbox.write("only-archive/.backlog.lock", &foreign.to_string());
-    }) else {
-        return;
-    };
+    });
     let overview = pair.overview(&[("key1", Some("p1")), ("key2", Some("p2")), ("pathless", None), ("a", Some("only-archive")), ("b", Some("unparsed")), ("c", Some("unreadable")), ("d", Some("empty")), ("e", Some("absent"))]);
     let projects = overview["projects"].as_array().unwrap();
     assert_eq!(projects.iter().map(|project| project["projectKey"].as_str().unwrap()).collect::<Vec<_>>(), ["key1", "a", "b", "c", "d"]);
@@ -338,7 +329,7 @@ fn overview_lists_items_failures_columns_and_lock() {
 
 #[test]
 fn shown_projects_follow_registry() {
-    let Some(pair) = Pair::new(project) else { return };
+    let pair = Pair::new(project);
     let check = |pair: &Pair| {
         let expected = driver(&pair.reference.home(), &["shownProjects"], &json!({ "runsRoot": pair.reference.path("runs") }));
         let actual: Vec<Value> = ui::shown_projects(&pair.ours.path("runs")).into_iter().map(|project| match project.path {
@@ -365,7 +356,7 @@ fn shown_projects_follow_registry() {
 
 #[test]
 fn board_file_failures_match() {
-    let Some(pair) = Pair::new(|sandbox| fs::create_dir_all(sandbox.path("p/.burnex")).unwrap()) else { return };
+    let pair = Pair::new(|sandbox| fs::create_dir_all(sandbox.path("p/.burnex")).unwrap());
     for document in [
         "",
         "columns: []\n",
@@ -414,9 +405,7 @@ fn sections() -> Value {
 
 #[test]
 fn backlog_and_board_views_match() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     let home = Sandbox::new();
     let sections = sections();
     let list = sections.as_array().unwrap();

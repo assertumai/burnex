@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use common::{Outcome, Sandbox, reference_available};
+use common::{Outcome, Sandbox, require_reference};
 use serde_json::json;
 
 const QUEUE: &str = "# Очередь улучшений
@@ -86,18 +86,15 @@ struct Pair {
 }
 
 impl Pair {
-    fn new(setup: impl Fn(&Sandbox)) -> Option<Self> {
-        if !reference_available() {
-            eprintln!("эталон недоступен: нет dist/src/bin.js или node");
-            return None;
-        }
+    fn new(setup: impl Fn(&Sandbox)) -> Self {
+        require_reference();
         let pair = Self { reference: Sandbox::new(), ours: Sandbox::new() };
         setup(&pair.reference);
         setup(&pair.ours);
-        Some(pair)
+        pair
     }
 
-    fn queue(text: &str) -> Option<Self> {
+    fn queue(text: &str) -> Self {
         Self::new(|sandbox| sandbox.write("backlog.md", text))
     }
 
@@ -117,13 +114,13 @@ impl Pair {
 }
 
 /// Один вызов на свежей очереди.
-fn once(text: &str, args: &[&str]) -> Option<Outcome> {
-    Some(Pair::queue(text)?.run(args))
+fn once(text: &str, args: &[&str]) -> Outcome {
+    Pair::queue(text).run(args)
 }
 
 #[test]
 fn arguments_are_parsed_like_node() {
-    let Some(pair) = Pair::queue(QUEUE) else { return };
+    let pair = Pair::queue(QUEUE);
     for args in [
         &[][..],
         &["bogus"],
@@ -176,7 +173,7 @@ fn arguments_are_parsed_like_node() {
 
 #[test]
 fn list_and_show() {
-    let Some(pair) = Pair::queue(QUEUE) else { return };
+    let pair = Pair::queue(QUEUE);
     assert_eq!(pair.run(&["list"]).code, Some(0));
     assert_eq!(pair.run(&["-file", "backlog.md", "list"]).code, Some(0));
     assert_eq!(pair.run(&["show", "stale-item"]).code, Some(0));
@@ -230,9 +227,9 @@ fn parse_failures_name_item_and_line() {
         item("a", "todo", "Title: заглавная буква в имени поля"),
     ];
     for text in cases {
-        let Some(outcome) = once(&text, &["list"]) else { return };
+        let outcome = once(&text, &["list"]);
         assert_eq!(outcome.code, Some(2), "{text}");
-        let Some(outcome) = once(&text, &["pick"]) else { return };
+        let outcome = once(&text, &["pick"]);
         assert_eq!(outcome.code, Some(2), "{text}");
     }
 }
@@ -248,7 +245,7 @@ fn parse_edges_are_accepted_like_node() {
         format!("{}\u{a0}\n", item("nbsp", "todo", "why:\u{a0}неразрывный пробел \u{a0}")),
         item("quoted", "todo", "title: значение: с двоеточием\nrepos:  . ,web/app , docs"),
     ] {
-        let Some(pair) = Pair::queue(&text) else { return };
+        let pair = Pair::queue(&text);
         pair.run(&["list"]);
         pair.run(&["pick", "--slots", "5"]);
     }
@@ -258,12 +255,10 @@ fn parse_edges_are_accepted_like_node() {
 fn needs_read_the_archive() {
     let queue = format!("{}{}{}", item("a", "todo", "needs: archived-done, b"), item("b", "todo", ""), item("c", "todo", "needs: archived-failed"));
     let archive = format!("{}{}", item("archived-done", "done", ""), item("archived-failed", "failed", "reason: r"));
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", &queue);
         sandbox.write("archived.md", &archive);
-    }) else {
-        return;
-    };
+    });
     assert_eq!(pair.run(&["list"]).code, Some(0));
     assert_eq!(pair.run(&["pick", "--only", "a"]).code, Some(2));
     assert_eq!(pair.run(&["pick", "--only", "c"]).code, Some(2));
@@ -273,12 +268,10 @@ fn needs_read_the_archive() {
     assert!(pair.run(&["pick", "--slots", "3"]).stdout.contains("\"slug\": \"a\""));
 
     // Неразбираемый архив — отказ с путём архива, а не пустота.
-    let Some(broken) = Pair::new(|sandbox| {
+    let broken = Pair::new(|sandbox| {
         sandbox.write("backlog.md", &queue);
         sandbox.write("archived.md", "## x\nмусор\n");
-    }) else {
-        return;
-    };
+    });
     assert_eq!(broken.run(&["list"]).code, Some(2));
     assert_eq!(broken.run(&["pick"]).code, Some(2));
     assert_eq!(broken.run(&["add", "n", "--title", "T", "--why", "W", "--done-when", "D"]).code, Some(2));
@@ -288,7 +281,7 @@ fn needs_read_the_archive() {
 
 #[test]
 fn pick_marks_items_in_file_order() {
-    let Some(pair) = Pair::queue(QUEUE) else { return };
+    let pair = Pair::queue(QUEUE);
     // Зависший идёт первым, затем todo сверху вниз, по одному на группу.
     let first = pair.run(&["pick"]);
     assert!(first.stdout.contains("\"slug\": \"stale-item\""));
@@ -311,12 +304,10 @@ fn pick_marks_items_in_file_order() {
 fn pick_keeps_file_mode_and_text_around_items() {
     let text = "вступление без пустой строки\n## a\nstatus: todo\ntitle: T\n\n\nwhy: W\ndone_when: D\ncustom: значение\n\n\n\n## b\n\nstatus: todo\ntitle: T\nwhy: W\ndone_when: D";
     for mode in [0o644, 0o600, 0o664] {
-        let Some(pair) = Pair::new(|sandbox| {
+        let pair = Pair::new(|sandbox| {
             sandbox.write("backlog.md", text);
             fs::set_permissions(sandbox.path("backlog.md"), fs::Permissions::from_mode(mode)).unwrap();
-        }) else {
-            return;
-        };
+        });
         pair.run(&["pick", "--slots", "2"]);
         pair.run(&["finish", "a", "--status", "failed", "--reason", "первая строка\n\tвторая   строка\r\nтретья"]);
         pair.run(&["finish", "a", "--status", "done"]);
@@ -327,7 +318,7 @@ fn pick_keeps_file_mode_and_text_around_items() {
 
 #[test]
 fn finish_cuts_long_reason() {
-    let Some(pair) = Pair::queue(QUEUE) else { return };
+    let pair = Pair::queue(QUEUE);
     let long = "слово ".repeat(120);
     pair.run(&["finish", "first-item", "--status", "failed", "--reason", &long]);
     // Граница урезки приходится на середину суррогатной пары.
@@ -346,13 +337,11 @@ fn pick_checks_materials() {
         item("with-files", "todo", "goal: docs/there.md\ndetails: docs/there.md, docs/more.md"),
         item("plain", "todo", "")
     );
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("queue/backlog.md", &queue);
         sandbox.write("queue/docs/there.md", "x");
         sandbox.write("queue/docs/more.md", "x");
-    }) else {
-        return;
-    };
+    });
     assert_eq!(pair.run(&["list", "--file", "queue/backlog.md"]).code, Some(0));
     assert_eq!(pair.run(&["pick", "--file", "queue/backlog.md", "--only", "no-goal"]).code, Some(2));
     assert_eq!(pair.run(&["pick", "--file", "queue/backlog.md", "--only", "dir-as-detail"]).code, Some(2));
@@ -362,7 +351,7 @@ fn pick_checks_materials() {
 
 #[test]
 fn pick_lanes_writes_item_files() {
-    let Some(pair) = Pair::queue(QUEUE) else { return };
+    let pair = Pair::queue(QUEUE);
     let filled = pair.run(&["pick", "--lanes", "a, b,c", "--run-dir", "run", "--owner", "run:r1"]);
     assert!(filled.files.contains_key("run/item-a.json") && filled.files.contains_key("run/item-c.json"));
     // Имена-числа: ключи объекта идут в порядке JavaScript.
@@ -378,16 +367,14 @@ fn pick_lanes_writes_item_files() {
 
 #[test]
 fn pick_lanes_publishes_job_data() {
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", QUEUE);
         sandbox.write("declared/resolved.json", &json!({ "id": "pick", "data": ["title", "slug-a", "title-a", "slug-b", "title-b", 5] }).to_string());
         sandbox.write("declared/data.json", &json!({ "zeta": "прежнее", "7": "номер", "title": "старое", "bad.key": "x", "number": 5 }).to_string());
         sandbox.write("partial/resolved.json", &json!({ "id": "pick", "data": ["title"] }).to_string());
         sandbox.write("silent/resolved.json", &json!({ "data": [] }).to_string());
         sandbox.write("broken/resolved.json", "не JSON");
-    }) else {
-        return;
-    };
+    });
     let published = pair.run_in("", &["pick", "--lanes", "a,b"], Some("declared"));
     assert!(published.files["declared/data.json"].contains("Выбрано: Зависший; Первый пункт"));
     for job in ["partial", "silent", "broken", "absent"] {
@@ -401,13 +388,11 @@ fn pick_lanes_publishes_job_data() {
 
 #[test]
 fn add_inserts_block() {
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", QUEUE);
         sandbox.write("archived.md", &item("old-one", "done", ""));
         sandbox.write("docs/goal.md", "цель");
-    }) else {
-        return;
-    };
+    });
     let base = ["--title", " Новый пункт ", "--why", "Потому что", "--done-when", "Когда так"];
     let with = |slug: &'static str, extra: &[&'static str]| -> Vec<&'static str> { ["add", slug].into_iter().chain(base).chain(extra.iter().copied()).collect() };
     assert_eq!(pair.run(&with("new-last", &[])).code, Some(0));
@@ -432,7 +417,7 @@ fn add_inserts_block() {
 
     // Файл без завершающего перевода строки и пустой файл.
     for text in ["## a\nstatus: todo\ntitle: T\nwhy: W\ndone_when: D", "", "\n\n\n"] {
-        let Some(pair) = Pair::queue(text) else { return };
+        let pair = Pair::queue(text);
         assert_eq!(pair.run(&with("added", &[])).code, Some(0));
         assert_eq!(pair.run(&with("added-too", &["--after", "added"])).code, Some(0));
     }
@@ -494,16 +479,14 @@ fn live_owner_keeps_item_past_staleness() {
         item("of-continued-run", "in_progress", &format!("claimed_by: run:stopped-run\n{old}")),
         item("of-stopped-alone", "in_progress", &format!("claimed_by: run:stopped-alone\n{old}"))
     );
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", &queue);
         running(sandbox, "live-run", None);
         // Остановленный прогон, чью работу продолжает живой.
         manifest(sandbox, "stopped-run", None);
         running(sandbox, "continuing-run", Some("stopped-run"));
         manifest(sandbox, "stopped-alone", None);
-    }) else {
-        return;
-    };
+    });
     assert_eq!(pair.run(&["pick", "--only", "of-live-run"]).code, Some(2));
     let picked = pair.run(&["pick", "--slots", "5"]);
     assert!(picked.stdout.contains("of-stopped-alone") && !picked.stdout.contains("of-live-run") && !picked.stdout.contains("of-continued-run") && !picked.stdout.contains("same-group"), "{}", picked.stdout);
@@ -519,16 +502,14 @@ fn owners_are_judged_by_runs() {
         item("of-source-run", "in_progress", "claimed_by: run:source-run\nstarted_at: 2999-01-01T00:00:00+03:00"),
         item("free-one", "todo", "")
     );
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", &queue);
         // Каталог прогона без состояния: прогон не жив, и никто его не продолжает.
         manifest(sandbox, "dead-run", None);
         manifest(sandbox, "source-run", None);
         manifest(sandbox, "resumed-run", Some("source-run"));
         manifest(sandbox, "looped-run", Some("looped-run"));
-    }) else {
-        return;
-    };
+    });
     // Чужой прогон исход не проставляет; продолжение источника — проставляет.
     let foreign = pair.run(&["finish", "of-source-run", "--status", "done", "--owner", "run:dead-run"]);
     assert!(foreign.stderr.contains("им владеет run:source-run"));
@@ -554,12 +535,10 @@ fn broken_config_and_plugins_are_left_to_node() {
         assert_eq!(sandbox.ours("", &["bogus"], None).code, None, "{config}");
     }
     // Конфигурация каталога выше рабочего не читается — как у Node.
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("sub/backlog.md", QUEUE);
         sandbox.write(".burnex/config.yml", "no_such_key: 1\n");
-    }) else {
-        return;
-    };
+    });
     assert_eq!(pair.run_in("sub", &["list"], None).code, Some(0));
 }
 
@@ -586,13 +565,11 @@ fn settle_marks_taken_items_failed() {
         item("finished", "done", ""),
         item("stolen", "in_progress", "claimed_by: run:another-run")
     );
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", &queue);
         sandbox.write("run-20261230-ab12cd/notes.txt", "не файл дорожки");
         sandbox.write("empty-run/item-.json", "{}");
-    }) else {
-        return;
-    };
+    });
     assert_eq!(pair.run(&["settle", "--run-dir", "empty-run"]).code, Some(0));
     for sandbox in [&pair.reference, &pair.ours] {
         lane_file(sandbox, "a", "finished");
@@ -632,7 +609,7 @@ fn log(sandbox: &Sandbox, dir: &str) -> String {
 #[test]
 fn settle_commits_queue_file_only() {
     let queue = format!("{}{}", item("taken", "in_progress", ""), item("other", "todo", ""));
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         repository(sandbox, "");
         sandbox.write("backlog.md", &queue);
         sandbox.write(".gitignore", "home/\nruns/\n");
@@ -647,9 +624,7 @@ fn settle_commits_queue_file_only() {
         sandbox.git("nested/part", &["add", "."]);
         sandbox.git("nested/part", &["commit", "--quiet", "-m", "начало части"]);
         sandbox.write(".burnex/config.yml", "project:\n  nested_repos:\n    - nested\n    - nested/part\n");
-    }) else {
-        return;
-    };
+    });
     let settled = pair.run(&["settle", "--run-dir", "runs/2026-12-30T10-20-30Z-ab12cd"]);
     assert!(settled.stdout.contains("правка очереди закоммичена в ."));
     assert_eq!(log(&pair.ours, ""), log(&pair.reference, ""));
@@ -680,12 +655,10 @@ fn dead_pid() -> u32 {
 #[test]
 fn abandoned_lock_is_broken() {
     let dead = dead_pid();
-    let Some(pair) = Pair::new(|sandbox| {
+    let pair = Pair::new(|sandbox| {
         sandbox.write("backlog.md", QUEUE);
         hold(sandbox, ".backlog.lock", dead);
-    }) else {
-        return;
-    };
+    });
     let picked = pair.run(&["pick"]);
     assert_eq!(picked.code, Some(0));
     assert!(!picked.files.contains_key(".backlog.lock"));
@@ -693,9 +666,7 @@ fn abandoned_lock_is_broken() {
 
 #[test]
 fn busy_lock_times_out() {
-    if !reference_available() {
-        return;
-    }
+    require_reference();
     // Три занятых очереди ждут свой предел одновременно: живой владелец вне git,
     // живой владелец в общем каталоге git и нечитаемый lock-файл.
     let cases: Vec<(Pair, Vec<&str>)> = vec![
@@ -703,8 +674,7 @@ fn busy_lock_times_out() {
             Pair::new(|sandbox| {
                 sandbox.write("backlog.md", QUEUE);
                 hold(sandbox, ".backlog.lock", std::process::id());
-            })
-            .unwrap(),
+            }),
             vec!["pick"],
         ),
         (
@@ -712,16 +682,14 @@ fn busy_lock_times_out() {
                 repository(sandbox, "");
                 sandbox.write("queue/backlog.md", QUEUE);
                 hold(sandbox, ".git/burnex-backlog.lock", std::process::id());
-            })
-            .unwrap(),
+            }),
             vec!["finish", "first-item", "--status", "done", "--file", "queue/backlog.md"],
         ),
         (
             Pair::new(|sandbox| {
                 sandbox.write("backlog.md", QUEUE);
                 sandbox.write(".backlog.lock", "");
-            })
-            .unwrap(),
+            }),
             vec!["add", "new-item", "--title", "T", "--why", "W", "--done-when", "D"],
         ),
     ];

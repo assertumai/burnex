@@ -43,6 +43,9 @@ struct Expected {
     printed: Vec<String>,
     /// Файлы проекта после всех заходов: содержимое либо `null`, если файла быть не должно.
     project: BTreeMap<String, Option<String>>,
+    /// Значения секретов и файлы последнего прогона, где им место: пайплайн, в который значение вписал
+    /// сам автор, и объявленные выходы работы. Ни печать, ни другой файл журнала их нести не должны.
+    secret: BTreeMap<String, Vec<String>>,
 }
 
 /// Исполнитель: чем запускается и как называет себя в `run.json`.
@@ -285,6 +288,16 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
             remarks.push(format!("файл проекта {path}: {found:?}, ожидалось {content:?}"));
         }
     }
+    for (value, allowed) in &expected.secret {
+        let mut found: Vec<String> = leaks(&stage.home.join(".burnex/runs"), value.as_bytes()).iter().map(|file| run.as_ref().and_then(|run| file.strip_prefix(run).ok()).unwrap_or(file).to_string_lossy().into_owned()).collect();
+        found.sort();
+        if found != *allowed {
+            remarks.push(format!("секрет {value} найден в {found:?}, а допустим в {allowed:?}"));
+        }
+        if printed.contains(value) {
+            remarks.push(format!("секрет {value} найден в печати"));
+        }
+    }
     collect_project(&stage.project, &stage.project, &norm, &mut snapshot);
     if scenario.join("git").exists() {
         let mut command = Command::new("git");
@@ -294,6 +307,11 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
     }
     snapshot.insert("usage.sqlite".to_string(), by_content(norm.value(ledger(&stage.home.join(".burnex/runs/usage.sqlite")), true)));
     Outcome { snapshot, remarks }
+}
+
+/// Файлы каталога, в которых встречается значение.
+fn leaks(dir: &Path, value: &[u8]) -> Vec<PathBuf> {
+    fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).filter(|path| !path.is_symlink()).flat_map(|path| if path.is_dir() { leaks(&path, value) } else if fs::read(&path).unwrap().windows(value.len()).any(|part| part == value) { vec![path] } else { Vec::new() }).collect()
 }
 
 /// Прогоны одной секунды различаются только случайным хвостом идентификатора: порядок записей — по содержимому.
