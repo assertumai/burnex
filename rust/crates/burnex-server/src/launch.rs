@@ -21,10 +21,13 @@ use crate::schedule::{Place, shown_projects};
 /// Паузы перед попытками довести журнал оборванного прогона.
 const RECOVERY_RETRY_DELAYS_MS: [u64; 3] = [0, 100, 1_000];
 
+/// Отметка процесса, который породил сервер: экран работает и без пакета «командная строка».
+pub const LAUNCHED: &str = "BURNEX_LAUNCHED";
+
 /// Породить команду `burnex` отсоединённой: своя группа процессов, без ввода и вывода.
 pub(crate) fn spawn_detached(launch: &Launch) -> std::io::Result<Child> {
     let burnex = std::env::current_exe()?;
-    Command::new(burnex).args(&launch.args).current_dir(&launch.cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
+    Command::new(burnex).args(&launch.args).env(LAUNCHED, "1").current_dir(&launch.cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
 }
 
 /// Запустить команду и забыть о ней: её завершение забирает отдельный поток.

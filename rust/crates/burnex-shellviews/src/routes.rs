@@ -486,6 +486,20 @@ pub fn routes_get(roots: &Roots) -> Reply {
     }
 }
 
+/// Таблица адресов при отключённых пайплайнах: остаются экраны, которым движок не нужен,
+/// а корень вместо домашнего экрана открывает пакеты.
+pub fn without_pipelines(roots: &Roots) -> Reply {
+    let mut view = routes_get(roots)?;
+    if let Some(routes) = view["routes"].as_array_mut() {
+        for route in routes.iter_mut().filter(|route| route["path"] == "/") {
+            route["target"] = json!({ "kind": "screen", "id": "screen-packages" });
+            route.as_object_mut().expect("маршрут — объект").remove("nav");
+        }
+        routes.retain(|route| route["target"]["kind"] == "screen" && route["target"]["id"].as_str().is_some_and(|id| crate::screens::WITHOUT_PIPELINES.contains(&id)));
+    }
+    Ok(view)
+}
+
 // --- запись в файл слоя -------------------------------------------------------
 
 fn writable_layer_path(layer: &str, roots: &Roots) -> Result<String, Refusal> {

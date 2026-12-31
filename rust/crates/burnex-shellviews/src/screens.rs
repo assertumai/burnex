@@ -32,6 +32,18 @@ const SCREENS: [(&str, &str, &[&str]); 22] = [
     ("screen-proposals", "Proposals", &[]),
 ];
 
+/// Экраны, которым движок пайплайнов не нужен: их ведут ядро и пакет интерфейса.
+pub(crate) const WITHOUT_PIPELINES: [&str; 3] = ["screen-packages", "screen-connections", "screen-projects"];
+
+/// Состав экранов при отключённых пайплайнах. Плагины дома в него не входят: их ведёт движок.
+pub fn without_pipelines() -> Value {
+    json!({ "screens": shipped(|id| WITHOUT_PIPELINES.contains(&id)) })
+}
+
+fn shipped(keep: impl Fn(&str) -> bool) -> Vec<Value> {
+    SCREENS.iter().filter(|(id, ..)| keep(id)).map(|(id, title, params)| json!({ "id": id, "title": title, "params": params, "builtin": true })).collect()
+}
+
 /// Состав строк демона над домашним слоем без кода плагинов: `Ok(None)` —
 /// собран, `Ok(Some(причина))` — конфигурация дома не собралась и действует
 /// запасной состав поставки. Плагины дома или пакетов меняют состав кодом
@@ -48,8 +60,7 @@ pub(crate) fn home_kernel(roots: &Roots) -> Result<Option<String>, (u16, String)
 /// `GET /api/screens`: действующий состав экранов и причина отказа сборки.
 pub fn screens_get(roots: &Roots) -> Reply {
     let build_error = home_kernel(roots)?;
-    let screens: Vec<Value> = SCREENS.iter().map(|(id, title, params)| json!({ "id": id, "title": title, "params": params, "builtin": true })).collect();
-    let mut body = json!({ "screens": screens });
+    let mut body = json!({ "screens": shipped(|_| true) });
     if let Some(reason) = build_error {
         body["buildError"] = json!(reason);
     }

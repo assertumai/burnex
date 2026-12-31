@@ -2,21 +2,14 @@
 //! проверки `lint`, `config`, `schema` (`checks.rs`) ведёт Rust, остальные команды исполняет нынешний движок на Node. Пакет остаётся отключаемым, как любой другой.
 
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 
 use burnex_kernel::{Builtin, Kernel};
-use burnex_manifest::PackageManifest;
-
-/// Команды нынешнего движка. `package` среди них нет: это слово разбирает ядро.
-const COMMANDS: &[&str] = &[
-    "apply", "assert-clean", "backlog", "config", "context", "data", "decide", "diff", "down", "gc", "init", "knowledge", "lint", "logs",
-    "merge-lanes", "migrate-stepcast", "plugins", "project", "propose", "render", "resume", "run", "schema", "skill", "status", "up",
-    "update", "usage", "widgets",
-];
+use burnex_manifest::{PIPELINES, PackageManifest, shipped_package};
 
 pub struct Pipelines {
     /// Путь к `bin.js` движка на Node.
@@ -25,17 +18,7 @@ pub struct Pipelines {
 
 impl Builtin for Pipelines {
     fn manifest(&self) -> PackageManifest {
-        let commands: serde_json::Map<String, serde_json::Value> =
-            COMMANDS.iter().map(|name| (name.to_string(), format!("Команда движка: burnex {name} --help").into())).collect();
-        serde_json::from_value(serde_json::json!({
-            "version": 2,
-            "kind": "package",
-            "name": "pipelines",
-            "description": "Пайплайны: запуск, прогоны, очередь. Исполняет движок на Node",
-            "package_version": env!("CARGO_PKG_VERSION"),
-            "commands": commands,
-        }))
-        .expect("манифест встроенного пакета")
+        shipped_package(PIPELINES)
     }
 
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
@@ -66,11 +49,16 @@ impl Builtin for Pipelines {
         if let Some(code) = ported {
             return Ok(code);
         }
-        let Some(bin) = &self.node_bin else {
-            bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
-        };
-        // Процесс заменяется, а не порождается: сигналы и pid должны быть у того, кто ведёт вызов.
-        // Возврат из `exec` — всегда отказ запуска.
-        Err(Command::new("node").arg(bin).arg(command).args(args).exec()).context("не запущен node")
+        exec_node(self.node_bin.as_deref(), command, args)
     }
+}
+
+/// Отдать вызов движку на Node.
+pub(crate) fn exec_node(bin: Option<&Path>, command: &str, args: &[String]) -> Result<i32> {
+    let Some(bin) = bin else {
+        bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
+    };
+    // Процесс заменяется, а не порождается: сигналы и pid должны быть у того, кто ведёт вызов.
+    // Возврат из `exec` — всегда отказ запуска.
+    Err(Command::new("node").arg(bin).arg(command).args(args).exec()).context("не запущен node")
 }

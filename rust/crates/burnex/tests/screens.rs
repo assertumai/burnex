@@ -20,6 +20,15 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
+/// Команда `burnex` в проекте своего дома.
+fn command(home: &Path) -> Command {
+    let bin = repo().join("dist/src/bin.js");
+    assert!(bin.exists(), "нет {}: соберите движок командой `npm run build`", bin.display());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_burnex"));
+    command.current_dir(home.join("project")).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", home).env("BURNEX_NODE_BIN", &bin).env("BURNEX_EXECUTOR", "rust").stdin(Stdio::null());
+    command
+}
+
 /// Сервер в своём доме с одним проектом. Позади него — заглушка вместо Node.
 struct Stage {
     home: tempfile::TempDir,
@@ -84,13 +93,7 @@ impl Stage {
             }
         });
 
-        let bin = repo().join("dist/src/bin.js");
-        assert!(bin.exists(), "нет {}: соберите движок командой `npm run build`", bin.display());
-        let burnex = || {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_burnex"));
-            command.current_dir(&project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", home.path()).env("BURNEX_NODE_BIN", &bin).env("BURNEX_EXECUTOR", "rust");
-            command
-        };
+        let burnex = || command(home.path());
         let first = burnex().args(["run", ".burnex/pipelines/first.yml"]).output().unwrap();
         assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
         let projects: Value = serde_json::from_str(&fs::read_to_string(home.path().join(".burnex/runs/projects.json")).unwrap()).unwrap();
@@ -102,6 +105,12 @@ impl Stage {
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let port = line.trim().rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or_else(|| panic!("сервер не назвал порт: {line}"));
         Self { home, server, port, key, forwarded }
+    }
+
+    /// Код завершения и вся печать команды в проекте.
+    fn burnex(&self, args: &[&str]) -> (i32, String) {
+        let output = command(self.home.path()).args(args).output().unwrap();
+        (output.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }
 
     fn post(&self, path: &str, body: Value) -> (u16, String) {
@@ -218,4 +227,116 @@ fn every_screen_route_is_answered_by_rust_and_refuses_foreign_pages() {
     }
     problems.extend(stage.forwarded.lock().unwrap().iter().map(|line| format!("ушло Node: {line}")));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Прочитать из потока событий всё до его закрытия либо до `needle`; `true` — нашлось.
+fn read_until(stream: &mut TcpStream, needle: Option<&str>) -> (bool, String) {
+    stream.set_read_timeout(Some(DEADLINE)).unwrap();
+    let (mut text, mut chunk) = (Vec::new(), [0; 4096]);
+    loop {
+        let size = stream.read(&mut chunk).expect("поток не закрылся вовремя");
+        text.extend_from_slice(&chunk[..size]);
+        let read = String::from_utf8_lossy(&text).into_owned();
+        if needle.is_some_and(|needle| read.contains(needle)) {
+            return (true, read);
+        }
+        if size == 0 {
+            return (false, read);
+        }
+    }
+}
+
+fn subscribe(port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(stream, "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+    stream
+}
+
+#[test]
+fn switched_off_pipelines_finish_begun_runs_and_leave_the_interface() {
+    let nested = format!("{} status", env!("CARGO_BIN_EXE_burnex"));
+    let mut stage = Stage::new(&[
+        ("first", json!({ "only": { "steps": [{ "id": "go", "run": "true" }] } })),
+        ("ask", json!({ "ship": { "steps": [{ "id": "approve", "decision": { "prompt": "Выпускать?", "outcomes": { "ok": "continue", "no": "reject" }, "deadline": "1h", "on_expire": "no" } }, { "id": "go", "run": nested }] } })),
+    ]);
+    let get = |stage: &Stage, path: &str| http(stage.port, "GET", path, None, "");
+    let run = stage.launch("ask");
+    wait("ожидания решения", || document(&run, "status.json").filter(|status| status["awaiting"][0]["step"] == "approve"));
+    let mut events = subscribe(stage.port);
+    assert!(read_until(&mut events, Some("event: overview")).0);
+
+    let (code, printed) = stage.burnex(&["package", "disable", "pipelines"]);
+    assert!(code == 0 && printed.contains("Начатые прогоны завершатся"), "{printed}");
+
+    // Новые прогоны не начинаются ни с экрана, ни из терминала; экраны движка отказывают.
+    let before = stage.runs();
+    for (path, body) in [("/api/run", json!({ "project": stage.key, "pipeline": ".burnex/pipelines/first.yml" })), ("/api/run/resume", json!({ "run": id(&run), "from": "ship" }))] {
+        let (code, body) = stage.post(path, body);
+        assert!(code == 409 && body.contains("отключён"), "{path}: {code} {body}");
+    }
+    let (code, printed) = stage.burnex(&["run", ".burnex/pipelines/first.yml"]);
+    assert!(code == 1 && printed.contains("пакет «pipelines» отключён"), "{code} {printed}");
+    assert_eq!(get(&stage, "/api/overview").0, 409);
+    assert_eq!(get(&stage, "/widgets/a/b.js").0, 409);
+
+    // Интерфейс остаётся: страница, адреса и экраны ядра. Прежний поток закрылся, новый несёт урезанный состав.
+    let (code, page) = get(&stage, "/packages");
+    assert!(code == 200 && page.contains("<div id=\"root\">"), "{code}");
+    let ids = |path: &str, list: &str| -> Vec<String> {
+        let view: Value = serde_json::from_str(&get(&stage, path).1).unwrap();
+        view[list].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids("/api/routes", "routes"), ["screen-home", "screen-packages", "screen-connections", "screen-projects"]);
+    assert_eq!(ids("/api/screens", "screens"), ["screen-packages", "screen-connections", "screen-projects"]);
+    assert_eq!(get(&stage, "/api/kernel/packages").0, 200);
+    read_until(&mut events, None);
+    let mut reduced = subscribe(stage.port);
+    let (found, text) = read_until(&mut reduced, Some("event: screens"));
+    assert!(found && !text.contains("event: overview") && !text.contains("screen-runs"), "{text}");
+
+    // Начатый прогон доводится до конца: решение принимается, шаг зовёт команду движка.
+    let (code, body) = stage.post("/api/run/decision", json!({ "run": id(&run), "outcome": "ok" }));
+    assert_eq!(code, 202, "{body}");
+    assert_eq!(finished(&run), "success");
+    assert_eq!(stage.runs(), before);
+
+    // Пакет вернули: тот же сервер снова ведёт экраны и запускает прогоны — даже без командной строки.
+    assert_eq!(stage.burnex(&["package", "enable", "pipelines"]).0, 0);
+    read_until(&mut reduced, None);
+    assert_eq!(get(&stage, "/api/overview").0, 200);
+    assert_eq!(stage.burnex(&["package", "disable", "cli"]).0, 0);
+    let (code, printed) = stage.burnex(&["status"]);
+    assert!(code == 1 && printed.contains("пакет «cli» отключён"), "{code} {printed}");
+    assert_eq!(finished(&stage.launch("first")), "success");
+
+    // Отключённый интерфейс останавливает сервер; вернуть пакет может команда ядра.
+    assert_eq!(stage.burnex(&["package", "disable", "interface"]).0, 0);
+    assert!(wait("остановки сервера", || stage.server.try_wait().unwrap()).success());
+    assert_eq!(stage.burnex(&["package", "enable", "cli"]).0, 0);
+    let (code, printed) = stage.burnex(&["serve", "--port", "0"]);
+    assert!(code == 1 && printed.contains("пакет «interface» отключён"), "{code} {printed}");
+    assert_eq!(stage.burnex(&["package", "enable", "interface"]).0, 0);
+}
+
+/// Движок на Node живёт ровно столько, сколько работает пакет пайплайнов.
+#[test]
+fn node_engine_follows_the_pipelines_package() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join("project/.burnex")).unwrap();
+    fs::write(home.path().join("project/.burnex/config.yml"), "version: 1\n").unwrap();
+    let mut server = command(home.path()).args(["serve", "--port", "0"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port = line.trim().rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or_else(|| panic!("сервер не назвал порт: {line}"));
+    // Экран «System» строит только Node.
+    let system = || http(port, "GET", "/api/system", None, "").0;
+    let engines = || String::from_utf8(Command::new("pgrep").args(["-P", &server.id().to_string()]).output().unwrap().stdout).unwrap().lines().count();
+    assert_eq!((system(), engines()), (200, 1));
+    assert!(command(home.path()).args(["package", "disable", "pipelines"]).status().unwrap().success());
+    assert_eq!(system(), 409);
+    wait("остановки движка", || (engines() == 0).then_some(()));
+    assert!(command(home.path()).args(["package", "enable", "pipelines"]).status().unwrap().success());
+    wait("возвращения движка", || (system() == 200).then_some(()));
+    server.kill().unwrap();
+    server.wait().unwrap();
 }

@@ -6,6 +6,7 @@ extern crate burnex_base;
 mod checks;
 mod connection;
 mod develop;
+mod interface;
 mod marketplace;
 mod pipelines;
 mod runs;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use burnex_kernel::{Ask, DisableOutcome, EnableOutcome, Grant, Kernel, PartKind, Paths, RemoveOutcome, Scope, Status};
-use burnex_manifest::{Limits, Permissions};
+use burnex_manifest::{CLI, INTERFACE, Limits, PIPELINES, Permissions};
 use burnex_sandbox::Sandbox;
 
 const HELP: &str = "\
@@ -38,7 +39,6 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package mock <пакет> <команда> <вход> <файл ответов>
                                           Запустить команду на заготовленных ответах вместо сети
   burnex package <пакет> --help           Команды пакета
-  burnex serve [--port <порт>]            Интерфейс в браузере: сервер ядра перед сервером движка
   burnex package <пакет> <команда> [вход]  Исполнить команду пакета
 
 Подключения (команды ядра):
@@ -49,7 +49,8 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex connection revoke <имя> <пакет>  Забрать подключение у пакета
   burnex connection remove <имя>          Удалить подключение и его токен
 
-Короткие команды встроенных пакетов: burnex run, burnex up, burnex status…
+Короткие команды встроенных пакетов: burnex run, burnex serve, burnex status…
+Встроенные пакеты cli, interface, marketplace и pipelines отключаются как любые другие.
 ";
 
 fn main() -> ExitCode {
@@ -78,7 +79,7 @@ fn plain_kernel() -> Result<Kernel> {
     };
     let project = Paths::find_project(&std::env::current_dir()?, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
-    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(pipelines::Pipelines { node_bin }), Box::new(marketplace::Marketplace)]))
+    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(interface::Cli), Box::new(interface::Interface { node_bin: node_bin.clone() }), Box::new(marketplace::Marketplace), Box::new(pipelines::Pipelines { node_bin })]))
 }
 
 fn run(args: &[String]) -> Result<i32> {
@@ -125,7 +126,6 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
         ["connection", rest @ ..] => connection::run(&kernel()?, rest),
-        ["serve", rest @ ..] => serve::run(kernel()?, rest),
         [command, ..] => {
             let kernel = kernel()?;
             match kernel.short_command_owner(command)? {
@@ -134,6 +134,22 @@ fn run(args: &[String]) -> Result<i32> {
             }
         }
     }
+}
+
+/// Переменная непустая: так вызов узнаёт, что его породил прогон или сервер.
+fn marked(variable: &str) -> bool {
+    std::env::var_os(variable).is_some_and(|value| !value.is_empty())
+}
+
+/// Вызов из шага начатого прогона: прогон доводится до конца, что бы ни отключили после его начала.
+fn inside_run() -> bool {
+    marked("BURNEX_RUN_ID") || marked("STEPCAST_RUN_ID")
+}
+
+/// Команды пакетов даёт пакет «командная строка». Прогону и серверу он не нужен:
+/// они порождают процессы `burnex` сами.
+fn require_cli(kernel: &Kernel) -> Result<()> {
+    if inside_run() || marked(burnex_server::launch::LAUNCHED) { Ok(()) } else { kernel.require_builtin(CLI) }
 }
 
 fn describe(status: &Status) -> String {
@@ -265,6 +281,12 @@ fn disable(kernel: &Arc<Kernel>, name: &str, yes: bool) -> Result<i32> {
         DisableOutcome::Disabled(stopped) => println!("Пакет «{name}» отключён, остановлены: {}. Данные и настройки сохранены.", stopped.join(", ")),
         DisableOutcome::Dependents(_) => bail!("пакет не отключён"),
     }
+    match name {
+        PIPELINES => println!("Начатые прогоны завершатся, новые не начнутся."),
+        INTERFACE => println!("Работающий сервер интерфейса остановится."),
+        CLI => println!("Остались команды ядра: burnex package, burnex connection."),
+        _ => {}
+    }
     Ok(0)
 }
 
@@ -304,6 +326,12 @@ fn help(kernel: &Arc<Kernel>, name: &str) -> Result<i32> {
 }
 
 fn command_of(kernel: &Arc<Kernel>, name: &str, command: &str, args: &[String]) -> Result<i32> {
+    require_cli(kernel)?;
+    // Начатый прогон завершается и при отключённых пайплайнах: его шаги зовут команды движка,
+    // а решение, которого он ждёт, приходит снаружи.
+    if name == PIPELINES && (inside_run() || command == "decide") {
+        return kernel.run_builtin(name, command, args);
+    }
     let entry = kernel.target(name, PartKind::Command, command)?;
     if entry.package.scope == Scope::Builtin {
         return kernel.run_builtin(name, command, args);

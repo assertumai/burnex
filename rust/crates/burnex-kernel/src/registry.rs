@@ -129,6 +129,19 @@ pub struct Entry {
     pub status: Status,
 }
 
+impl Entry {
+    /// Отказ с причиной и командой, которая вернёт пакет.
+    pub fn ensure_active(&self) -> Result<()> {
+        let name = self.package.name();
+        match &self.status {
+            Status::Active => Ok(()),
+            Status::Disabled => bail!("пакет «{name}» отключён. Включить: burnex package enable {name}"),
+            Status::NeedsConsent => bail!("пакет «{name}» ждёт согласия на права. Дать: burnex package enable {name}"),
+            Status::Blocked(reason) => bail!("пакет «{name}» не работает: {reason}"),
+        }
+    }
+}
+
 /// Папка пакета, манифест которой не прошёл проверку.
 #[derive(Debug, Clone)]
 pub struct Broken {
@@ -284,12 +297,7 @@ impl Kernel {
         let snapshot = self.snapshot()?;
         let entry = find(&snapshot, name)?.clone();
         let package = &entry.package;
-        match &entry.status {
-            Status::Active => {}
-            Status::Disabled => bail!("пакет «{name}» отключён. Включить: burnex package enable {name}"),
-            Status::NeedsConsent => bail!("пакет «{name}» ждёт согласия на права. Дать: burnex package enable {name}"),
-            Status::Blocked(reason) => bail!("пакет «{name}» не работает: {reason}"),
-        }
+        entry.ensure_active()?;
         let declared = kind.declared(&package.manifest);
         if !declared.contains_key(part) {
             let names: Vec<&str> = declared.keys().map(String::as_str).collect();
@@ -304,6 +312,11 @@ impl Kernel {
     pub fn run_builtin(self: &Arc<Self>, name: &str, command: &str, args: &[String]) -> Result<i32> {
         let builtin = self.builtins.iter().find(|builtin| builtin.manifest().name == name).ok_or_else(|| anyhow!("нет встроенного пакета «{name}»"))?;
         builtin.run(self, command, args)
+    }
+
+    /// Отказ, если встроенный пакет отключён. Ядро, собранное без него, ничего не требует.
+    pub fn require_builtin(&self, name: &str) -> Result<()> {
+        self.snapshot()?.entries.get(name).filter(|entry| entry.package.scope == Scope::Builtin).map_or(Ok(()), Entry::ensure_active)
     }
 
     /// Встроенный пакет, которому принадлежит короткая команда вроде `burnex run`.

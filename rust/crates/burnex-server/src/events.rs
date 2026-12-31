@@ -30,6 +30,7 @@ use axum::response::Response;
 use burnex_document::config::resolve::{cabinet_dir, home_root};
 use burnex_document::packages::build_package_index;
 use burnex_shellviews::{NOT_PORTED, Roots};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -581,9 +582,12 @@ async fn next_block(mut connection: Connection) -> Option<(Result<Bytes, Infalli
 /// пересылается ему целиком. Закрытое клиентом соединение роняет тело ответа,
 /// а с ним подписку: отдельной задачи у соединения нет.
 pub(crate) async fn stream(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let (Some(place), true, Ok(Query(query))) = (app.pipelines.clone(), method == Method::GET, Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
+    let (Some(place), true, Ok(Query(query))) = (app.place.clone(), method == Method::GET, Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
         return forward(&app, method, uri, headers, body).await;
     };
+    if app.pipelines().is_err() {
+        return stream_without_pipelines(app, place).await;
+    }
     let query = Arc::new(query);
     let (hub, project, asked, runtime) = (app.events.clone(), app.kernel.paths.project.clone(), query.clone(), tokio::runtime::Handle::current());
     // Первая сборка читает файлы: вне потока, который обслуживает соединения.
@@ -603,8 +607,35 @@ pub(crate) async fn stream(State(app): Shared, method: Method, uri: Uri, headers
     let mut sent = Sent::default();
     let mut first = build.as_deref().map(build_event).unwrap_or_default();
     first.push_str(&render(&subscription.frame, &mut sent, run.as_deref()));
+    let switched = pipelines_switched(app.clone(), true);
     let connection = Connection { first: Some(first), frames: subscription.frames, sent, runs_root: subscription.env.runs_root, query };
-    let mut response = Response::new(Body::from_stream(futures_util::stream::unfold(connection, next_block)));
+    event_stream(futures_util::stream::unfold(connection, next_block).take_until(Box::pin(switched)))
+}
+
+/// Пайплайны отключили или включили при открытом соединении: оно закрывается, страница
+/// переподключается сама и получает другой состав.
+async fn pipelines_switched(app: Arc<crate::App>, working: bool) {
+    while app.pipelines().is_ok() == working {
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Поток без пайплайнов: наблюдать не за чем, страница получает адреса и экраны один раз.
+async fn stream_without_pipelines(app: Arc<crate::App>, place: schedule::Place) -> Response {
+    let roots = Roots { home: place.user_home, project_root: app.kernel.paths.project.clone(), engine_root: place.engine_root };
+    let page = burnex_shellviews::assets::dashboard_page(&burnex_shellviews::assets::dashboard_path(&roots.engine_root.to_string_lossy()));
+    let mut first = page.map(|page| build_event(&page.build)).unwrap_or_default();
+    if let Ok(routes) = burnex_shellviews::routes::without_pipelines(&roots) {
+        event(&mut first, "routes", &json!({ "routes": routes["routes"], "navGroups": routes["navGroups"] }).to_string());
+    }
+    event(&mut first, "plugins", r#"{"plugins":[]}"#);
+    event(&mut first, "screens", &burnex_shellviews::screens::without_pipelines().to_string());
+    let once = futures_util::stream::once(async move { Ok::<_, Infallible>(Bytes::from(first)) });
+    event_stream(once.chain(futures_util::stream::pending()).take_until(Box::pin(pipelines_switched(app, false))))
+}
+
+fn event_stream(blocks: impl futures_util::Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
+    let mut response = Response::new(Body::from_stream(blocks));
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, "text/event-stream; charset=utf-8".parse().expect("постоянный заголовок"));
     headers.insert(CACHE_CONTROL, "no-store".parse().expect("постоянный заголовок"));

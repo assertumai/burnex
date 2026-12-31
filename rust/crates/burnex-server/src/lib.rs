@@ -31,7 +31,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use burnex_kernel::{Ask, EnableOutcome, Grant, Kernel, PartKind, RemoveOutcome, Scope, Status, TokenInput};
-use burnex_manifest::TokenSource;
+use burnex_manifest::{PIPELINES, TokenSource};
 use burnex_marketplace::Source;
 use burnex_sandbox::{Sandbox, WebRequest};
 use serde::Deserialize;
@@ -47,18 +47,47 @@ const HOP_HEADERS: &[&str] = &["connection", "keep-alive", "proxy-authenticate",
 struct App {
     kernel: Arc<Kernel>,
     sandbox: Sandbox,
-    /// Адрес сервера на Node, например `http://127.0.0.1:7718`.
-    upstream: Option<String>,
+    upstream: Upstream,
     client: reqwest::Client,
     token: String,
     port: u16,
-    /// Где лежат пайплайны; без этого их маршруты ведёт только Node.
-    pipelines: Option<schedule::Place>,
+    /// Где лежат пайплайны и файлы поставки; без этого их маршруты ведёт только Node.
+    place: Option<schedule::Place>,
     /// Наблюдатель потока событий и его слушатели.
     events: Arc<events::Hub>,
 }
 
+impl App {
+    /// Работают ли пайплайны сейчас: пакет отключают и включают при работающем сервере.
+    fn pipelines(&self) -> Result<()> {
+        self.kernel.require_builtin(PIPELINES)
+    }
+}
+
 type Shared = State<Arc<App>>;
+
+/// Адрес сервера на Node, например `http://127.0.0.1:7718`. Меняется на ходу: движок
+/// останавливается вместе с пакетом пайплайнов и поднимается заново.
+#[derive(Clone, Default)]
+pub struct Upstream(Arc<std::sync::RwLock<Option<String>>>);
+
+impl Upstream {
+    pub fn set(&self, address: Option<String>) {
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = address.map(|address| address.trim_end_matches('/').to_string());
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+}
+
+impl From<Option<String>> for Upstream {
+    fn from(address: Option<String>) -> Self {
+        let upstream = Self::default();
+        upstream.set(address);
+        upstream
+    }
+}
 
 fn fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
     (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
@@ -119,6 +148,26 @@ fn guard_write(app: &App, method: &Method, headers: &HeaderMap) -> Result<(), Re
         return Err(fail(StatusCode::FORBIDDEN, format!("нет токена сеанса: заголовок {SESSION_HEADER}, значение даёт GET /api/kernel/session")));
     }
     Ok(())
+}
+
+/// Адреса интерфейса, которые работают и без пайплайнов.
+fn serves_without_pipelines(method: &Method, path: &str) -> bool {
+    match path {
+        // Решение ждёт уже начатый прогон: он обязан завершиться.
+        "/api/run/decision" | "/api/events" | "/api/projects" => true,
+        "/api/routes" | "/api/screens" | "/api/dashboards" | "/api/packages" => method == Method::GET,
+        _ => path.starts_with("/api/kernel/") || path.starts_with("/api/packages/") || burnex_shellviews::assets::place_of(path) == burnex_shellviews::assets::Place::Page,
+    }
+}
+
+/// Пайплайны отключены: их экраны, запуск и возобновление отвечают отказом, интерфейс остаётся.
+async fn guard_pipelines(State(app): Shared, request: Request, next: Next) -> Response {
+    if !serves_without_pipelines(request.method(), request.uri().path())
+        && let Err(reason) = app.pipelines()
+    {
+        return node_fail(StatusCode::CONFLICT, format!("{reason:#}"));
+    }
+    next.run(request).await
 }
 
 async fn guard_kernel(State(app): Shared, request: Request, next: Next) -> Response {
@@ -376,9 +425,25 @@ async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method:
     response
 }
 
+/// Страница интерфейса лежит в поставке: чтобы открыть её, Node не нужен.
+fn without_node(app: &App, method: &Method, path: &str) -> Response {
+    use burnex_shellviews::assets;
+    match &app.place {
+        Some(place) if method == Method::GET && assets::place_of(path) == assets::Place::Page => {
+            let page = assets::page_reply(&assets::dashboard_path(&place.engine_root.to_string_lossy()));
+            let mut response = (StatusCode::from_u16(page.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), page.body).into_response();
+            for (name, value) in page.headers {
+                response.headers_mut().insert(name, HeaderValue::from_static(value));
+            }
+            response
+        }
+        _ => fail(StatusCode::NOT_FOUND, "этот маршрут исполняет сервер на Node, а он не запущен"),
+    }
+}
+
 /// Всё, чего передний сервер не знает, уходит серверу на Node. Ответ идёт потоком: SSE не копится.
 async fn forward(app: &App, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(upstream) = &app.upstream else { return fail(StatusCode::NOT_FOUND, "этот маршрут исполняет сервер на Node, а он не запущен") };
+    let Some(upstream) = app.upstream.get().filter(|_| app.pipelines().is_ok()) else { return without_node(app, &method, uri.path()) };
     let target = format!("{upstream}{}", uri.path_and_query().map(|path| path.as_str()).unwrap_or("/"));
     let mut request = app.client.request(method, target).body(body);
     for (name, value) in &headers {
@@ -408,7 +473,7 @@ async fn forward_any(State(app): Shared, method: Method, uri: Uri, headers: Head
 /// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
 /// Экран расписаний: модель строит Rust; проект с плагинами или пайплайнами пакетов ведёт Node.
 async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(place) = app.pipelines.clone() {
+    if let Some(place) = app.place.clone() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64);
         // Модель читает файлы проектов: вне потока, который обслуживает соединения.
         if let Ok(Some(view)) = tokio::task::spawn_blocking(move || schedule::build_schedule(&place, now)).await {
@@ -420,7 +485,7 @@ async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: 
 
 /// Решение с экрана: проверку ведёт Rust, запись — отсоединённая команда `burnex decide` в каталоге проекта.
 async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(place) = app.pipelines.clone() else { return forward(&app, method, uri, headers, body).await };
+    let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
     if !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
@@ -438,7 +503,7 @@ async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: Hea
 /// Возобновление с экрана: проверку ведёт Rust, новый прогон создаёт отсоединённая команда `burnex resume`.
 /// Запрос о прогоне, который вёл Node, уходит Node.
 async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(place) = app.pipelines.clone() else { return forward(&app, method, uri, headers, body).await };
+    let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
     if !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
@@ -472,16 +537,16 @@ pub(crate) async fn run_launch(app: Arc<App>, place: schedule::Place, headers: H
     }
 }
 
-pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipelines: Option<schedule::Place>) -> Result<Router> {
+pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, place: Option<schedule::Place>) -> Result<Router> {
     let app = Arc::new(App {
         sandbox: Sandbox::new(kernel.clone())?,
         kernel,
-        upstream: upstream.map(|address| address.trim_end_matches('/').to_string()),
+        upstream: upstream.into(),
         // Перенаправления отдаются браузеру как есть, срока у запроса нет: поток событий живёт часами.
         client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().build().context("клиент пересылки")?,
         token: session_token()?,
         port,
-        pipelines,
+        place,
         events: events::Hub::new(events::POLL),
     });
     let kernel_routes = Router::new()
@@ -506,12 +571,13 @@ pub fn router(kernel: Arc<Kernel>, upstream: Option<String>, port: u16, pipeline
         .route("/api/run/resume", post(run_resume).fallback(forward_any))
         .fallback(forward_any)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(app.clone(), guard_pipelines))
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))
         .with_state(app))
 }
 
 /// Слушать до остановки процесса.
-pub async fn serve(listener: TcpListener, kernel: Arc<Kernel>, upstream: Option<String>, pipelines: Option<schedule::Place>) -> Result<()> {
+pub async fn serve(listener: TcpListener, kernel: Arc<Kernel>, upstream: impl Into<Upstream>, place: Option<schedule::Place>) -> Result<()> {
     let port = listener.local_addr()?.port();
-    axum::serve(listener, router(kernel, upstream, port, pipelines)?).await.context("сервер остановился")
+    axum::serve(listener, router(kernel, upstream, port, place)?).await.context("сервер остановился")
 }

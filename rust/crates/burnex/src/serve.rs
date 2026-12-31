@@ -3,17 +3,21 @@
 //! который поднимает позади себя на свободном порту.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use burnex_kernel::{Kernel, Status};
+use burnex_kernel::Kernel;
+use burnex_manifest::{INTERFACE, PIPELINES};
+use burnex_server::Upstream;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
 const DEFAULT_PORT: u16 = 7717;
 const NODE_START: Duration = Duration::from_secs(30);
+/// Как часто сервер смотрит, не отключили ли пакеты, от которых он зависит.
+const FOLLOW: Duration = Duration::from_millis(500);
 
 pub fn run(kernel: Arc<Kernel>, words: &[&str]) -> Result<i32> {
     let (mut port, mut upstream) = (DEFAULT_PORT, None);
@@ -50,47 +54,83 @@ async fn start_node(bin: &Path) -> Result<(Child, String)> {
     Ok((child, format!("http://127.0.0.1:{port}")))
 }
 
-async fn serve(kernel: Arc<Kernel>, port: u16, upstream: Option<String>) -> Result<i32> {
+/// Движок на Node позади переднего сервера: живёт, пока работает пакет пайплайнов.
+struct Engine {
+    kernel: Arc<Kernel>,
+    /// Чем поднимать движок; `None` — его адрес задан снаружи либо движка в поставке нет.
+    bin: Option<PathBuf>,
+    upstream: Upstream,
+    child: Option<Child>,
+}
+
+impl Engine {
+    /// Привести движок к состоянию пакета: поднять, остановить или заметить его падение.
+    async fn follow(&mut self) -> Result<()> {
+        let Some(bin) = &self.bin else { return Ok(()) };
+        match (&mut self.child, self.kernel.require_builtin(PIPELINES)) {
+            (None, Ok(())) => {
+                let (child, address) = start_node(bin).await?;
+                self.child = Some(child);
+                self.upstream.set(Some(address));
+            }
+            (Some(child), Ok(())) => {
+                if let Some(status) = child.try_wait()? {
+                    bail!("движок на Node остановился: {status}");
+                }
+            }
+            (Some(_), Err(_)) => self.stop().await,
+            (None, Err(_)) => {}
+        }
+        Ok(())
+    }
+
+    /// Остановить движок. Начатые прогоны — отдельные процессы, их это не касается.
+    async fn stop(&mut self) {
+        self.upstream.set(None);
+        if let Some(mut child) = self.child.take() {
+            child.kill().await.ok();
+        }
+    }
+
+    /// Следить за пакетами, пока интерфейс не отключат.
+    async fn supervise(&mut self) -> Result<i32> {
+        loop {
+            tokio::time::sleep(FOLLOW).await;
+            if let Err(reason) = self.kernel.require_builtin(INTERFACE) {
+                println!("сервер остановлен: {reason:#}");
+                return Ok(0);
+            }
+            self.follow().await?;
+        }
+    }
+}
+
+async fn serve(kernel: Arc<Kernel>, port: u16, address: Option<String>) -> Result<i32> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await.with_context(|| format!("порт {port} занят. Остановить прежний демон: burnex down"))?;
     let port = listener.local_addr()?.port();
 
-    let pipelines = kernel.snapshot()?.entries.get("pipelines").is_some_and(|entry| entry.status == Status::Active);
-    let node_bin = std::env::var_os("BURNEX_NODE_BIN");
-    // Экраны пайплайнов, которые строит Rust: нужен корень поставки движка рядом с его `bin.js`.
-    let place = node_bin.as_deref().filter(|_| pipelines).and_then(|bin| crate::checks::engine_root(Some(Path::new(bin)))).map(|engine_root| burnex_server::schedule::Place {
+    let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
+    // Страница и экраны, которые строит Rust: нужен корень поставки движка рядом с его `bin.js`.
+    let place = crate::checks::engine_root(node_bin.as_deref()).map(|engine_root| burnex_server::schedule::Place {
         burnex_home: kernel.paths.home.clone(),
-        user_home: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default(),
+        user_home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
         engine_root,
     });
-    let (mut node, upstream) = match (upstream, node_bin) {
-        (Some(address), _) => (None, Some(address)),
-        (None, Some(bin)) if pipelines => {
-            let (child, address) = start_node(Path::new(&bin)).await?;
-            (Some(child), Some(address))
-        }
-        _ => (None, None),
-    };
+    let mut engine = Engine { kernel: kernel.clone(), bin: node_bin.filter(|_| address.is_none()), upstream: Upstream::from(address), child: None };
+    engine.follow().await?;
     println!("интерфейс: http://127.0.0.1:{port}");
-    if upstream.is_none() {
+    if engine.upstream.get().is_none() {
         println!("движок пайплайнов не запущен: работают только маршруты ядра и пакетов");
     }
 
-    let server = burnex_server::serve(listener, kernel, upstream, place);
-    let node_exit = async {
-        match &mut node {
-            Some(child) => child.wait().await,
-            None => std::future::pending().await,
-        }
-    };
+    let server = burnex_server::serve(listener, kernel, engine.upstream.clone(), place);
     let outcome = tokio::select! {
         outcome = server => outcome.map(|()| 0),
-        status = node_exit => status.map_err(Into::into).and_then(|status| bail!("движок на Node остановился: {status}")),
+        outcome = engine.supervise() => outcome,
         _ = stop_signal() => Ok(0),
     };
     // Движок позади не должен пережить передний сервер: порт интерфейса уже никто не держит.
-    if let Some(mut child) = node {
-        child.kill().await.ok();
-    }
+    engine.stop().await;
     outcome
 }
 

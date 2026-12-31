@@ -177,11 +177,20 @@ pub(crate) const PATHS: &[&str] = &[
     "/api/pipelines/agents", "/api/review-strategies", "/api/discussion-strategies",
 ];
 
+/// Таблица адресов и состав экранов при отключённых пайплайнах; остальные модели прежние.
+fn model_without_pipelines(method: &Method, path: &str) -> Option<Model> {
+    match (method.as_str(), path) {
+        ("GET", "/api/routes") => Some(|call| worded(burnex_shellviews::routes::without_pipelines(&call.roots))),
+        ("GET", "/api/screens") => Some(|_| Ok(burnex_shellviews::screens::without_pipelines())),
+        _ => model_of(method, path),
+    }
+}
+
 pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    if let (Some(place), true) = (app.pipelines.clone(), method == Method::POST && uri.path() == "/api/run") {
+    if let (Some(place), true) = (app.place.clone(), method == Method::POST && uri.path() == "/api/run") {
         return crate::run_launch(app, place, headers, body).await;
     }
-    let (Some(place), Some(model)) = (app.pipelines.clone(), model_of(&method, uri.path())) else { return forward(&app, method, uri, headers, body).await };
+    let (Some(place), Some(model)) = (app.place.clone(), if app.pipelines().is_ok() { model_of(&method, uri.path()) } else { model_without_pipelines(&method, uri.path()) }) else { return forward(&app, method, uri, headers, body).await };
     if method != Method::GET && !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
