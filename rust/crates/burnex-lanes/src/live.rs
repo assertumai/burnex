@@ -70,8 +70,18 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Один ли это путь на диске: каталог на пути к цели бывает ссылкой, которая ведёт в каталог источника.
+fn same_place(from: &Path, to: &Path) -> bool {
+    let parent = |path: &Path| path.parent().and_then(|dir| fs::canonicalize(dir).ok());
+    parent(to).is_some_and(|dir| parent(from) == Some(dir)) && from.file_name() == to.file_name()
+}
+
 /// Заменить `to` копией `from`; нет источника — нет и цели.
 fn copy_path(from: &Path, to: &Path) -> Result<()> {
+    // Замена начинается с удаления цели: у общего пути она стёрла бы сам источник.
+    if same_place(from, to) {
+        return Ok(());
+    }
     remove(to);
     if !from.exists() {
         return Ok(());
@@ -123,4 +133,32 @@ pub fn writeback_live_files(source_root: &Path, workspace_root: &Path, live_file
         copy_path(&workspace_root.join(&live.path), &source_root.join(&live.path))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_path_behind_a_link_is_not_erased() {
+        let work = tempfile::tempdir().unwrap();
+        let (source, tree, shared) = (work.path().join("source"), work.path().join("tree"), work.path().join("shared"));
+        for dir in [&source, &tree, &shared] {
+            fs::create_dir(dir).unwrap();
+        }
+        // Ссылка на каталог лежит в git, поэтому она есть и в проекте, и в рабочем дереве.
+        for root in [&source, &tree] {
+            std::os::unix::fs::symlink(&shared, root.join("notes")).unwrap();
+        }
+        fs::write(shared.join("plan.md"), "план").unwrap();
+        fs::write(source.join("own.md"), "своё").unwrap();
+        let live = ["notes/plan.md", "own.md"].map(|path| LiveFile { path: path.to_string(), writeback: "always".to_string(), commit_on_success: false });
+        let snapshot = sync_live_files(&source, &tree, &live).unwrap();
+        assert_eq!(fs::read_to_string(shared.join("plan.md")).unwrap(), "план");
+        assert_eq!(fs::read_to_string(tree.join("own.md")).unwrap(), "своё");
+        fs::write(tree.join("own.md"), "новое").unwrap();
+        writeback_live_files(&source, &tree, &live.iter().collect::<Vec<_>>(), &snapshot).unwrap();
+        assert_eq!(fs::read_to_string(shared.join("plan.md")).unwrap(), "план");
+        assert_eq!(fs::read_to_string(source.join("own.md")).unwrap(), "новое");
+    }
 }

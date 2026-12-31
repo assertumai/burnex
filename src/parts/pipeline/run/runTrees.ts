@@ -22,6 +22,7 @@ import {
 import {
   assertDirFree,
   dirOwners,
+  takenByLive,
   discardTreeDir,
   inside,
   openTreeDir,
@@ -434,12 +435,13 @@ export class RunTrees {
   /**
    * Годится ли каталог исходного прогона для перенятия: он цел, в режиме
    * `worktree` он и его части — вершины собственных рабочих деревьев (иначе
-   * `git reset` ушёл бы в объемлющий репозиторий), а каталог по своему пути не
-   * достался с тех пор другому прогону.
+   * `git reset` ушёл бы в объемлющий репозиторий), в нём не работает другой
+   * идущий прогон, а каталог по своему пути не достался с тех пор другому.
    */
   private adoptable(mode: 'worktree' | 'copy', tree: TreeDir): boolean {
     const source = this.options.resume?.source.paths.dir;
     if (source === undefined || !existsSync(tree.dir)) return false;
+    if (takenByLive(tree.dir, source, this.options.journal.paths.dir)) return false;
     const roots = [tree.dir, ...(tree.nested ?? []).map((part) => join(tree.dir, part.dir))];
     if (mode === 'worktree' && !roots.every(isOwnWorktreeRoot)) return false;
     if (inside(tree.dir, source)) return true;

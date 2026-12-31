@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -248,7 +249,8 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
         words.extend(lines(Some(resume)));
         words.push(first.file_name().unwrap().to_string_lossy().into_owned());
         output = stage.call(&words, None);
-        run = stage.runs().into_iter().find(|dir| *dir != first);
+        // Чужой прогон, который сценарий подложил между заходами, событий не ведёт.
+        run = stage.runs().into_iter().find(|dir| *dir != first && dir.join("events.ndjson").exists());
         source = Some(first);
     }
 
@@ -279,6 +281,10 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
             remarks.extend(expected.events.iter().filter(|pattern| !events.iter().any(|event| matches(event, pattern))).map(|pattern| format!("в журнале нет события {pattern}")));
             remarks.extend(expected.absent.iter().filter(|pattern| events.iter().any(|event| matches(event, pattern))).map(|pattern| format!("в журнале есть лишнее событие {pattern}")));
             collect(run, run, "", &norm, &mut snapshot);
+            // Журнал хранит вывод и запросы: Rust не открывает его никому. Node часть файлов заводит с правами по умолчанию.
+            if executor.name == "rust" {
+                remarks.extend(open_to_others(run, run).into_iter().map(|path| format!("журнал открыт посторонним: {path}")));
+            }
             ungroup(scenario, "", &mut snapshot);
         }
     }
@@ -300,10 +306,26 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
     }
     collect_project(&stage.project, &stage.project, &norm, &mut snapshot);
     if scenario.join("git").exists() {
-        let mut command = Command::new("git");
-        command.args(["status", "--porcelain", "--untracked-files=all"]);
-        stage.clean(&mut command);
-        snapshot.insert("git status".to_string(), json!(String::from_utf8_lossy(&command.output().unwrap().stdout)));
+        let mut repos = vec![stage.project.clone()];
+        nested_repos(&scenario.join(""), &mut repos);
+        for repo in repos.iter().map(|repo| repo.strip_prefix(scenario).map_or(repo.clone(), |relative| stage.project.join(relative))) {
+            let git = |args: &[&str]| {
+                let mut command = Command::new("git");
+                command.args(args);
+                stage.clean(&mut command);
+                norm.text(&String::from_utf8_lossy(&command.current_dir(&repo).output().unwrap().stdout))
+            };
+            // Хеш коммита несёт время, поэтому сверяются дерево и заголовок; у рабочих деревьев — путь и ветка.
+            let mut worktrees: Vec<String> = git(&["worktree", "list", "--porcelain"]).trim().split("\n\n").map(|entry| entry.lines().filter(|line| !line.starts_with("HEAD ")).collect::<Vec<_>>().join("; ")).collect();
+            worktrees.sort();
+            let state = json!({
+                "status": git(&["status", "--porcelain", "--untracked-files=all"]),
+                "head": [git(&["rev-parse", "--abbrev-ref", "HEAD"]), git(&["log", "--format=%T %s"])],
+                "refs": git(&["for-each-ref", "--format=%(refname) %(tree) %(contents:subject)"]),
+                "worktrees": worktrees,
+            });
+            snapshot.insert(format!("git {}", norm.text(&repo.to_string_lossy())), state);
+        }
     }
     snapshot.insert("usage.sqlite".to_string(), by_content(norm.value(ledger(&stage.home.join(".burnex/runs/usage.sqlite")), true)));
     Outcome { snapshot, remarks }
@@ -584,6 +606,33 @@ fn collect(run_dir: &Path, dir: &Path, prefix: &str, norm: &Normalizer, snapshot
     }
 }
 
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Каталоги и файлы журнала, доступные кому-то, кроме владельца. То, что кладут сами шаги, не в счёт.
+fn open_to_others(run_dir: &Path, dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).filter(|path| !path.is_symlink()) {
+        let relative = path.strip_prefix(run_dir).unwrap().to_string_lossy().into_owned();
+        if ["workspace", "artifacts", "scratch", "anchors", "engine"].iter().any(|own| relative.split('/').any(|part| part == *own)) {
+            continue;
+        }
+        // Данные шага, файлы подставного агента и то, что шаги положили в корень каталога прогона.
+        let foreign = is_user_data(&relative) || relative.contains("/stub-") || dir == run_dir && !["jobs", "decisions"].contains(&&*relative) && !relative.contains('.');
+        if foreign || dir == run_dir && relative.ends_with(".md") {
+            continue;
+        }
+        if mode_of(&path) & 0o077 != 0 {
+            found.push(relative);
+        }
+        if path.is_dir() {
+            found.extend(open_to_others(run_dir, &path));
+        }
+    }
+    found
+}
+
 /// Файлы рабочего дерева после прогона: содержимое, у ссылки — её цель.
 fn collect_project(base: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BTreeMap<String, Value>) {
     for entry in fs::read_dir(dir).unwrap().flatten() {
@@ -597,6 +646,7 @@ fn collect_project(base: &Path, dir: &Path, norm: &Normalizer, snapshot: &mut BT
         } else if path.is_dir() {
             collect_project(base, &path, norm, snapshot);
         } else {
+            snapshot.insert(format!("права {relative}"), json!(format!("{:o}", mode_of(&path))));
             snapshot.insert(relative, json!(mask_resets(&norm.text(&String::from_utf8_lossy(&fs::read(&path).unwrap())))));
         }
     }

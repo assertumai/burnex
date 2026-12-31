@@ -233,7 +233,7 @@ pub(crate) fn check_dir_owner(dir: &Path, run_dir: &Path) -> Result<()> {
         return Ok(());
     }
     let owners = dir_owners(dir, run_dir);
-    if let Some(live) = owners.iter().find(|run| run.as_path() != run_dir && burnex_journal::Run::read(burnex_journal::RunPaths { dir: run.to_path_buf() }).is_ok_and(|run| burnex_journal::alive::is_run_alive(&run))) {
+    if let Some(live) = owners.iter().find(|run| run.as_path() != run_dir && live_run(run).is_some()) {
         bail!("каталог {} занят идущим прогоном {}", dir.display(), burnex_journal::short_run_id(&live.file_name().unwrap_or_default().to_string_lossy()));
     }
     if owners.is_empty() {
@@ -242,13 +242,34 @@ pub(crate) fn check_dir_owner(dir: &Path, run_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Записи прогона, если он ещё идёт.
+fn live_run(dir: &Path) -> Option<burnex_journal::Run> {
+    burnex_journal::Run::read(burnex_journal::RunPaths { dir: dir.to_path_buf() }).ok().filter(burnex_journal::alive::is_run_alive)
+}
+
+/// Занят ли каталог дерева исходного прогона другим идущим: тот либо записал в нём работу, либо сам
+/// продолжает этот источник — такой мог уже перенять каталог, а запись работы появляется позже.
+pub(crate) fn taken_by_live(dir: &Path, source: &Path, run_dir: &Path) -> bool {
+    let source_id = source.file_name().map(|name| name.to_string_lossy());
+    project_runs(source).filter(|run| run != run_dir && run != source).any(|run| {
+        live_run(&run).is_some_and(|live| live.manifest.and_then(|manifest| manifest.resumed_from).as_deref() == source_id.as_deref() || works_in(&run, dir))
+    })
+}
+
+/// Каталоги прогонов проекта, которому принадлежит `run_dir`.
+fn project_runs(run_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    run_dir.parent().and_then(|runs| fs::read_dir(runs).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !path.is_symlink())
+}
+
+/// Шла ли в каталоге `dir` хотя бы одна работа прогона.
+fn works_in(run: &Path, dir: &Path) -> bool {
+    let status: serde_json::Value = fs::read(run.join("status.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    status["jobs"].as_array().into_iter().flatten().any(|job| job["workspace"]["mode"] != "cwd" && job["workspace"]["path"].as_str().is_some_and(|path| Path::new(path) == dir))
+}
+
 /// Прогоны проекта, чьи работы шли в каталоге `dir`, новейшие первыми.
 pub(crate) fn dir_owners(dir: &Path, run_dir: &Path) -> Vec<PathBuf> {
-    let named = |run: &Path| {
-        let status: serde_json::Value = fs::read(run.join("status.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        status["jobs"].as_array().into_iter().flatten().any(|job| job["workspace"]["mode"] != "cwd" && job["workspace"]["path"].as_str().is_some_and(|path| Path::new(path) == dir))
-    };
-    let mut owners: Vec<PathBuf> = run_dir.parent().and_then(|runs| fs::read_dir(runs).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !path.is_symlink() && named(path)).collect();
+    let mut owners: Vec<PathBuf> = project_runs(run_dir).filter(|run| works_in(run, dir)).collect();
     owners.sort();
     owners.reverse();
     owners

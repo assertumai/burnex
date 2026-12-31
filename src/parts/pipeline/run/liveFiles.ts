@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 import { BurnexError } from '../../../kernel/errors.js';
 import type { LiveFile } from '../document/model.js';
@@ -32,7 +32,15 @@ function fingerprint(path: string): string {
   return hash.digest('hex');
 }
 
+/** Один ли это путь на диске: каталог на пути к цели бывает ссылкой, которая ведёт в каталог источника. */
+function samePlace(from: string, to: string): boolean {
+  const [source, target] = [dirname(from), dirname(to)];
+  return basename(from) === basename(to) && existsSync(source) && existsSync(target) && realpathSync(source) === realpathSync(target);
+}
+
 function copyPath(from: string, to: string): void {
+  // Замена начинается с удаления цели: у общего пути она стёрла бы сам источник.
+  if (samePlace(from, to)) return;
   rmSync(to, { recursive: true, force: true });
   if (!existsSync(from)) return;
   mkdirSync(dirname(to), { recursive: true, mode: 0o700 });

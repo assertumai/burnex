@@ -173,23 +173,48 @@ function copyVisible(from: string, to: string, kept: ReadonlySet<string> = new S
 
 /** Прогоны проекта, чьи работы шли в каталоге `dir`, новейшие первыми. */
 export function dirOwners(dir: string, runDir: string): string[] {
-  const root = dirname(runDir);
-  const names = (run: string): boolean => {
-    try {
-      const status = JSON.parse(readFileSync(join(run, 'status.json'), 'utf8')) as {
-        readonly jobs?: readonly { readonly workspace?: { readonly mode: string; readonly path: string } }[];
-      };
-      return (status.jobs ?? []).some((job) => job.workspace?.path === dir && job.workspace.mode !== 'cwd');
-    } catch {
-      return false;
-    }
-  };
-  return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(root, entry.name))
-    .filter(names)
+  return projectRuns(runDir)
+    .filter((run) => worksIn(run, dir))
     .sort()
     .reverse();
+}
+
+/** Каталоги прогонов проекта, которому принадлежит `runDir`. */
+function projectRuns(runDir: string): string[] {
+  const root = dirname(runDir);
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(root, entry.name));
+}
+
+/** Шла ли в каталоге `dir` хотя бы одна работа прогона. */
+function worksIn(run: string, dir: string): boolean {
+  try {
+    const status = JSON.parse(readFileSync(join(run, 'status.json'), 'utf8')) as {
+      readonly jobs?: readonly { readonly workspace?: { readonly mode: string; readonly path: string } }[];
+    };
+    return (status.jobs ?? []).some((job) => job.workspace?.path === dir && job.workspace.mode !== 'cwd');
+  } catch {
+    return false;
+  }
+}
+
+function isLiveRun(run: string): boolean {
+  const root = dirname(run);
+  return isRunAlive(runPaths(dirname(root), basename(root), basename(run)));
+}
+
+/**
+ * Занят ли каталог дерева исходного прогона другим идущим: тот либо записал в
+ * нём работу, либо сам продолжает этот источник — такой мог уже перенять
+ * каталог, а запись работы появляется позже.
+ */
+export function takenByLive(dir: string, source: string, runDir: string): boolean {
+  return projectRuns(source).some((run) => {
+    if (run === runDir || run === source || !isLiveRun(run)) return false;
+    const manifest = JSON.parse(readFileSync(join(run, 'run.json'), 'utf8')) as { readonly resumed_from?: string };
+    return manifest.resumed_from === basename(source) || worksIn(run, dir);
+  });
 }
 
 /** Лежит ли путь внутри каталога (или это он сам). */
@@ -205,9 +230,8 @@ export function inside(path: string, dir: string): boolean {
  */
 export function assertDirFree(dir: string, runDir: string): void {
   if (!existsSync(dir) || inside(dir, runDir)) return;
-  const root = dirname(runDir);
   const owners = dirOwners(dir, runDir);
-  const live = owners.find((run) => run !== runDir && isRunAlive(runPaths(dirname(root), basename(root), basename(run))));
+  const live = owners.find((run) => run !== runDir && isLiveRun(run));
   if (live !== undefined) throw new BurnexError(`каталог ${dir} занят идущим прогоном ${shortRunId(basename(live))}`);
   if (owners.length === 0) {
     throw new BurnexError(

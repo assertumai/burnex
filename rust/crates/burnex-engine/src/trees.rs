@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::anchor::{Anchor, Anchorer, Kind, is_own_worktree_root};
 use crate::resume::Plan;
-use crate::workspace::{OpenTree, Part, Seed, check_dir_owner, dir_owners, discard_tree_dir, open_tree_dir, reset_to_initial, tree_dir_path};
+use crate::workspace::{OpenTree, Part, Seed, check_dir_owner, dir_owners, discard_tree_dir, open_tree_dir, reset_to_initial, taken_by_live, tree_dir_path};
 
 const OWN_TREE: &str = "own";
 const DEFAULT_TREE: &str = "main";
@@ -141,11 +141,12 @@ pub(crate) struct RunTrees {
 }
 
 /// Годится ли каталог исходного прогона для перенятия: он цел, в режиме `worktree` он и его части — вершины
-/// собственных рабочих деревьев (иначе `git reset` ушёл бы в объемлющий репозиторий), а каталог по своему
-/// пути не достался с тех пор другому прогону.
+/// собственных рабочих деревьев (иначе `git reset` ушёл бы в объемлющий репозиторий), в нём не работает
+/// другой идущий прогон, а каталог по своему пути не достался с тех пор другому.
 fn adoptable(context: &TreeContext, mode: &str, dir: &Path, parts: &[Part]) -> bool {
     let Some(source) = context.resume.map(|plan| plan.source_dir.as_path()) else { return false };
     dir.exists()
+        && !taken_by_live(dir, source, context.run_dir)
         && (mode != "worktree" || is_own_worktree_root(dir) && parts.iter().all(|(part, _)| is_own_worktree_root(&dir.join(part))))
         && (dir.starts_with(source) || dir_owners(dir, source).into_iter().find(|run| run != context.run_dir).is_some_and(|run| run == source))
 }

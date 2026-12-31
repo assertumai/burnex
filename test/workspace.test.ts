@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -13,6 +13,7 @@ import { resolveSeedSource, treeDiagnostics, type CompletedJob } from '../src/pa
 import { runPipeline, type RunResult } from '../src/parts/pipeline/run/runner.js';
 import { BurnexError } from '../src/kernel/errors.js';
 import { applyRun } from '../src/parts/pipeline/run/apply.js';
+import { syncLiveFiles } from '../src/parts/pipeline/run/liveFiles.js';
 import { HaltCause } from '../src/parts/pipeline/run/halt.js';
 import { openTreeDir, treeDirPath } from '../src/parts/pipeline/run/workspace.js';
 import type { Job } from '../src/parts/pipeline/document/model.js';
@@ -2549,5 +2550,17 @@ describe('workspace-modes: состав вложенных репозитори�
 
     const result = await run(project);
     assert.equal(result.status, 'success');
+  });
+});
+
+describe('live_files: общий путь за ссылкой', () => {
+  it('файл в каталоге, на который ведёт сохранённая в git ссылка, не стирается', () => {
+    const root = tempDir('live-link-');
+    for (const dir of ['source', 'tree', 'shared']) mkdirSync(join(root, dir));
+    for (const dir of ['source', 'tree']) symlinkSync(join(root, 'shared'), join(root, dir, 'notes'));
+    writeFileSync(join(root, 'shared/plan.md'), 'план');
+    const live = [{ path: 'notes/plan.md', writeback: 'always', commitOnSuccess: false }] as never;
+    syncLiveFiles(join(root, 'source'), join(root, 'tree'), live);
+    assert.equal(readFileSync(join(root, 'shared/plan.md'), 'utf8'), 'план');
   });
 });
