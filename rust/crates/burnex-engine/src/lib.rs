@@ -108,6 +108,9 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if let Some(what) = secrets::unsupported(pipeline, config) {
         return Some(what);
     }
+    if let Some(what) = burnex_document::uses::foreign_schema(pipeline) {
+        return Some(what);
+    }
     // Ожидание сброса окна у участников шагов `review` и `discuss` исполнитель не ведёт.
     let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.on_exceed == "wait");
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));

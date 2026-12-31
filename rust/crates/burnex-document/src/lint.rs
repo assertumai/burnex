@@ -276,6 +276,7 @@ pub fn describe_script_unresolved(unresolved: &ScriptUnresolved, uses: Option<&U
         },
         ScriptUnresolved::StepNotFound { name, searched, broken } => format!("Переиспользуемый шаг {name} не найден ни в одном слое. Искали: {}{}", searched.join(", "), describe_broken(broken)),
         ScriptUnresolved::ManifestInvalid { name, manifest_path, detail } => format!("Манифест шага {name} ({manifest_path}) некорректен: {detail}"),
+        ScriptUnresolved::ParamsForeign { name, manifest_path, detail } => format!("Параметры шага {name} ({manifest_path}) проверит только движок на Node: {detail}"),
         ScriptUnresolved::NameMismatch { name, manifest_name, manifest_path } => format!("Манифест {manifest_path} объявляет name: {manifest_name}, а каталог шага называется {name}"),
         ScriptUnresolved::StepFileMissing { name, manifest_path, expected_path } => format!("Шаг {name}: файл {expected_path} не найден (манифест {manifest_path})"),
         ScriptUnresolved::ParamsInvalid { name, manifest_path, detail } => format!("Шаг {name}: параметры не проходят манифест {manifest_path} — {detail}"),
@@ -1226,6 +1227,7 @@ impl<'a> Lint<'a> {
             }
             // Проверку называет только предикат: шаг её не разрешает.
             ScriptUnresolved::CheckUnavailable { .. } => own(describe_script_unresolved(unresolved, None), "expect"),
+            ScriptUnresolved::ParamsForeign { name, manifest_path, detail } => own(format!("Шаг {address}: параметры шага {name} проверит только движок на Node"), "uses").hint(format!("{manifest_path}: {detail}")),
             ScriptUnresolved::ManifestInvalid { name, manifest_path, detail } => own(format!("Шаг {address}: манифест шага {name} некорректен"), "uses").hint(format!("{manifest_path}: {detail}")),
             ScriptUnresolved::NameMismatch { name, manifest_name, manifest_path } => own(format!("Шаг {address}: манифест объявляет name: {manifest_name}, а каталог называется {name}"), "uses").hint(manifest_path),
             ScriptUnresolved::StepFileMissing { name, manifest_path, expected_path } => own(format!("Шаг {address}: файл шага {name} не найден"), "uses").hint(format!("Ожидался {expected_path} (манифест {manifest_path})")),

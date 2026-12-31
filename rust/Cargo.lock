@@ -206,6 +206,7 @@ dependencies = [
  "burnex-manifest",
  "indexmap",
  "jiff",
+ "regress",
  "serde",
  "serde_json",
  "sha2",

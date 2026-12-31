@@ -11,8 +11,8 @@ use crate::registry::{Kernel, find};
 
 /// Откуда взять токен нового подключения.
 pub enum TokenInput {
-    /// Оставить как есть; у нового подключения — без токена.
-    Keep,
+    /// Без токена. Прежний токен того же сервиса на одобряемые адреса не уходит: они могут быть новыми.
+    None,
     /// Переменная окружения: там, где хранилища ОС нет.
     Env(String),
     /// Запись хранилища, которую пользователь создал сам. Ядро её только читает.
@@ -55,7 +55,7 @@ impl Kernel {
 
         let mut previous_secret = None;
         let source = match &token {
-            TokenInput::Keep => existing.as_ref().and_then(|connection| connection.token.clone()),
+            TokenInput::None => None,
             TokenInput::Env(variable) => Some(TokenSource::Env(variable.clone())),
             TokenInput::Existing { service, account } => {
                 let found = self.net.store.read(service, account)?.is_some();
@@ -71,6 +71,8 @@ impl Kernel {
         };
         self.forget_tokens();
 
+        // Токен, который положило ядро, больше никому не нужен, если подключение его не берёт.
+        let orphaned = source.as_ref() != Some(&own) && existing.as_ref().is_some_and(|connection| connection.token.as_ref() == Some(&own));
         let mut packages = existing.map(|connection| connection.packages).unwrap_or_default();
         if !packages.contains(&key) {
             packages.push(key);
@@ -95,6 +97,11 @@ impl Kernel {
             }
             self.forget_tokens();
             return Err(error);
+        }
+        if let TokenSource::Keychain { service, account } = own
+            && orphaned
+        {
+            self.net.store.delete(&service, &account).context("подключение сохранено, но прежний токен из хранилища не удалён")?;
         }
         Ok(name)
     }
@@ -253,17 +260,36 @@ mod tests {
         assert!(bench.kernel.connections().unwrap().connections.contains_key("github"));
     }
 
+    /// «Без токена» значит без токена: прежний не уходит ни на прежние, ни на новые адреса интеграции.
+    #[tokio::test]
+    async fn connecting_without_a_token_does_not_send_the_previous_one() {
+        let bench = bench(&[200, 200, 401]);
+        let dir = bench.home.path().join("packages/gh");
+        bench.kernel.connect("gh", secret("прежний"), true).await.unwrap();
+        std::fs::write(dir.join("integration.yml"), "service: github\nhosts: [example.org]\ncheck: https://example.org/me\n").unwrap();
+        bench.kernel.connect("gh", TokenInput::None, true).await.unwrap();
+        assert_eq!(bench.mock.requests()[1].url, "https://example.org/me");
+        assert_eq!(authorization(&bench, 1), "", "прежний токен ушёл на новый адрес");
+        assert_eq!(bench.kernel.connections().unwrap().connections["github"].token, None);
+        assert_eq!(stored(&bench), None, "ненужный токен убран из хранилища");
+
+        // Неудачная попытка прежнего токена не трогает.
+        bench.kernel.connect("gh", secret("новый"), false).await.unwrap();
+        assert!(bench.kernel.connect("gh", TokenInput::None, true).await.is_err());
+        assert_eq!(stored(&bench).as_deref(), Some("новый"));
+    }
+
     #[tokio::test]
     async fn new_host_in_integration_stops_the_connection_until_consent() {
         let bench = bench(&[200, 200]);
         let dir = bench.home.path().join("packages/gh");
-        bench.kernel.connect("gh", TokenInput::Keep, false).await.unwrap();
+        bench.kernel.connect("gh", TokenInput::None, false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
 
         std::fs::write(dir.join("integration.yml"), "service: github\nhosts: [api.github.com, uploads.github.com]\n").unwrap();
         let error = fetch(&bench, &dir).await.unwrap_err();
         assert_eq!(error, "пакет просит новые адреса: uploads.github.com. Одобрить: burnex connection add gh");
-        bench.kernel.connect("gh", TokenInput::Keep, false).await.unwrap();
+        bench.kernel.connect("gh", TokenInput::None, false).await.unwrap();
         fetch(&bench, &dir).await.unwrap();
     }
 
@@ -309,7 +335,7 @@ mod tests {
         bench.kernel.connect("gh", secret("первый"), false).await.unwrap();
         assert!(inside.fetch(&caller, "github", request()).await.is_err());
         assert!(bench.mock.requests().is_empty(), "отказ до сети");
-        inside.connect("gh", TokenInput::Keep, false).await.unwrap();
+        inside.connect("gh", TokenInput::None, false).await.unwrap();
         assert!(inside.fetch(&caller, "github", request()).await.is_ok());
     }
 }

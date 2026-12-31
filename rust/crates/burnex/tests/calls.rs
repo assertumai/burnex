@@ -83,3 +83,39 @@ fn a_call_handed_to_node_keeps_its_process() {
     assert_eq!(recorded, Some(u64::from(child.id())));
     assert_eq!(bed.document("status.json").unwrap()["status"], "canceled");
 }
+
+/// Схему со словом, которого исполнитель не знает, проверяет движок: ни прогон, ни `lint` не проходят молча.
+#[test]
+fn a_schema_out_of_reach_goes_to_node() {
+    let bed = Bed::new("true");
+    let write = |name: &str, text: String| {
+        let path = bed.project().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let pipeline = |step: Value| serde_json::json!({ "version": 1, "kind": "pipeline", "name": "one", "jobs": { "only": { "steps": [step] } } }).to_string();
+    write("answer.json", serde_json::json!({ "$ref": "#/$defs/verdict", "$defs": { "verdict": { "const": "approved" } } }).to_string());
+    write("answer.yml", pipeline(serde_json::json!({ "id": "step", "run": "echo '\"rejected\"'", "output_schema": "./answer.json", "expect": [{ "schema": "./answer.json" }] })));
+    write(".burnex/steps/greet/step.yml", serde_json::json!({ "version": 1, "kind": "step", "name": "greet", "description": "Привет", "file": "greet.sh", "params": { "type": "object", "properties": { "who": { "type": "object", "minProperties": 1 } } } }).to_string());
+    write(".burnex/steps/greet/greet.sh", "true\n".to_string());
+    write("params.yml", pipeline(serde_json::json!({ "id": "step", "uses": "greet", "with": { "who": {} } })));
+
+    let call = |executor: &str, words: &[&str]| {
+        let output = bed.burnex(executor).args(words).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    // Исполнитель назван явно — отказ до начала прогона.
+    for file in ["answer.yml", "params.yml"] {
+        let (code, printed) = call("rust", &["run", file]);
+        assert!(code == Some(2) && printed.contains("пока не умеет"), "{file}: {printed}");
+    }
+    assert!(bed.document("run.json").is_none());
+    // По умолчанию прогон ведёт движок, и негодное значение не проходит.
+    assert_eq!(call("", &["run", "answer.yml"]).0, Some(1));
+    assert_eq!(bed.document("status.json").unwrap()["status"], "failed");
+    assert!(bed.document("run.json").unwrap().get("executor").is_none_or(|executor| executor != "rust"));
+    for words in [&["lint", "params.yml"][..], &["run", "params.yml", "--dry-run"]] {
+        let (code, printed) = call("", words);
+        assert!(code == Some(2) && printed.contains("fewer than 1 properties"), "{words:?}: {printed}");
+    }
+}

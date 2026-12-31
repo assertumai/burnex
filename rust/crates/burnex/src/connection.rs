@@ -80,7 +80,7 @@ async fn add(kernel: &Kernel, package: &str, flags: &[&str]) -> Result<i32> {
         match *flag {
             "--yes" => yes = true,
             "--no-check" => check = false,
-            "--no-token" => input = Some(TokenInput::Keep),
+            "--no-token" => input = Some(TokenInput::None),
             "--token-stdin" => {
                 let mut text = String::new();
                 std::io::stdin().read_to_string(&mut text)?;

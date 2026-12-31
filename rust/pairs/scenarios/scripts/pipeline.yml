@@ -55,6 +55,12 @@ jobs:
       - id: text
         run: echo hello
         output_schema: ./schemas/pick.json
+  wrong-pattern:
+    steps:
+      - id: verdict
+        run: 'echo "{\"verdict\": \"rejected\", \"why\": null}"'
+        output_schema: ./schemas/verdict.json
+        expect: [{ schema: ./schemas/verdict.json }]
   late-missing:
     needs: [broken]
     on: always

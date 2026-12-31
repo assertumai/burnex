@@ -2,13 +2,13 @@
 //! и схемой полей вида шага. Замечания звучат как у ajv, которым их проверяет
 //! нынешний движок: порядок ключевых слов и тексты те же.
 //!
-//! Перенесено то, чем пользуются манифесты: виды значений, перечни, границы
-//! чисел, строк и списков, поля объекта, объединения. Шаблон строки, который
-//! не разобран в `schema::pattern_matches`, считается выполненным.
+//! Перенесено то, чем пользуются схемы шагов: виды значений, перечни, границы
+//! чисел, строк и списков, поля объекта, объединения, `if`. Схему с остальными
+//! словами называет `unsupported`: такой прогон ведёт движок на Node. `validate`
+//! её не пропускает — непроверенное значение годным не считается.
 
+use regress::Regex;
 use serde_json::{Map, Value};
-
-use crate::schema::pattern_matches;
 
 /// Замечание проверки: путь к значению (`/a/0`, корень — пустая строка) и текст.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +115,7 @@ fn general(rules: &Map<String, Value>, value: &Value, path: &str, out: &mut Vec<
     if rules.get("enum").and_then(Value::as_array).is_some_and(|options| !options.iter().any(|option| same(option, value))) {
         note("must be equal to one of the allowed values");
     }
-    if rules.get("not").is_some_and(|inner| validate(inner, value).is_empty()) {
+    if rules.get("not").is_some_and(|inner| at(inner, value, path).is_empty()) {
         note("must NOT be valid");
     }
     if let Some(options) = rules.get("anyOf").and_then(Value::as_array) {
@@ -134,6 +134,14 @@ fn general(rules: &Map<String, Value>, value: &Value, path: &str, out: &mut Vec<
     }
     for option in rules.get("allOf").and_then(Value::as_array).into_iter().flatten() {
         check(option, value, path, out);
+    }
+    if let Some(condition) = rules.get("if") {
+        let branch = if at(condition, value, path).is_empty() { "then" } else { "else" };
+        let remarks = rules.get(branch).map(|inner| at(inner, value, path)).unwrap_or_default();
+        if !remarks.is_empty() {
+            out.extend(remarks);
+            out.push(Remark { path: path.to_string(), message: format!("must match \"{branch}\" schema") });
+        }
     }
 }
 
@@ -162,7 +170,7 @@ fn typed(group: &str, rules: &Map<String, Value>, value: &Value, path: &str, out
             if let Some(bound) = limit("minLength").filter(|bound| length < bound.as_f64().unwrap_or(0.0)) {
                 note(format!("must NOT have fewer than {} characters", shown(bound)));
             }
-            if let Some(pattern) = rules.get("pattern").and_then(Value::as_str).filter(|pattern| pattern_matches(pattern, text) == Some(false)) {
+            if let Some(pattern) = rules.get("pattern").and_then(Value::as_str).filter(|pattern| compile(pattern).is_none_or(|regex| regex.find(text).is_none())) {
                 note(format!("must match pattern \"{pattern}\""));
             }
         }
@@ -225,14 +233,66 @@ fn at(schema: &Value, value: &Value, path: &str) -> Vec<Remark> {
 
 /// Все замечания схемы к значению; пусто — значение проходит.
 pub fn validate(schema: &Value, value: &Value) -> Vec<Remark> {
-    at(schema, value, "")
+    match unsupported(schema) {
+        Some(what) => vec![Remark { path: String::new(), message: format!("схему проверяет только движок на Node: {what}") }],
+        None => at(schema, value, ""),
+    }
+}
+
+const TYPES: [&str; 7] = ["null", "boolean", "string", "array", "object", "number", "integer"];
+
+/// Шаблон строки: ajv собирает его с флагом `u`.
+fn compile(pattern: &str) -> Option<Regex> {
+    Regex::with_flags(pattern, "u").ok()
+}
+
+/// Чего в схеме этот проверяющий не умеет: слово, которое ajv исполняет, а он нет, либо знакомое
+/// слово не той формы. Негодную схему отвергает сам движок, своими словами.
+pub fn unsupported(schema: &Value) -> Option<String> {
+    let rules = match schema {
+        Value::Bool(_) => return None,
+        Value::Object(rules) => rules,
+        _ => return Some("схема — не объект и не логическое значение".to_string()),
+    };
+    let size = |rule: &Value| rule.as_f64().is_some_and(|size| size >= 0.0 && size.fract() == 0.0);
+    let schemas = |rule: &Value| rule.as_array().filter(|options| !options.is_empty()).map(|options| options.iter().find_map(unsupported));
+    for (keyword, rule) in rules {
+        // Внешний слой: `None` — форма слова не та; внутренний — изъян вложенной схемы.
+        let inner: Option<Option<String>> = match keyword.as_str() {
+            "type" => {
+                let named = |name: &Value| name.as_str().is_some_and(|name| TYPES.contains(&name));
+                (named(rule) || rule.as_array().is_some_and(|names| !names.is_empty() && names.iter().all(named))).then_some(None)
+            }
+            "enum" => rule.as_array().filter(|options| !options.is_empty()).map(|_| None),
+            "required" => rule.as_array().filter(|names| names.iter().all(Value::is_string)).map(|_| None),
+            "maximum" | "minimum" | "exclusiveMaximum" | "exclusiveMinimum" => rule.is_number().then_some(None),
+            "multipleOf" => rule.as_f64().filter(|step| *step > 0.0).map(|_| None),
+            "maxLength" | "minLength" | "maxItems" | "minItems" => size(rule).then_some(None),
+            "uniqueItems" => rule.is_boolean().then_some(None),
+            "pattern" => rule.as_str().and_then(compile).map(|_| None),
+            "$schema" => rule.as_str().filter(|dialect| dialect.trim_end_matches('#') == "https://json-schema.org/draft/2020-12/schema").map(|_| None),
+            "anyOf" | "oneOf" | "allOf" => schemas(rule),
+            "not" | "if" | "then" | "else" | "items" | "contains" | "additionalProperties" => Some(unsupported(rule)),
+            "properties" => rule.as_object().map(|fields| fields.values().find_map(unsupported)),
+            // Слова, которые ajv исполняет, а этот проверяющий нет.
+            "$ref" | "$dynamicRef" | "$recursiveRef" | "$dynamicAnchor" | "$recursiveAnchor" | "id" | "nullable" | "discriminator" | "patternProperties" | "propertyNames" | "minProperties" | "maxProperties"
+            | "prefixItems" | "minContains" | "maxContains" | "dependencies" | "dependentRequired" | "dependentSchemas" | "unevaluatedProperties" | "unevaluatedItems" => None,
+            // Пояснения и незнакомые слова ajv пропускает (`strict: false`).
+            _ => Some(None),
+        };
+        match inner {
+            None => return Some(format!("слово {keyword} в JSON Schema")),
+            Some(Some(what)) => return Some(what),
+            Some(None) => {}
+        }
+    }
+    None
 }
 
 /// Почему схема сама негодна — в объёме, который замечает раскрытие.
 pub fn schema_defect(schema: &Value) -> Option<String> {
     fn walk(node: &Value, path: &str) -> Option<String> {
         let rules = node.as_object()?;
-        const TYPES: [&str; 7] = ["null", "boolean", "string", "array", "object", "number", "integer"];
         let named = |name: &Value| name.as_str().is_some_and(|name| TYPES.contains(&name));
         match rules.get("type") {
             None => {}
@@ -248,4 +308,78 @@ pub fn schema_defect(schema: &Value) -> Option<String> {
         rules.get("items").and_then(|inner| walk(inner, &format!("{path}/items")))
     }
     walk(schema, "")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn messages(schema: Value, value: Value) -> Vec<String> {
+        validate(&schema, &value).into_iter().map(|remark| format!("{} {}", remark.path, remark.message)).collect()
+    }
+
+    #[test]
+    fn a_pattern_of_any_shape_is_executed() {
+        let verdict = json!({ "type": "object", "properties": { "verdict": { "type": "string", "pattern": "^approved$" } } });
+        assert_eq!(messages(verdict.clone(), json!({ "verdict": "rejected" })), ["/verdict must match pattern \"^approved$\""]);
+        assert!(messages(verdict, json!({ "verdict": "approved" })).is_empty());
+        assert!(messages(json!({ "pattern": "^\\p{Lu}(?=.*\\d)" }), json!("Щит 7")).is_empty());
+        assert_eq!(messages(json!({ "pattern": "^\\p{Lu}(?=.*\\d)" }), json!("щит 7")).len(), 1);
+    }
+
+    #[test]
+    fn a_condition_chooses_the_branch() {
+        let schema = json!({ "if": { "properties": { "weight": { "const": "blocking" } }, "required": ["weight"] }, "then": { "properties": { "breaks": { "type": "string" } } }, "else": { "required": ["note"] } });
+        assert_eq!(messages(schema.clone(), json!({ "weight": "blocking", "breaks": null })), ["/breaks must be string", " must match \"then\" schema"]);
+        assert_eq!(messages(schema.clone(), json!({ "weight": "low" })), [" must have required property 'note'", " must match \"else\" schema"]);
+        assert!(messages(schema, json!({ "weight": "low", "note": 1 })).is_empty());
+    }
+
+    /// Слово, которого проверяющий не знает, находится на любой глубине, и значение не проходит молча.
+    #[test]
+    fn a_word_out_of_reach_is_named_and_never_passes() {
+        let out_of_reach = [
+            json!({ "$ref": "#/$defs/verdict", "$defs": { "verdict": { "const": "ok" } } }),
+            json!({ "patternProperties": { "^x": { "type": "string" } } }),
+            json!({ "propertyNames": { "pattern": "^x" } }),
+            json!({ "prefixItems": [{ "type": "string" }] }),
+            json!({ "dependentRequired": { "a": ["b"] } }),
+            json!({ "minProperties": 1 }),
+            json!({ "maxProperties": 1 }),
+            json!({ "unevaluatedProperties": false }),
+            json!({ "contains": {}, "minContains": 2 }),
+            json!({ "type": "string", "nullable": true }),
+            json!({ "pattern": "(" }),
+            json!({ "type": "strng" }),
+            json!({ "minLength": "3" }),
+            json!({ "$schema": "http://json-schema.org/draft-07/schema#" }),
+        ];
+        for schema in out_of_reach {
+            assert!(unsupported(&schema).is_some(), "{schema}");
+            for outer in [json!({ "properties": { "a": schema } }), json!({ "items": schema }), json!({ "allOf": [{ "not": schema }] }), json!({ "if": true, "then": schema })] {
+                assert!(unsupported(&outer).is_some(), "{outer}");
+                assert_eq!(validate(&outer, &json!({})).len(), 1, "{outer}");
+            }
+        }
+        // Поле с именем слова — не слово, пояснения и незнакомые слова ajv пропускает.
+        assert_eq!(unsupported(&json!({ "$id": "x", "title": "t", "format": "uri", "x-own": 1, "$defs": {}, "properties": { "$ref": { "type": "string" }, "if": {} } })), None);
+    }
+
+    /// Схемы поставки, которыми проверяются ответы агентов, исполнитель проверяет сам.
+    #[test]
+    fn shipped_answer_schemas_are_within_reach() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../schema");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ["discuss-", "review-", "judge-", "design-"].iter().any(|prefix| name.starts_with(prefix)) && !name.contains("strategy") {
+                let schema = serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+                assert_eq!(unsupported(&schema), None, "{name}");
+                seen += 1;
+            }
+        }
+        assert!(seen >= 9, "{seen}");
+    }
 }

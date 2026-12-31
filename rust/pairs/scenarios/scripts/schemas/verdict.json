@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "properties": { "verdict": { "type": "string", "pattern": "^approved$" } },
+  "if": { "properties": { "verdict": { "const": "rejected" } } },
+  "then": { "properties": { "why": { "type": "string", "minLength": 1 } } }
+}

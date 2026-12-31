@@ -254,7 +254,7 @@ async fn create_connection(State(app): Shared, axum::Json(new): axum::Json<NewCo
         (Some(token), None) if token.trim().is_empty() => return fail(StatusCode::BAD_REQUEST, "токен пуст"),
         (Some(token), None) => TokenInput::Secret(token.trim().to_string()),
         (None, Some(variable)) => TokenInput::Env(variable),
-        (None, None) => TokenInput::Keep,
+        (None, None) => TokenInput::None,
     };
     match app.kernel.connect(&new.package, input, new.check).await {
         Ok(name) => (StatusCode::CREATED, axum::Json(json!({ "name": name }))).into_response(),
