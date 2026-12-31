@@ -338,11 +338,13 @@ impl Engine<'_> {
         }
         let root = &run.cwd;
         let tree_before = trail.last.clone();
-        // Отпечаток входов: объявленные входы работы либо всё дерево.
-        let fingerprint = match (&run.job.inputs[..], &tree_before) {
-            ([], None) => None,
-            ([], Some(anchor)) => Some((anchor.id.clone(), "tree")),
-            (declared, _) => Some((hash_paths(root, declared), "declared")),
+        // Отпечаток входов: объявленные входы работы, иначе файлы, прочитанные шагом в прошлом прогоне, иначе всё дерево.
+        let observed = self.resume.and_then(|plan| plan.observed(job_id, step_id));
+        let fingerprint = match (&run.job.inputs[..], observed, &tree_before) {
+            ([], None, None) => None,
+            ([], None, Some(anchor)) => Some((anchor.id.clone(), "tree")),
+            ([], Some(observed), _) => Some((hash_paths(root, observed), "observed")),
+            (declared, ..) => Some((hash_paths(root, declared), "declared")),
         };
         if let Some(pass) = run.pass {
             self.state().loops.entry(pass.loop_id.clone()).or_default().executed = true;

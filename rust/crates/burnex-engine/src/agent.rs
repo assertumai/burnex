@@ -545,6 +545,10 @@ impl Engine<'_> {
                 self.event(event)?;
             }
             let usage = account(&mut stream);
+            // Полное время попытки известно только теперь: после последнего события расхода потолок мог перейти оно одно.
+            if exceeded.is_none() {
+                exceeded = self.exceeded(run, Some((step, started)), Some(&usage));
+            }
             if let (Some(total), Some(owner)) = (stream.usage.session_cost_usd.filter(|_| caps.sessions), session_id.as_ref()) {
                 self.state().sessions.costs.insert(owner.clone(), total);
             }

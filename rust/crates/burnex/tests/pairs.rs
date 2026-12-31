@@ -410,6 +410,11 @@ impl Normalizer {
         match value {
             Value::String(text) => Value::String(self.text(&text)),
             Value::Array(items) => Value::Array(items.into_iter().map(|item| self.value(item, journal)).collect()),
+            // Перейдённый потолок времени несёт то, что показали часы.
+            Value::Object(mut fields) if journal && fields.get("dimension").is_some_and(|dimension| dimension == "wallclock") && fields.get("used").is_some_and(|used| *used != 0) => {
+                fields.insert("used".to_string(), json!(0));
+                self.value(Value::Object(fields), journal)
+            }
             Value::Object(fields) => Value::Object(
                 fields
                     .into_iter()

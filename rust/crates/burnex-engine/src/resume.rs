@@ -100,11 +100,17 @@ pub struct Plan {
     pub(crate) failure_note: Option<String>,
     /// Работа, чей шаг агента получит заметку: первая с переисполняемым шагом агента.
     pub(crate) failure_note_job: Option<String>,
+    /// Файлы, прочитанные шагом в прошлом прогоне: по ним, а не по всему дереву, считается отпечаток его входов.
+    observed: HashMap<String, Vec<String>>,
     /// Циклы, перенесённые целиком, и число проходов, которым они закончились в прошлом прогоне.
     pub(crate) reused_loops: HashMap<String, u32>,
 }
 
 impl Plan {
+    pub(crate) fn observed(&self, job: &str, step: &str) -> Option<&[String]> {
+        self.observed.get(&format!("{job}/{step}")).map(Vec::as_slice)
+    }
+
     pub(crate) fn decision(&self, job: &str, step: &str) -> Option<&Decision> {
         self.steps.iter().find(|plan| plan.job == job && plan.step == step).map(|plan| &plan.decision)
     }
@@ -235,8 +241,11 @@ fn list(paths: &[String]) -> String {
     if paths.len() <= 3 { paths.join(", ") } else { format!("{} и ещё {}", paths[..3].join(", "), paths.len() - 3) }
 }
 
-/// Покрывает ли объявленный вход путь: сам файл либо каталог над ним.
+/// Покрывает ли вход путь: сам файл либо каталог над ним, у прочитанного вне дерева — тот же файл другой копии.
 fn covers(entry: &str, path: &str) -> bool {
+    if entry.starts_with('/') {
+        return entry.strip_suffix(path).is_some_and(|head| head.ends_with('/'));
+    }
     let entry = entry.strip_suffix('/').unwrap_or(entry);
     path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
 }
@@ -311,6 +320,8 @@ impl From {
 
 /// Что известно о дереве на момент возобновления.
 struct Tree<'a> {
+    /// Каталог запуска: относительно него названы изменённые пути.
+    cwd: &'a Path,
     anchorer: &'a Anchorer,
     /// Пути, изменённые после прошлого прогона; `None` — установить не удалось, изменённым считается всё.
     changed: Option<Vec<String>>,
@@ -372,17 +383,52 @@ impl Tree<'_> {
     }
 
     /// Чужие правки, задевшие входы шага: причина пересчёта и сами пути.
-    fn touched(&self, job: &Job, produced_after: &HashSet<String>) -> Option<(String, Vec<String>)> {
+    /// Входы — те, что объявила работа, иначе файлы, которые шаг прочёл в прошлый раз, иначе всё дерево.
+    fn touched(&self, job: &Job, observed: Option<&Vec<String>>, produced_after: &HashSet<String>) -> Option<(String, Vec<String>)> {
         let Some(changed) = &self.changed else { return Some((self.incomparable.clone().unwrap_or_else(|| "состояние дерева установить не удалось — считаем изменённым".to_string()), Vec::new())) };
         let attributable: Vec<String> = changed.iter().filter(|path| !produced_after.contains(*path)).cloned().collect();
         if attributable.is_empty() {
             return None;
         }
-        if job.inputs.is_empty() {
+        let Some(scope) = Some(&job.inputs).filter(|inputs| !inputs.is_empty()).or(observed) else {
             return Some((format!("дерево изменилось ({})", list(&attributable)), attributable));
-        }
-        let hit: Vec<String> = attributable.into_iter().filter(|path| job.inputs.iter().any(|entry| covers(entry, path))).collect();
+        };
+        let hit: Vec<String> = attributable.into_iter().filter(|path| scope.iter().any(|entry| covers(entry, path))).collect();
         (!hit.is_empty()).then(|| (format!("изменились входы шага ({})", list(&hit)), hit))
+    }
+
+    /// Файлы, прочитанные шагом в прошлый раз, путями дерева.
+    ///
+    /// Бэкенды называют файлы абсолютными путями, а сравнение деревьев отдаёт относительные: без приведения
+    /// правка прочитанного файла осталась бы незамеченной. Путь вне каталога работы и каталога запуска остаётся
+    /// абсолютным. Чтение всего дерева и образец поиска, который путём не является, области не сужают: `None`.
+    fn observed_scope(&self, record: Option<&Value>, step: &Value) -> Option<Vec<String>> {
+        let own = record.and_then(|record| record["workspace"]["path"].as_str()).map(PathBuf::from);
+        let roots: Vec<PathBuf> = own.into_iter().chain([self.cwd.to_path_buf()]).flat_map(|root| [root.canonicalize().ok(), Some(root)]).flatten().collect();
+        let changed = self.changed.as_deref().unwrap_or_default();
+        let mut scope = Vec::new();
+        for entry in step["observed_inputs"].as_array()?.iter().filter_map(Value::as_str) {
+            let inside = roots.iter().find_map(|root| Path::new(entry).strip_prefix(root).ok());
+            if Path::new(entry).is_absolute() && inside.is_none() {
+                scope.push(entry.to_string());
+                continue;
+            }
+            let mut parts: Vec<&str> = Vec::new();
+            for part in inside.unwrap_or(Path::new(entry)).components() {
+                match part {
+                    std::path::Component::Normal(name) => parts.push(name.to_str()?),
+                    std::path::Component::ParentDir => drop(parts.pop()?),
+                    _ => {}
+                }
+            }
+            let path = parts.join("/");
+            let is_path = !path.is_empty() && (inside.is_some() || self.cwd.join(&path).exists() || changed.contains(&path));
+            if !is_path {
+                return None;
+            }
+            scope.push(path);
+        }
+        Some(scope)
     }
 
     /// Результаты шага, тронутые после прошлого прогона.
@@ -410,7 +456,7 @@ pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: 
     // Файлы определения пайплайна правкой дерева не считаются: их изменение ловит ключ шага.
     let definitions: HashSet<String> = std::iter::once(&pipeline.file).chain(pipeline.jobs.iter().map(|job| &job.source)).filter_map(|file| Path::new(file).strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).collect();
     let changed = final_anchor(&source.status).filter(|_| incomparable.is_none()).and_then(|before| anchorer.changed_paths(&before, &anchorer.capture().ok()?).ok()).map(|paths| paths.into_iter().filter(|path| !definitions.contains(path)).collect());
-    let tree = Tree { anchorer: &anchorer, changed, incomparable, bases: loop_bases(expanded, source) };
+    let tree = Tree { cwd, anchorer: &anchorer, changed, incomparable, bases: loop_bases(expanded, source) };
     let built = build(expanded, config, source, &tree, from.as_ref(), engine_root);
     drop(anchorer);
     let _ = fs::remove_dir_all(&state);
@@ -452,6 +498,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     let mut produced_by_job: IndexMap<&str, HashSet<String>> = IndexMap::new();
     let mut last_reused_by_job: HashMap<&str, &Value> = HashMap::new();
     let mut last_reused: Option<&Value> = None;
+    let mut observed: HashMap<String, Vec<String>> = HashMap::new();
     let mut poisoned: Option<String> = None;
     let mut reached_from = false;
     for job in &order {
@@ -477,9 +524,15 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
         for step in &job.steps {
             let previous = record.and_then(|record| steps_of(record).iter().find(|item| item["id"].as_str() == Some(&step.common.id)));
             let address = format!("{}/{}", job.id, step.common.id);
+            let read = previous.and_then(|previous| tree.observed_scope(record, previous));
+            // Отпечатку нужны пути дерева: файл вне него шаг мог прочесть, но состоянием дерева он не считается.
+            let in_tree: Vec<String> = read.iter().flatten().filter(|path| !path.starts_with('/')).cloned().collect();
+            if !in_tree.is_empty() {
+                observed.insert(address.clone(), in_tree);
+            }
             let is_from_point = from.is_some_and(|from| from.job == job.id && from.step.as_ref().is_none_or(|id| id == &step.common.id));
             reached_from |= is_from_point;
-            let question = Question { job, step, previous, poisoned: poisoned.as_deref(), from, is_above: from.is_some() && !reached_from, is_from_point, produced_after: produced_from.get(&address), engine_root, config, upstream: &above, output_unrecoverable };
+            let question = Question { job, step, previous, observed: read.as_ref(), poisoned: poisoned.as_deref(), from, is_above: from.is_some() && !reached_from, is_from_point, produced_after: produced_from.get(&address), engine_root, config, upstream: &above, output_unrecoverable };
             let (reason, edits) = question.invalidation(expanded, tree);
             ignored.extend(edits);
             let decision = match (reason, previous) {
@@ -575,7 +628,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     ignored_edits.sort();
     let agentic = |plan: &StepPlan| pipeline.jobs.iter().filter(|job| job.id == plan.job).flat_map(|job| &job.steps).any(|step| step.common.id == plan.step && matches!(step.body, StepBody::Agent { .. }));
     let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan)).map(|plan| plan.job.clone());
-    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, restore_workspace, source_workspaces, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, reused_loops }
+    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, restore_workspace, source_workspaces, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, observed, reused_loops }
 }
 
 /// Вопрос о шаге: переносится ли его прошлый результат.
@@ -583,6 +636,8 @@ struct Question<'a> {
     job: &'a Job,
     step: &'a Step,
     previous: Option<&'a Value>,
+    /// Что шаг прочёл в прошлый раз.
+    observed: Option<&'a Vec<String>>,
     poisoned: Option<&'a str>,
     from: Option<&'a From>,
     /// Шаг выше точки `--from`: чужие правки дерева его не задевают.
@@ -621,7 +676,7 @@ impl Question<'_> {
         let key = burnex_document::lock::step_key_with(&job_lock_hash(&expanded.pipeline, self.job, self.engine_root), &self.job.id, self.step, previous["inputs_fingerprint"].as_str(), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), self.upstream, self.engine_root);
         let key_changed = previous["key"].as_str() != Some(&key);
         let nothing = HashSet::new();
-        let touched = tree.touched(self.job, self.produced_after.unwrap_or(&nothing));
+        let touched = tree.touched(self.job, self.observed, self.produced_after.unwrap_or(&nothing));
         let clobbered = tree.clobbered(&format!("{}/{}", self.job.id, self.step.common.id), previous);
         if self.is_above {
             if key_changed {

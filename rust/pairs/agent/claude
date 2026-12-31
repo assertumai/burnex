@@ -4,7 +4,8 @@
 // Слова запроса управляют поведением:
 //   ОТКАЗ  — агент завершается кодом 1;
 //   ПОТОК  — перед итогом идут записи init, сообщения с расходом и чтением файла,
-//            неразборная строка, а итог несёт отказ в правах;
+//            неразборная строка, а итог несёт отказ в правах; ЧИТАЙ-файл называет, какой файл прочитан
+//            (полным путём, как настоящий агент), ОБРАЗЕЦ — вместо файла прочитан образец поиска;
 //   ПОВТОР — ответ «плохо», пока в запросе нет разбора прошлого отказа;
 //   ОКНО   — отказ бэкенда: упор в окно лимита подписки.
 //   ДАЙ-JSON — ответ кончается блоком json по схеме; КРИВОЙ-JSON — JSON без блока, схему не проходит;
@@ -71,10 +72,12 @@ process.stdin.on('end', async () => {
   }
   if (prompt.includes('ПОТОК')) {
     const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
+    const file = /ЧИТАЙ-(\S+)/.exec(prompt)?.[1];
+    const reading = prompt.includes('ОБРАЗЕЦ') ? { pattern: '**/*.txt' } : { file_path: file === undefined ? 'pipeline.yml' : join(process.cwd(), file) };
     lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', tools: ['Read'] }));
-    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'pipeline.yml' } }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', name: 'Read', input: reading }] } }));
     lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'text', text: 'читаю' }] } }));
-    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { ...usage, input_tokens: 900 }, content: [{ type: 'tool_use', name: 'Glob', input: { pattern: '*.md' } }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { ...usage, input_tokens: 900 }, content: file === undefined ? [{ type: 'tool_use', name: 'Glob', input: { pattern: '*.md' } }] : [] } }));
     lines.push('не JSON, а строка журнала');
   }
   // Серверы MCP шага: запись init называет их состав, ответ повторяет полученную конфигурацию. Сервер с именем broken* не поднялся.

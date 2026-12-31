@@ -560,8 +560,16 @@ impl<'a> Engine<'a> {
         let state = self.state();
         let mut document = self.status_document(&state, status);
         self.vault.masker.mask_reasons(&mut document);
-        let status: RunStatus = serde_json::from_value(document).context("status.json не подходит под схему журнала")?;
-        state.writer.write_status(&status)
+        let document: RunStatus = serde_json::from_value(document).context("status.json не подходит под схему журнала")?;
+        // Сводка — раньше состояния: витрина замечает прогон по `status.json`, и лежащая рядом сводка
+        // не должна быть старше. Без неё расход убитого прогона пропал бы из учёта.
+        let mut report = state.usage.report(&self.run_id, active_ms(&state.waits, self.started));
+        if status == "running" {
+            report["partial"] = json!(true);
+        }
+        let report: UsageReport = serde_json::from_value(report).context("usage.json не подходит под схему журнала")?;
+        state.writer.write_usage(&report)?;
+        state.writer.write_status(&document)
     }
 
     // Что планировщик сообщает о циклах.
@@ -885,12 +893,6 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         _ => 1,
     };
     engine.refresh(status)?;
-    let report = {
-        let state = engine.state();
-        state.usage.report(&run_id, active_ms(&state.waits, engine.started))
-    };
-    let usage: UsageReport = serde_json::from_value(report).context("usage.json не подходит под схему журнала")?;
-    engine.state().writer.write_usage(&usage)?;
     manifest["finished_at"] = json!(iso(now_ms()));
     manifest["status"] = json!(status);
     manifest["exit_code"] = json!(exit_code);

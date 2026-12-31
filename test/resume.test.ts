@@ -1301,6 +1301,33 @@ jobs:
     assert.match((touched.steps[0]?.decision as { reason: string }).reason, /изменились входы шага \(a\.ts\)/);
   });
 
+  // Настоящие бэкенды называют файл полным путём, а образец поиска — вовсе не путь.
+  it('полный путь приводится к дереву, образец поиска область не сужает', async () => {
+    const files = { 'a.ts': 'вход', 'b.ts': 'посторонний', 'burnex.yml': OBSERVED_PIPELINE };
+    const reading = (tool: string, input: (b: Bed) => object) => async (): Promise<[Bed, RunResult]> => {
+      const b = bed(files);
+      const backend = createFakeBackend({ lines: [toolUseLine(tool, input(b)), resultLine({ text: 'ок' })] });
+      return [b, await firstRun(b, () => backend.adapter)];
+    };
+    const reason = (plan: ResumePlan): string | undefined => (plan.steps[0]?.decision as { reason?: string }).reason;
+
+    const [full, fullRun] = await reading('Read', (b) => ({ file_path: b.project.path('a.ts') }))();
+    full.project.write('b.ts', 'правка вне прочитанного');
+    const untouched = planFor(full, fullRun);
+    assert.equal(untouched.steps[0]?.decision.kind, 'reuse');
+    assert.deepEqual([...untouched.observedInputs.values()], [['a.ts']]);
+    full.project.write('a.ts', 'правка прочитанного');
+    assert.match(reason(planFor(full, fullRun)) ?? '', /изменились входы шага \(a\.ts\)/);
+
+    const [search, searchRun] = await reading('Glob', () => ({ pattern: '**/*.ts' }))();
+    search.project.write('b.ts', 'правка');
+    assert.match(reason(planFor(search, searchRun)) ?? '', /дерево изменилось \(b\.ts\)/);
+
+    const [whole, wholeRun] = await reading('Grep', (b) => ({ pattern: 'x', path: b.project.root }))();
+    whole.project.write('b.ts', 'правка');
+    assert.match(reason(planFor(whole, wholeRun)) ?? '', /дерево изменилось \(b\.ts\)/);
+  });
+
   // Сценарий: «Объявленные входы старше наблюдённых»
   it('объявленные inputs работы имеют приоритет над наблюдёнными', async () => {
     const b = bed({
