@@ -73,6 +73,10 @@ pub struct RunOptions<'a> {
     pub progress: Box<dyn FnMut(&str) + Send + 'a>,
     /// Просьба отменить прогон: её поднимает обработчик SIGINT и SIGTERM.
     pub cancel: &'a AtomicBool,
+    /// Значения объявленных переменных `env` пайплайна на этот прогон (`--env`).
+    pub env_overrides: IndexMap<String, String>,
+    /// Профиль или бэкенд агента на этот прогон (`--agent`): конфигурация уже разрешена с ним, здесь — запись манифеста.
+    pub agent_override: Option<String>,
 }
 
 fn needs_all(job: &Job) -> bool {
@@ -211,6 +215,12 @@ pub(crate) fn untranslated_permissions(agent: &str, declared: Option<&burnex_doc
     agent != "codex" || policy.mode.as_deref().is_some_and(|mode| !["read-only", "workspace-write", "danger-full-access"].contains(&mode))
 }
 
+/// Задействованный бэкенд, адаптера которого нет среди `adapters`: встроенный идёт всегда,
+/// остальные даёт подключённый плагин. Прогон с таким бэкендом отказывает до первой работы.
+pub fn missing_adapter(expanded: &ExpandedPipeline, config: &Config, adapters: &[String]) -> Option<String> {
+    secrets::backends_in_use(&expanded.pipeline, &config.defaults.agent).into_iter().find(|name| !adapters.contains(name))
+}
+
 /// Объявлен ли в бюджете денежный потолок.
 pub(crate) fn costly(budget: &Option<Budget>) -> bool {
     budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some())
@@ -337,6 +347,9 @@ pub(crate) struct Engine<'a> {
     pub project_root: &'a Path,
     pub bin_path: &'a str,
     pub base_env: Vec<(String, String)>,
+    /// Переопределения верхнеуровневого `env` на этот прогон: ложатся поверх него буквально,
+    /// замок и ключи шагов остаются прежними.
+    pub env_overrides: IndexMap<String, String>,
     cancel: &'a AtomicBool,
     pub graph: Graph,
     started: Instant,
@@ -654,6 +667,12 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     if let Some(plan) = options.resume {
         manifest["resumed_from"] = json!(plan.source_run_id);
     }
+    if !options.env_overrides.is_empty() {
+        manifest["env_overrides"] = json!(options.env_overrides);
+    }
+    if let Some(agent) = &options.agent_override {
+        manifest["agent_override"] = json!(agent);
+    }
     let typed: RunManifest = serde_json::from_value(manifest.clone()).context("run.json не подходит под схему журнала")?;
     writer.write_manifest(&typed)?;
 
@@ -682,6 +701,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         lock_hash,
         cwd: options.cwd,
         engine_root: options.engine_root,
+        env_overrides: options.env_overrides,
         prices,
         vault,
         resume: options.resume,

@@ -163,6 +163,7 @@ dependencies = [
  "burnex-runcmd",
  "burnex-sandbox",
  "burnex-server",
+ "indexmap",
  "rpassword",
  "serde_json",
  "signal-hook",

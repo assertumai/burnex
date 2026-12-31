@@ -187,8 +187,8 @@ pub(crate) fn unsupported(pipeline: &Pipeline, config: &Config) -> Option<String
     targets(pipeline, config).iter().find_map(|(_, target)| target.unsupported())
 }
 
-/// Бэкенды, которыми идёт хотя бы один шаг агента или судья пайплайна.
-fn backends_in_use(pipeline: &Pipeline, default_agent: &str) -> Vec<String> {
+/// Бэкенды, которыми идёт хотя бы один вызов агента (шаг либо участник `review` и `discuss`) или судья пайплайна.
+pub(crate) fn backends_in_use(pipeline: &Pipeline, default_agent: &str) -> Vec<String> {
     let mut used: Vec<String> = Vec::new();
     let mut add = |name: &str| {
         if !used.iter().any(|known| known == name) {
@@ -204,8 +204,9 @@ fn backends_in_use(pipeline: &Pipeline, default_agent: &str) -> Vec<String> {
     };
     for job in &pipeline.jobs {
         for step in &job.steps {
-            if let StepBody::Agent { agent, .. } = &step.body {
-                add(agent);
+            match &step.body {
+                StepBody::Agent { agent, .. } => add(agent),
+                _ => crate::panel::members(step).into_iter().for_each(|(_, who)| add(&who.agent)),
             }
             judges(&step.common.expect, &mut add);
         }

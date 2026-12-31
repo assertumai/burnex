@@ -15,6 +15,7 @@ use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, ha
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::model::ExpandedPipeline;
 use burnex_document::lint::{Diagnostic, LintOptions, Severity, adapters, has_errors, lint_pipeline, published_schemas};
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 const CONFIG_ERROR: i32 = 2;
@@ -25,7 +26,7 @@ pub enum Call {
     /// Прогон исполнителем на Rust. `strict` — исполнитель назван явно (`BURNEX_EXECUTOR=rust`):
     /// пайплайн, который он не умеет, получает отказ. Без него такой пайплайн исполняет движок.
     /// `dry_run` — только проверка, `quiet` — без строк хода прогона.
-    Run { target: Option<String>, inputs: Map<String, Value>, strict: bool, dry_run: bool, quiet: bool },
+    Run { target: Option<String>, inputs: Map<String, Value>, env: IndexMap<String, String>, agent: Option<String>, strict: bool, dry_run: bool, quiet: bool },
     /// Возобновление прогона, который вёл исполнитель на Rust: прогон Node возобновляет Node.
     Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
     /// `pipeline` — раскрыть пайплайн и показать агента, модель и effort каждого шага.
@@ -37,6 +38,8 @@ pub enum Call {
 pub fn parse(command: &str, args: &[String]) -> Option<Call> {
     let mut positional = Vec::new();
     let mut inputs = Map::new();
+    let mut env = IndexMap::new();
+    let mut agent = None;
     let mut flags = Vec::new();
     let mut out = None;
     let mut pipeline = None;
@@ -61,6 +64,12 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
                 let pair = value()?;
                 let (key, text) = pair.split_once('=')?;
                 inputs.insert(key.to_string(), Value::String(text.to_string()));
+            }
+            ("run", "agent") => agent = Some(value()?),
+            ("run", "env") => {
+                let pair = value()?;
+                let (key, text) = pair.split_once('=')?;
+                env.insert(key.to_string(), text.to_string());
             }
             ("config", "model" | "agent") => flags.push((format!("defaults.{name}"), Value::String(value()?))),
             // Адрес `burnex:имя` и `пакет:имя` разрешает движок.
@@ -87,7 +96,7 @@ pub fn parse(command: &str, args: &[String]) -> Option<Call> {
             if target.as_ref().is_some_and(|target| target.contains(':') && !target.contains('/')) {
                 return None;
             }
-            if command == "run" { Call::Run { target, inputs, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust"), dry_run, quiet } } else { Call::Lint { target, inputs } }
+            if command == "run" { Call::Run { target, inputs, env, agent, strict: std::env::var("BURNEX_EXECUTOR").as_deref() == Ok("rust"), dry_run, quiet } } else { Call::Lint { target, inputs } }
         }
         "resume" => Call::Resume { run: positional.next(), inputs, from, dry_run },
         "config" => Call::Config { flags, pipeline },
@@ -154,9 +163,17 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 }
 
 /// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
-fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, inputs: &Map<String, Value>, (strict, dry_run, quiet): (bool, bool, bool)) -> Result<Option<i32>> {
+fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, (inputs, env, agent): (&Map<String, Value>, IndexMap<String, String>, Option<String>), (strict, dry_run, quiet): (bool, bool, bool)) -> Result<Option<i32>> {
     let target = target.unwrap_or_else(|| default_target(place.cwd));
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
+    // Бэкенд без адаптера — отказ движка после записи прогона: такой прогон ведёт он; строгий режим отказывает сам.
+    // Пробный запуск адаптеров не требует — как у движка.
+    if !dry_run && let Some(name) = burnex_engine::missing_adapter(&expanded, &place.resolved.config, &adapters(&place.resolved.shipped_plugins)) {
+        if !strict {
+            return Ok(None);
+        }
+        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
+    }
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
     // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
     // Прогон Rust возобновляет только Rust: по умолчанию он берёт лишь то, что сумеет и возобновить.
@@ -166,6 +183,10 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
     // Строгий режим отвечает за исполнителя и в пробном запуске: неумение — отказ.
     if strict && let Some(what) = burnex_engine::unsupported(&expanded, &place.resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Запустите прогон без BURNEX_EXECUTOR=rust".to_string()))));
+    }
+    // До записи прогона и при пробном запуске: отказ не оставляет после себя каталога журнала.
+    if let Err((message, hint)) = check_env_overrides(&env, &expanded.pipeline.env) {
+        return Ok(Some(refuse(message, hint)));
     }
     diagnostics.iter().for_each(print);
     if has_errors(&diagnostics) {
@@ -178,7 +199,21 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         println!("ok: {target} — проверка пройдена, прогон не запускался");
         return Ok(Some(0));
     }
-    launch(place, burnex_home, node_bin, &expanded, None, quiet).map(Some)
+    launch(place, burnex_home, node_bin, &expanded, None, (env, agent), quiet).map(Some)
+}
+
+/// Переопределить на прогон можно только переменную, объявленную в верхнеуровневом `env` пайплайна.
+fn check_env_overrides(overrides: &IndexMap<String, String>, declared: &IndexMap<String, String>) -> std::result::Result<(), (String, Option<String>)> {
+    for (key, value) in overrides {
+        if !declared.contains_key(key) {
+            let names = declared.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            return Err((format!("Переменная {key} не объявлена в верхнеуровневом env: пайплайна"), Some(format!("Переопределить можно только объявленные: {}", if names.is_empty() { "их нет" } else { &names }))));
+        }
+        if value.contains(['\n', '\r']) {
+            return Err((format!("Значение переменной {key} должно умещаться в одну строку"), None));
+        }
+    }
+    Ok(())
 }
 
 fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
@@ -212,6 +247,9 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     if let Some(what) = unsupported(&expanded, &resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
+    if let Some(name) = burnex_engine::missing_adapter(&expanded, &resolved.config, &adapters(&resolved.shipped_plugins)) {
+        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
+    }
     let plan = match plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()) {
         Ok(plan) => plan,
         Err(error) => {
@@ -224,11 +262,17 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
         println!("пробный запуск: ничего не исполнено, прогон не создан");
         return Ok(Some(0));
     }
-    launch(place, burnex_home, node_bin, &expanded, Some(&plan), false).map(Some)
+    // Переопределения `env` — те, с которыми шёл исходный прогон.
+    let env: IndexMap<String, String> = source.manifest["env_overrides"].as_object().into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect();
+    if let Err((message, hint)) = check_env_overrides(&env, &expanded.pipeline.env) {
+        return Ok(Some(refuse(message, hint)));
+    }
+    let agent = source.manifest["agent_override"].as_str().map(str::to_string);
+    launch(place, burnex_home, node_bin, &expanded, Some(&plan), (env, agent), false).map(Some)
 }
 
 /// Запустить прогон раскрытого пайплайна.
-fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>, quiet: bool) -> Result<i32> {
+fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>, (env_overrides, agent_override): (IndexMap<String, String>, Option<String>), quiet: bool) -> Result<i32> {
     let Place { resolved, cwd, .. } = *place;
     let runs_root = runs_root(resolved, burnex_home)?;
     // Первый SIGINT или SIGTERM просит прогон остановиться; второй обрывает процесс, как обычно.
@@ -260,6 +304,8 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
             }
         }),
         cancel: &cancel,
+        env_overrides,
+        agent_override,
     });
     // Секрет или учётные данные не разрешены: прогон не начался, отказ — диагностика конфигурации.
     match outcome {
@@ -383,12 +429,38 @@ fn schema(cwd: &Path, out: Option<String>) -> Result<i32> {
 pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Option<i32>> {
     let cwd = std::env::current_dir()?;
     let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    // `--agent` — слой флага над `defaults.agent`, тот же, что у `burnex config --agent`;
+    // `--agent default` — сам встроенный профиль, слою флага нечего добавить.
+    let agent_layer = |agent: Option<&str>| -> Vec<(String, Value)> { agent.filter(|agent| *agent != "default").map(|agent| ("defaults.agent".to_string(), Value::String(agent.to_string()))).into_iter().collect() };
+    let resolve = |flags: Vec<(String, Value)>| resolve_config(&ResolveOptions { cwd: cwd.clone(), home: user_home.clone(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() });
     let flags = match &call {
         Call::Config { flags, .. } => flags.clone(),
+        Call::Run { agent, .. } => agent_layer(agent.as_deref()),
         _ => Vec::new(),
     };
-    let options = ResolveOptions { cwd: cwd.clone(), home: user_home.clone(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() };
-    let Ok(resolved) = resolve_config(&options) else { return Ok(None) };
+    let Ok(mut resolved) = resolve(flags) else { return Ok(None) };
+    // Возобновление идёт с агентом исходного прогона: собственного флага у `resume` нет.
+    if let Call::Resume { run, .. } = &call {
+        let source = runs_root(&resolved, burnex_home).ok().and_then(|root| burnex_journal::resolve_run(&root, &burnex_journal::find_project_root(&cwd), run.as_deref()).ok()).and_then(|paths| burnex_engine::resume::Source::read(&paths.dir).ok());
+        if let Some(agent) = source.as_ref().and_then(|source| source.manifest["agent_override"].as_str()) {
+            let Ok(again) = resolve(agent_layer(Some(agent))) else { return Ok(None) };
+            resolved = again;
+        }
+    }
+    // Неизвестное имя — отказ до каталога прогона, а не на первом шаге агента.
+    if let Call::Run { agent: Some(agent), .. } = &call
+        && agent != "default"
+        && !resolved.config.backends.contains_key(agent)
+        && !resolved.config.agents.contains_key(agent)
+        && !has_foreign_plugins(&resolved, &cwd)
+    {
+        let mut profiles: Vec<&str> = resolved.config.agents.keys().map(String::as_str).collect();
+        profiles.sort_unstable();
+        let mut backends: Vec<&str> = resolved.config.backends.keys().map(String::as_str).collect();
+        backends.sort_unstable();
+        let names = std::iter::once("default").chain(profiles).collect::<Vec<_>>().join(", ");
+        return Ok(Some(refuse(format!("Неизвестный агент {agent}: --agent принимает имя профиля или бэкенда"), Some(format!("Профили: {names}. Бэкенды: {}", backends.join(", "))))));
+    }
     // Встроенные бэкенды исполнитель ведёт сам; остальные команды с любыми плагинами остаются у движка.
     let executes = matches!(call, Call::Run { .. } | Call::Resume { .. });
     if if executes { has_foreign_plugins(&resolved, &cwd) } else { has_plugins(&resolved, &cwd) } {
@@ -399,12 +471,12 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
             let Some(engine) = engine_root(node_bin) else { return Ok(None) };
             Ok(Some(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs)))
         }
-        Call::Run { target, inputs, strict, dry_run, quiet } => {
+        Call::Run { target, inputs, env, agent, strict, dry_run, quiet } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else {
                 anyhow::ensure!(!strict, "исполнителю на Rust нужен корень поставки: задайте BURNEX_NODE_BIN");
                 return Ok(None);
             };
-            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, &inputs, (strict, dry_run, quiet))
+            run_pipeline(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, burnex_home, node_bin, target, (&inputs, env.clone(), agent.clone()), (strict, dry_run, quiet))
         }
         Call::Resume { run, inputs, from, dry_run } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else { return Ok(None) };

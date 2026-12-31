@@ -21,6 +21,7 @@ burnex-runcmd = { path = "../burnex-runcmd" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 burnex-server = { path = "../burnex-server" }
 rpassword.workspace = true
+indexmap.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
 tempfile.workspace = true

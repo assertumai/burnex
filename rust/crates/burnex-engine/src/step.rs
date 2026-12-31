@@ -222,7 +222,7 @@ impl Engine<'_> {
             env.extend(parse_env_file(&self.project_root.join(file)));
         }
         let no_env = IndexMap::new();
-        for layer in [&pipeline.env, &job.env, step.map_or(&no_env, |step| &step.common.env)] {
+        for layer in [&pipeline.env, &self.env_overrides, &job.env, step.map_or(&no_env, |step| &step.common.env)] {
             env.extend(layer.iter().map(|(name, value)| (name.clone(), value.clone())));
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
