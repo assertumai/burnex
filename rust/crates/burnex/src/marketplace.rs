@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use burnex_kernel::{Builtin, Grant, Kernel, Status};
 use burnex_manifest::{MARKETPLACE, PackageManifest, shipped_package};
 use burnex_marketplace::Source;
+use burnex_sandbox::Sandbox;
 
 const HELP: &str = "\
 burnex install <источник> [флаги]
@@ -70,19 +71,23 @@ fn install(kernel: &Arc<Kernel>, args: &[String]) -> Result<i32> {
 
     let work = tempfile::tempdir().context("нет временной папки")?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let staged = runtime.block_on(async {
+    let (source, staged) = runtime.block_on(async {
         let source = match &catalog {
             Some(catalog) => burnex_marketplace::from_catalog(catalog, &source.location).await?,
             None => source,
         };
-        burnex_marketplace::fetch(&source, work.path()).await
+        let staged = burnex_marketplace::fetch(&source, work.path()).await?;
+        Ok::<_, anyhow::Error>((source, staged))
     })?;
     let was_disabled = |name: &str| kernel.snapshot().ok().and_then(|snapshot| snapshot.entries.get(name).map(|entry| entry.status == Status::Disabled));
     let before = PackageManifest::parse_text(&std::fs::read_to_string(staged.join("package.yml"))?).ok().and_then(|manifest| was_disabled(&manifest.name));
-    let done = kernel.install(&staged)?;
+    let done = Sandbox::new(kernel.clone())?.install(&staged, &source.origin())?;
     match &done.previous {
         Some(previous) => println!("Пакет «{}» обновлён: {previous} → {}", done.name, done.version),
         None => println!("Пакет «{}» {} установлен", done.name, done.version),
+    }
+    if done.source_changed {
+        println!("Источник пакета другой: согласие и подключения прежнего сняты.");
     }
     // Пакет, который пользователь отключил сам, обновление не включает.
     if before == Some(true) {

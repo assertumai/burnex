@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use burnex_manifest::PackageManifest;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +25,32 @@ pub struct Source {
     pub subdir: Option<String>,
     /// Ожидаемый SHA-256 архива. Для архива из сети обязателен.
     pub sha256: Option<String>,
+    /// Что обещал каталог.
+    pub listed: Option<Listed>,
+}
+
+/// Запись каталога, по которой найден источник: пакет обязан быть тем, что она называет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    catalog: String,
+    name: String,
+    version: String,
+}
+
+/// Путь на этой машине — полный, адрес — как задан.
+fn place(location: &str) -> String {
+    fs::canonicalize(location).map_or_else(|_| location.to_string(), |path| path.to_string_lossy().into_owned())
+}
+
+impl Source {
+    /// Откуда пакет: по этой строке ядро отличает обновление от одноимённого чужого пакета.
+    /// Ветка, тег и архив новой версии в каталоге источник не меняют.
+    pub fn origin(&self) -> String {
+        match &self.listed {
+            Some(listed) => format!("каталог {}#{}", place(&listed.catalog), listed.name),
+            None => format!("{}#{}", place(&self.location), self.subdir.as_deref().unwrap_or_default()),
+        }
+    }
 }
 
 /// Каталог пакетов: имя → архив с хешем.
@@ -37,7 +64,6 @@ struct Catalog {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogEntry {
-    #[allow(dead_code)]
     version: String,
     /// Адрес https или путь относительно каталога.
     archive: String,
@@ -86,7 +112,7 @@ pub async fn from_catalog(catalog: &str, name: &str) -> Result<Source> {
         let (base, _) = catalog.rsplit_once('/').unwrap_or((".", ""));
         format!("{base}/{}", entry.archive)
     };
-    Ok(Source { location, sha256: Some(entry.sha256.clone()), ..Source::default() })
+    Ok(Source { location, sha256: Some(entry.sha256.clone()), listed: Some(Listed { catalog: catalog.to_string(), name: name.to_string(), version: entry.version.clone() }), ..Source::default() })
 }
 
 fn unpack(bytes: &[u8], to: &Path) -> Result<()> {
@@ -139,6 +165,16 @@ fn package_root(dir: &Path, subdir: Option<&str>) -> Result<PathBuf> {
 
 /// Получить пакет в рабочую папку. Возвращает папку с `package.yml`.
 pub async fn fetch(source: &Source, work: &Path) -> Result<PathBuf> {
+    let dir = obtain(source, work).await?;
+    if let Some(Listed { catalog, name, version }) = &source.listed {
+        let manifest = PackageManifest::parse_text(&fs::read_to_string(dir.join("package.yml"))?)?;
+        let given = manifest.package_version.to_string();
+        ensure!(manifest.name == *name && given == *version, "каталог {catalog} обещает «{name}» {version}, в архиве «{}» {given}. Пакет не поставлен", manifest.name);
+    }
+    Ok(dir)
+}
+
+async fn obtain(source: &Source, work: &Path) -> Result<PathBuf> {
     let location = source.location.as_str();
     if is_archive(location) {
         ensure!(source.sha256.is_some() || !is_remote(location), "архив из сети ставится только со сверкой: укажите его SHA-256");
@@ -209,6 +245,16 @@ mod tests {
         let listed = from_catalog(&catalog.to_string_lossy(), "tool").await.unwrap();
         assert_eq!(listed.sha256.as_deref(), Some(sha.as_str()));
         assert!(fetch(&listed, &root.join("w4")).await.unwrap().join("package.yml").is_file());
+        assert_eq!(listed.origin(), from_catalog(&catalog.to_string_lossy(), "tool").await.unwrap().origin());
+        assert_ne!(listed.origin(), packed.origin(), "тот же архив не из каталога — другой источник");
+        // Запись ведёт на пакет с другим именем или другой версии.
+        for (index, (name, version)) in [("cute-widget", "0.1.0"), ("tool", "0.2.0")].into_iter().enumerate() {
+            fs::write(&catalog, format!(r#"{{"version":1,"packages":{{"{name}":{{"version":"{version}","archive":"tool.tar.gz","sha256":"{sha}"}}}}}}"#)).unwrap();
+            let forged = from_catalog(&catalog.to_string_lossy(), name).await.unwrap();
+            let refusal = fetch(&forged, &root.join(format!("f{index}"))).await.unwrap_err().to_string();
+            assert!(refusal.contains(&format!("обещает «{name}» {version}, в архиве «tool» 0.1.0")), "{refusal}");
+        }
+        fs::write(&catalog, format!(r#"{{"version":1,"packages":{{"tool":{{"version":"0.1.0","archive":"tool.tar.gz","sha256":"{sha}"}}}}}}"#)).unwrap();
         assert!(from_catalog(&catalog.to_string_lossy(), "nobody").await.unwrap_err().to_string().contains("Есть: tool"));
 
         // Git: репозиторий клонируется, пакет лежит в подпапке.

@@ -81,13 +81,13 @@ function readState(homeDir: string): KernelState {
 }
 
 /** Отметка установки из внешнего источника: код таких пакетов вне песочницы ждёт отдельного согласия. */
-function readMark(dir: string): { readonly native: readonly string[]; readonly digest: string } | undefined {
+function readMark(dir: string): { readonly native: readonly string[]; readonly digest: string; readonly source?: string } | undefined {
   const file = join(dir, INSTALL_MARK_FILE);
   if (!existsSync(file)) return undefined;
   try {
-    const mark = JSON.parse(readFileSync(file, 'utf8')) as { native?: unknown; digest?: unknown };
-    if (Array.isArray(mark.native) && mark.native.every((name) => typeof name === 'string') && typeof mark.digest === 'string') {
-      return { native: mark.native, digest: mark.digest };
+    const mark = JSON.parse(readFileSync(file, 'utf8')) as { native?: unknown; digest?: unknown; source?: unknown };
+    if (Array.isArray(mark.native) && mark.native.every((name) => typeof name === 'string') && typeof mark.digest === 'string' && ['string', 'undefined'].includes(typeof mark.source)) {
+      return { native: mark.native, digest: mark.digest, ...(typeof mark.source === 'string' ? { source: mark.source } : {}) };
     }
   } catch {
     // Повреждённая отметка — ниже.
@@ -145,6 +145,8 @@ function readCandidate(dir: string, name: string, version: string, key: string):
       memory_mb: count(raw.limits?.memory_mb, 64, 'limits.memory_mb'),
     },
     native,
+    // Согласие дано пакету из этого источника: одноимённому из другого оно не достаётся.
+    ...(mark?.source === undefined ? {} : { source: mark.source }),
   };
   const dependencies = new Map<string, string | undefined>(Object.entries(raw.requires?.packages ?? {}));
   for (const other of called) if (!dependencies.has(other)) dependencies.set(other, undefined);

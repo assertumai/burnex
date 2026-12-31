@@ -226,5 +226,40 @@
   "expected": {
    "plain": "состояние пакетов не читается"
   }
+ },
+ {
+  "name": "согласие привязано к источнику пакета",
+  "home": {
+   "same": {
+    "package.yml": "version: 2\nkind: package\nname: same\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { connections: [github] }\n",
+    ".burnex-install.json": "{\"native\": [], \"digest\": \"x\", \"source\": \"aaa\"}"
+   },
+   "moved": {
+    "package.yml": "version: 2\nkind: package\nname: moved\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { connections: [github] }\n",
+    ".burnex-install.json": "{\"native\": [], \"digest\": \"x\", \"source\": \"bbb\"}"
+   }
+  },
+  "state": {
+   "packages": {
+    "same": {
+     "enabled": true,
+     "consent": {
+      "digest": "1e5cf4250bf5cc35a6115dbb562b381348b26562e053156f32bdf306b2e42874",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "moved": {
+     "enabled": true,
+     "consent": {
+      "digest": "ca8a892c66c16ccf33de559592cfd870c1cee104a5248e671b6d1c5b868df99b",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "expected": {
+   "same": null,
+   "moved": "ждёт согласия, дать: burnex package enable moved"
+  }
  }
 ]

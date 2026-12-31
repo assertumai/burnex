@@ -332,10 +332,10 @@ async fn install_package(State(app): Shared, axum::Json(asked): axum::Json<Insta
         let work = tempfile::tempdir().context("нет временной папки")?;
         let source = match &asked.catalog {
             Some(catalog) => burnex_marketplace::from_catalog(catalog, &asked.source).await?,
-            None => Source { location: asked.source.clone(), reference: asked.reference.clone(), subdir: asked.path.clone(), sha256: asked.sha256.clone() },
+            None => Source { location: asked.source.clone(), reference: asked.reference.clone(), subdir: asked.path.clone(), sha256: asked.sha256.clone(), listed: None },
         };
         let staged = burnex_marketplace::fetch(&source, work.path()).await?;
-        let done = app.kernel.install(&staged)?;
+        let done = app.sandbox.install(&staged, &source.origin())?;
         let mut view = package_view(&app.kernel, &done.name)?;
         view["previous"] = json!(done.previous);
         Ok::<_, anyhow::Error>(view)

@@ -106,6 +106,11 @@ pub struct Package {
 }
 
 impl Package {
+    /// Пакет, который ещё не встал на место: согласия у него нет.
+    pub(crate) fn staged(manifest: PackageManifest, dir: PathBuf, mark: InstallMark) -> Self {
+        Self { scope: Scope::Home, key: manifest.name.clone(), dir: Some(dir), manifest, mark: Some(mark), consent: None }
+    }
+
     pub fn name(&self) -> &str {
         &self.manifest.name
     }
@@ -465,12 +470,16 @@ fn consent_digest(package: &Package) -> String {
             permissions[name] = asked;
         }
     }
-    let request = serde_json::json!({
+    let mut request = serde_json::json!({
         "package": package.key,
         "permissions": permissions,
         "limits": { "call_ms": limits.call_ms, "memory_mb": limits.memory_mb },
         "native": package.mark.as_ref().filter(|mark| !mark.native.is_empty()).map(|mark| &mark.digest),
     });
+    // Согласие дано пакету из этого источника: одноимённому из другого оно не достаётся.
+    if let Some(source) = package.mark.as_ref().and_then(|mark| mark.source.as_ref()) {
+        request["source"] = serde_json::json!(source);
+    }
     hex(&Sha256::digest(request.to_string().as_bytes()))
 }
 

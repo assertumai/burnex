@@ -318,6 +318,7 @@ name = "burnex-marketplace"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "burnex-manifest",
  "flate2",
  "reqwest",
  "serde",

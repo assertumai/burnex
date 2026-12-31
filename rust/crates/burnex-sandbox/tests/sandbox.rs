@@ -497,3 +497,34 @@ async fn jira_package_works_through_its_own_connection() {
     // Чужое подключение пакету не дано: манифест просит только jira.
     assert!(bench.journal().iter().all(|entry| entry["package"] == "jira" && entry["verdict"] == "allowed"));
 }
+
+/// Негодный компонент не встаёт на место рабочего: проверка идёт до замены.
+#[tokio::test(flavor = "multi_thread")]
+async fn broken_update_leaves_the_working_version() {
+    let bench = Bench::new(None, "");
+    let staged = tempfile::tempdir().unwrap();
+    let place = |version: &str, component: &[u8]| {
+        let manifest = std::fs::read_to_string(rust_dir().join("fixtures/versioned/package.yml")).unwrap();
+        let manifest: Vec<String> = manifest
+            .lines()
+            .map(|line| match line.split_once(':') {
+                Some(("wasm", _)) => "wasm: versioned.wasm".to_string(),
+                Some(("package_version", _)) => format!("package_version: {version}"),
+                _ => line.to_string(),
+            })
+            .collect();
+        std::fs::write(staged.path().join("package.yml"), manifest.join("\n")).unwrap();
+        std::fs::write(staged.path().join("versioned.wasm"), component).unwrap();
+        bench.sandbox.install(staged.path(), "источник")
+    };
+    let good = std::fs::read(wasm("fixtures/versioned", None)).unwrap();
+    place("7.0.0", &good).unwrap();
+    bench.sandbox.enable("versioned", Grant { permissions: true, native: false }).unwrap();
+
+    let refusal = format!("{:#}", place("7.0.1", b"not a component").unwrap_err());
+    assert!(refusal.contains("пакет не поставлен") && refusal.contains("«versioned» не загружен"), "{refusal}");
+    let entry = bench.kernel.snapshot().unwrap().entries["versioned"].clone();
+    assert_eq!((entry.package.version().as_str(), entry.status), ("7.0.0", burnex_kernel::Status::Active));
+    bench.sandbox.check("versioned").unwrap();
+    assert_eq!(place("7.0.1", &good).unwrap().previous.as_deref(), Some("7.0.0"));
+}

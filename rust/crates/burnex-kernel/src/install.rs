@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use burnex_manifest::PackageManifest;
@@ -11,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::paths::{hex, key_file};
-use crate::registry::{Kernel, Scope, Status, find};
+use crate::lock::with_lock;
+use crate::registry::{Kernel, Package, Scope, Status, find};
 use crate::state;
 
 /// Итог установки.
@@ -21,6 +23,8 @@ pub struct Installed {
     pub version: String,
     /// Версия, которую заменила эта установка.
     pub previous: Option<String>,
+    /// Прежняя версия пришла из другого источника: её согласие и подключения сняты.
+    pub source_changed: bool,
     pub status: Status,
 }
 
@@ -54,6 +58,10 @@ fn copy_package(from: &Path, to: &Path) -> Result<()> {
 /// переименованием, что и его код: окна, в котором чужой код считается своим, нет.
 const MARK_FILE: &str = ".burnex-install.json";
 
+/// Временная папка установки. Точка в начале: такие папки пакетами не считаются.
+const STAGING_PREFIX: &str = ".install-";
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Папки пакета, код которых исполняется вне песочницы: в шагах прогона, в процессе движка
 /// или в странице интерфейса. Виджетов и экранов здесь нет: у чужого пакета они живут
 /// в изолированной рамке и прав страницы не получают.
@@ -66,6 +74,9 @@ pub(crate) struct InstallMark {
     pub native: Vec<String>,
     /// Отпечаток их содержимого: другой код — новое согласие.
     pub digest: String,
+    /// Отпечаток источника. Сам адрес не хранится: в нём бывает токен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Отметка пакета; повреждённая считается чужим кодом, на который согласия нет.
@@ -75,7 +86,7 @@ pub(crate) fn read_mark(dir: &Path) -> Option<InstallMark> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => String::new(),
     };
-    Some(serde_json::from_str(&text).unwrap_or_else(|_| InstallMark { native: NATIVE_DIRS.map(str::to_string).to_vec(), digest: "повреждена".to_string() }))
+    Some(serde_json::from_str(&text).unwrap_or_else(|_| InstallMark { native: NATIVE_DIRS.map(str::to_string).to_vec(), digest: "повреждена".to_string(), source: None }))
 }
 
 /// Шаг, чей код лежит в компоненте пакета: вне песочницы от него ничего не исполняется.
@@ -116,47 +127,53 @@ fn mark_of(dir: &Path) -> Result<InstallMark> {
             native.push(name.to_string());
         }
     }
-    Ok(InstallMark { native, digest: hex(&hasher.finalize()) })
+    Ok(InstallMark { native, digest: hex(&hasher.finalize()), source: None })
 }
 
 impl Kernel {
-    /// Поставить пакет из подготовленной папки в домашний слой.
-    /// Прежняя версия заменяется целиком; согласие на прежние права остаётся,
-    /// на новые права пакет ждёт согласия заново.
-    pub fn install(&self, staged: &Path) -> Result<Installed> {
-        let file = staged.join("package.yml");
-        let text = fs::read_to_string(&file).with_context(|| format!("в источнике нет package.yml ({})", file.display()))?;
-        let manifest = PackageManifest::parse_text(&text)?;
-        let name = manifest.name.clone();
-
+    /// Поставить пакет из подготовленной папки в домашний слой. `origin` называет источник: другой
+    /// источник — другой пакет, даже если имя то же, поэтому ни согласия, ни подключений он не получает.
+    /// `check` проверяет готовую копию, пока прежняя версия ещё на месте.
+    ///
+    /// Прежняя версия заменяется целиком; у пакета из того же источника согласие на прежние права
+    /// остаётся, на новые права он ждёт согласия заново.
+    pub fn install(&self, staged: &Path, origin: &str, check: impl FnOnce(&Package) -> Result<()>) -> Result<Installed> {
         let packages = self.paths.home_packages();
-        let (target, fresh, old) = (packages.join(&name), packages.join(format!(".{name}.new")), packages.join(format!(".{name}.old")));
-        let _ = fs::remove_dir_all(&fresh);
-        let staging = || -> Result<()> {
-            copy_package(staged, &fresh)?;
-            // Компонент обычно лежит в сборочной папке, которую копия пропускает.
-            if let Some(wasm) = &manifest.wasm {
-                let built = staged.join(wasm);
-                ensure!(built.is_file(), "в источнике нет компонента {wasm}: пакет с кодом ставится собранным");
-                let copy = fresh.join(wasm);
-                fs::create_dir_all(copy.parent().expect("папка компонента"))?;
-                fs::copy(&built, &copy)?;
-            }
-            fs::write(fresh.join(MARK_FILE), serde_json::to_string(&mark_of(&fresh)?)?)?;
-            Ok(())
-        };
-        if let Err(error) = staging() {
-            let _ = fs::remove_dir_all(&fresh);
-            return Err(error);
+        fs::create_dir_all(&packages).with_context(|| format!("не создана папка {}", packages.display()))?;
+        self.sweep_staging();
+        // Папка своя у каждой установки: две одновременные не смешивают файлы.
+        let work = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir_in(&packages).context("нет временной папки")?;
+        let fresh = work.path().join("package");
+        ensure!(staged.join("package.yml").is_file(), "в источнике нет package.yml ({})", staged.display());
+        copy_package(staged, &fresh)?;
+        let manifest = PackageManifest::parse_text(&fs::read_to_string(fresh.join("package.yml"))?)?;
+        // Компонент обычно лежит в сборочной папке, которую копия пропускает.
+        if let Some(wasm) = &manifest.wasm {
+            let built = staged.join(wasm);
+            ensure!(built.is_file(), "в источнике нет компонента {wasm}: пакет с кодом ставится собранным");
+            ensure!(built.canonicalize()?.starts_with(staged.canonicalize()?), "компонент {wasm} — ссылка за пределы пакета");
+            let copy = fresh.join(wasm);
+            fs::create_dir_all(copy.parent().expect("папка компонента"))?;
+            fs::copy(&built, &copy)?;
         }
+        let mark = InstallMark { source: Some(hex(&Sha256::digest(origin.as_bytes()))), ..mark_of(&fresh)? };
+        fs::write(fresh.join(MARK_FILE), serde_json::to_string(&mark)?)?;
+        let candidate = Package::staged(manifest, fresh.clone(), mark);
+        check(&candidate).context("пакет не поставлен")?;
 
-        let swapped = state::update(&self.paths, |state| {
-            let snapshot = self.snapshot_with(state);
-            let previous = match snapshot.entries.get(&name) {
+        let name = candidate.name();
+        let (target, old) = (packages.join(name), packages.join(format!(".{name}.old")));
+        with_lock(&self.paths.kernel_dir(), "packages", || {
+            let previous = match self.snapshot()?.entries.get(name) {
                 Some(known) if known.package.scope == Scope::Home => Some(known.package.version()),
                 Some(known) => bail!("пакет «{name}» уже есть ({}): установка его не заменяет", known.package.scope.label()),
                 None => None,
             };
+            let other_source = read_mark(&target).and_then(|mark| mark.source) != candidate.mark.as_ref().and_then(|mark| mark.source.clone());
+            if other_source {
+                // Раньше замены: снятый посередине процесс не оставит подключение чужому коду.
+                self.withdraw_connections(name)?;
+            }
             let _ = fs::remove_dir_all(&old);
             if target.exists() {
                 fs::rename(&target, &old).with_context(|| format!("не убрана прежняя версия {}", target.display()))?;
@@ -167,17 +184,30 @@ impl Kernel {
                 return Err(error).context("новая версия не поставлена");
             }
             let _ = fs::remove_dir_all(&old);
-            Ok(previous)
-        });
-        let previous = match swapped {
-            Ok(previous) => previous,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&fresh);
-                return Err(error);
-            }
+            let status = find(&self.snapshot()?, name)?.status.clone();
+            Ok(Installed { name: name.to_string(), version: candidate.version(), source_changed: previous.is_some() && other_source, previous, status })
+        })
+    }
+
+    /// Папки установок, снятых на полпути. Идущая установка столько не длится.
+    fn sweep_staging(&self) {
+        let abandoned = |entry: &fs::DirEntry| {
+            entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) && entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|time| time.elapsed().is_ok_and(|age| age > STAGING_MAX_AGE))
         };
-        let status = find(&self.snapshot()?, &name)?.status.clone();
-        Ok(Installed { name, version: manifest.package_version.to_string(), previous, status })
+        for entry in fs::read_dir(self.paths.home_packages()).into_iter().flatten().flatten().filter(abandoned) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+
+    /// Забрать у пакета все выданные подключения.
+    fn withdraw_connections(&self, key: &str) -> Result<()> {
+        if !self.connections()?.connections.values().any(|connection| connection.packages.iter().any(|known| known == key)) {
+            return Ok(());
+        }
+        self.change_connections(|file| {
+            file.connections.values_mut().for_each(|connection| connection.packages.retain(|known| known != key));
+            Ok(())
+        })
     }
 
     /// Замена версии — два переименования. Процесс, снятый между ними, оставил прежнюю
@@ -233,12 +263,7 @@ impl Kernel {
             fs::remove_dir_all(&dir).with_context(|| format!("не удалена папка {}", dir.display()))?;
         }
         // Выданное подключение не достанется другому пакету с тем же именем.
-        if self.paths.connections_file().exists() {
-            self.change_connections(|file| {
-                file.connections.values_mut().for_each(|connection| connection.packages.retain(|known| *known != key));
-                Ok(())
-            })?;
-        }
+        self.withdraw_connections(&key)?;
         self.forget_data(&key);
         Ok(RemoveOutcome::Removed)
     }
@@ -262,6 +287,15 @@ mod tests {
     use crate::paths::Paths;
     use crate::registry::{EnableOutcome, Grant, Kernel, Status};
 
+    /// Поставить без проверки компонента: источник у всех установок один.
+    fn put(kernel: &Kernel, staged: &Path) -> anyhow::Result<super::Installed> {
+        kernel.install(staged, "источник", |_| Ok(()))
+    }
+
+    fn leftovers(home: &Path) -> Vec<String> {
+        fs::read_dir(home.join("packages")).unwrap().flatten().map(|entry| entry.file_name().into_string().unwrap()).filter(|name| name.starts_with('.')).collect()
+    }
+
     fn source(root: &Path, version: &str, connections: &str) -> std::path::PathBuf {
         let dir = root.join(format!("src-{version}"));
         fs::create_dir_all(dir.join("target/wasm32-wasip2/release")).unwrap();
@@ -282,7 +316,7 @@ mod tests {
         let placed = home.path().join("packages/tool");
 
         // Установка: папка на месте, код не запущен, пакет ждёт включения.
-        let first = kernel.install(&source(work.path(), "0.1.0", "github")).unwrap();
+        let first = put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
         assert_eq!((first.name.as_str(), first.version.as_str(), first.previous.as_deref(), &first.status), ("tool", "0.1.0", None, &Status::Disabled));
         assert_eq!(fs::read_to_string(placed.join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.1.0");
         assert!(!placed.join(".git").exists() && !placed.join("target/мусор-сборки").exists());
@@ -292,21 +326,21 @@ mod tests {
         kernel.store_set("tool", "ключ", Some("значение")).unwrap();
 
         // Обновление с теми же правами: пакет продолжает работать.
-        let same = kernel.install(&source(work.path(), "0.1.1", "github")).unwrap();
+        let same = put(&kernel, &source(work.path(), "0.1.1", "github")).unwrap();
         assert_eq!((same.previous.as_deref(), &same.status), (Some("0.1.0"), &Status::Active));
         // Обновление с новым правом: пакет останавливается до нового согласия.
-        let wider = kernel.install(&source(work.path(), "0.2.0", "github, jira")).unwrap();
+        let wider = put(&kernel, &source(work.path(), "0.2.0", "github, jira")).unwrap();
         assert_eq!((wider.previous.as_deref(), &wider.status), (Some("0.1.1"), &Status::NeedsConsent));
         assert_eq!(fs::read_to_string(placed.join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.2.0");
         assert_eq!(kernel.store_get("tool", "ключ").unwrap().as_deref(), Some("значение"), "данные пакета переживают обновление");
-        assert!(!home.path().join("packages/.tool.old").exists() && !home.path().join("packages/.tool.new").exists());
+        assert!(leftovers(home.path()).is_empty());
 
         // Удаление: нет ни папки, ни данных, ни согласия.
         assert_eq!(kernel.remove("tool", false).unwrap(), RemoveOutcome::Removed);
         assert!(!placed.exists());
         assert_eq!(kernel.store_get("tool", "ключ").unwrap(), None);
         assert!(kernel.snapshot().unwrap().entries.is_empty());
-        let again = kernel.install(&source(work.path(), "0.2.0", "github, jira")).unwrap();
+        let again = put(&kernel, &source(work.path(), "0.2.0", "github, jira")).unwrap();
         assert_eq!(again.status, Status::Disabled, "согласие удалённого пакета не возвращается");
     }
 
@@ -329,15 +363,15 @@ mod tests {
         fs::remove_dir_all(own).unwrap();
 
         let source = place(work.path(), "echo раз");
-        assert_eq!(kernel.install(&source).unwrap().status, Status::Disabled);
+        assert_eq!(put(&kernel, &source).unwrap().status, Status::Disabled);
         let EnableOutcome::NeedsConsent(asked) = kernel.enable("helper", Grant { permissions: true, native: false }).unwrap() else { panic!("права песочницы чужой код не разрешают") };
         assert_eq!(asked.native, ["scripts"]);
         assert_eq!(kernel.enable("helper", Grant { permissions: false, native: true }).unwrap(), EnableOutcome::Enabled(Status::Active));
 
         // То же содержимое — согласие в силе, другое — нужно новое.
-        assert_eq!(kernel.install(&source).unwrap().status, Status::Active);
+        assert_eq!(put(&kernel, &source).unwrap().status, Status::Active);
         place(work.path(), "echo два");
-        assert_eq!(kernel.install(&source).unwrap().status, Status::NeedsConsent);
+        assert_eq!(put(&kernel, &source).unwrap().status, Status::NeedsConsent);
         // Отметка источника испорчена: пакет не становится своим.
         fs::write(home.path().join("packages/helper/.burnex-install.json"), "{").unwrap();
         assert_eq!(kernel.snapshot().unwrap().entries["helper"].status, Status::NeedsConsent);
@@ -352,14 +386,14 @@ mod tests {
         fs::write(dir.join("dashboards/main.yml"), "cells: []\n").unwrap();
         fs::write(dir.join("package.yml"), "version: 1\nkind: package\nname: board\ndescription: Пример\npackage_version: 1.0.0\n").unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
-        assert_eq!(kernel.install(&dir).unwrap().status, Status::Active);
+        assert_eq!(put(&kernel, &dir).unwrap().status, Status::Active);
 
         // Шаг в песочнице своего кода вне её не несёт; `file` рядом с `wasm` это меняет.
         fs::create_dir_all(dir.join("steps/safe")).unwrap();
         fs::write(dir.join("steps/safe/step.yml"), "version: 1\nkind: step\nname: safe\ndescription: Шаг\nwasm: true\n").unwrap();
-        assert_eq!(kernel.install(&dir).unwrap().status, Status::Active);
+        assert_eq!(put(&kernel, &dir).unwrap().status, Status::Active);
         fs::write(dir.join("steps/safe/step.yml"), "version: 1\nkind: step\nname: safe\ndescription: Шаг\nwasm: true\nfile: ./go.sh\n").unwrap();
-        assert_eq!(kernel.install(&dir).unwrap().status, Status::Disabled);
+        assert_eq!(put(&kernel, &dir).unwrap().status, Status::Disabled);
     }
 
     #[test]
@@ -367,7 +401,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
-        kernel.install(&source(work.path(), "0.1.0", "github")).unwrap();
+        put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
         let packages = home.path().join("packages");
         fs::rename(packages.join("tool"), packages.join(".tool.old")).unwrap();
         let again = Kernel::new(Paths::new(home.path(), None), vec![]).snapshot().unwrap();
@@ -380,24 +414,24 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
-        kernel.install(&source(work.path(), "0.1.0", "github")).unwrap();
+        put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
 
         let no_wasm = source(work.path(), "0.3.0", "github");
         fs::remove_file(no_wasm.join("target/wasm32-wasip2/release/tool.wasm")).unwrap();
-        assert!(kernel.install(&no_wasm).unwrap_err().to_string().contains("ставится собранным"));
+        assert!(put(&kernel, &no_wasm).unwrap_err().to_string().contains("ставится собранным"));
         let linked = source(work.path(), "0.4.0", "github");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/etc/hosts", linked.join("hosts")).unwrap();
-            assert!(kernel.install(&linked).unwrap_err().to_string().contains("ссылка"));
+            assert!(put(&kernel, &linked).unwrap_err().to_string().contains("ссылка"));
         }
         let empty = work.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        assert!(kernel.install(&empty).unwrap_err().to_string().contains("нет package.yml"));
+        assert!(put(&kernel, &empty).unwrap_err().to_string().contains("нет package.yml"));
 
         let placed = home.path().join("packages/tool");
         assert_eq!(fs::read_to_string(placed.join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.1.0");
-        assert!(!home.path().join("packages/.tool.new").exists());
+        assert!(leftovers(home.path()).is_empty());
 
         // Папку, добавленную командой add, удаление не трогает.
         let own = work.path().join("own");
@@ -406,5 +440,68 @@ mod tests {
         kernel.add(&own).unwrap();
         assert_eq!(kernel.remove("own", false).unwrap(), RemoveOutcome::Removed);
         assert!(own.join("package.yml").is_file());
+    }
+
+    /// Одноимённый пакет из другого источника ни согласия, ни подключений не наследует.
+    #[test]
+    fn another_source_inherits_neither_consent_nor_connections() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        fs::write(kernel.paths.connections_file(), "version: 1\nconnections:\n  github: { approved_hosts: [api.github.com], packages: [tool, other] }\n").unwrap();
+        let granted = || kernel.connections().unwrap().connections["github"].packages.clone();
+
+        let update = put(&kernel, &source(work.path(), "0.1.1", "github")).unwrap();
+        assert_eq!((update.source_changed, &update.status, granted()), (false, &Status::Active, vec!["tool".to_string(), "other".to_string()]));
+
+        // Права и содержимое те же, источник другой.
+        let foreign = kernel.install(&source(work.path(), "0.1.1", "github"), "чужой", |_| Ok(())).unwrap();
+        assert_eq!((foreign.source_changed, &foreign.status, granted()), (true, &Status::NeedsConsent, vec!["other".to_string()]));
+
+        // Пакет, который пользователь написал сам, тоже не уступает своего согласия.
+        let own = home.path().join("packages/tool");
+        fs::remove_file(own.join(".burnex-install.json")).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        assert_eq!(kernel.snapshot().unwrap().entries["tool"].status, Status::Active);
+        assert_eq!(put(&kernel, &source(work.path(), "0.1.1", "github")).unwrap().status, Status::NeedsConsent);
+    }
+
+    #[test]
+    fn refused_update_keeps_the_working_version() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        put(&kernel, &source(work.path(), "0.1.0", "github")).unwrap();
+        kernel.enable("tool", Grant { permissions: true, native: false }).unwrap();
+        let placed = home.path().join("packages/tool");
+        let refused = kernel.install(&source(work.path(), "0.2.0", "github"), "источник", |candidate| {
+            assert_eq!((candidate.version().as_str(), placed.is_dir()), ("0.2.0", true), "проверяется новая версия, пока прежняя на месте");
+            anyhow::bail!("компонент негоден")
+        });
+        assert!(format!("{:#}", refused.unwrap_err()).contains("компонент негоден"));
+        let entry = kernel.snapshot().unwrap().entries["tool"].clone();
+        assert_eq!((entry.package.version().as_str(), &entry.status), ("0.1.0", &Status::Active));
+        assert!(leftovers(home.path()).is_empty());
+    }
+
+    /// Вторая установка целиком проходит, пока первая ещё проверяет свою копию.
+    #[test]
+    fn overlapping_installs_do_not_share_files() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
+        let (first, second) = (source(work.path(), "0.1.0", "github"), source(work.path(), "0.2.0", "github"));
+        fs::write(second.join("only-second"), "").unwrap();
+        let done = kernel.install(&first, "источник", |candidate| {
+            put(&kernel, &second)?;
+            assert_eq!(fs::read_to_string(candidate.dir.as_ref().unwrap().join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.1.0");
+            Ok(())
+        });
+        assert_eq!(done.unwrap().previous.as_deref(), Some("0.2.0"));
+        let placed = home.path().join("packages/tool");
+        assert_eq!(fs::read_to_string(placed.join("target/wasm32-wasip2/release/tool.wasm")).unwrap(), "0.1.0");
+        assert!(!placed.join("only-second").exists() && leftovers(home.path()).is_empty());
     }
 }

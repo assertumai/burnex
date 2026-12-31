@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use burnex_kernel::{Caller, EnableOutcome, Grant, HttpRequest, Kernel, Package, PartKind, Snapshot, Status, Verdict, key_file};
+use burnex_kernel::{Caller, EnableOutcome, Grant, HttpRequest, Installed, Kernel, Package, PartKind, Snapshot, Status, Verdict, key_file};
 use burnex_manifest::PackageManifest;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -318,6 +318,12 @@ impl Sandbox {
         self.inner.compiled(package, &snapshot).map(drop)
     }
 
+    /// Поставить пакет из подготовленной папки. Компонент проверяется до замены: негодное
+    /// обновление не встаёт на место рабочей версии.
+    pub fn install(&self, staged: &std::path::Path, origin: &str) -> Result<Installed> {
+        self.inner.kernel.install(staged, origin, |candidate| self.inner.verify(candidate))
+    }
+
     /// Включить пакет. Пакет с кодом при включении проверяется: компонент компилируется,
     /// импорты связываются, типы библиотек сверяются. Не прошёл проверку — остаётся отключённым.
     pub fn enable(&self, name: &str, grant: Grant) -> Result<EnableOutcome> {
@@ -549,7 +555,7 @@ impl Inner {
         }
 
         let version = package.version();
-        let built = self.build(package, dir, &file, stamp, snapshot).and_then(|fresh| {
+        let built = self.build(package, dir, &file, stamp, snapshot, false).and_then(|fresh| {
             self.check_dependents(name, &fresh, snapshot)?;
             Ok(fresh)
         });
@@ -572,6 +578,17 @@ impl Inner {
         }
     }
 
+    /// Пакет, который ещё не встал на место: компонент компилируется, импорты связываются,
+    /// типы сверяются с работающими соседями. Сосед, которого пока нет, установке не мешает.
+    fn verify(self: &Arc<Self>, candidate: &Package) -> Result<()> {
+        let (Some(dir), Some(wasm)) = (&candidate.dir, &candidate.manifest.wasm) else { return Ok(()) };
+        let file = dir.join(wasm);
+        let stamp = stamp_of(&file).with_context(|| format!("нет файла {}", file.display()))?;
+        let snapshot = self.kernel.snapshot()?;
+        let _loading = self.loading.lock().unwrap();
+        self.build(candidate, dir, &file, stamp, &snapshot, true).map(drop)
+    }
+
     /// Замена версии не должна сломать тех, кто уже пользуется библиотекой пакета.
     /// Зависимый, чей файл на диске тоже заменён, не в счёт: он загрузится следом и сверится сам.
     /// Иначе обновление пары, где изменился тип функции, не прошло бы ни с какой стороны.
@@ -587,7 +604,7 @@ impl Inner {
         Ok(())
     }
 
-    fn build(self: &Arc<Self>, package: &Package, dir: &std::path::Path, file: &std::path::Path, stamp: Stamp, snapshot: &Snapshot) -> Result<Compiled> {
+    fn build(self: &Arc<Self>, package: &Package, dir: &std::path::Path, file: &std::path::Path, stamp: Stamp, snapshot: &Snapshot, staged: bool) -> Result<Compiled> {
         let (name, key, manifest) = (package.name(), package.key(), Arc::new(package.manifest.clone()));
         let component = self.component(key, file).with_context(|| format!("пакет «{name}» не загружен"))?;
         let mut linker: Linker<State> = Linker::new(&self.engine);
@@ -623,6 +640,9 @@ impl Inner {
         // Типы сверяются сейчас, а не в момент вызова. Пакет, который не разрешён в манифесте,
         // не сверяется: вызов к нему ядро отклонит.
         for import in imports.iter().filter(|import| manifest.permissions.packages.contains(&import.target)) {
+            if staged && snapshot.entries.get(&import.target).is_none_or(|entry| entry.status != Status::Active) {
+                continue;
+            }
             let supplier = self.ensure(&import.target, snapshot).with_context(|| format!("пакет «{name}» зовёт пакет «{}»", import.target))?;
             check_import(name, import, &supplier)?;
         }
