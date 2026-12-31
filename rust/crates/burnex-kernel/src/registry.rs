@@ -25,6 +25,9 @@ pub trait Builtin: Send + Sync {
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32>;
 }
 
+/// Первые слова команд самого ядра: они работают при любом составе пакетов.
+pub const KERNEL_COMMANDS: &[&str] = &["alias", "connection", "help", "package", "package-step"];
+
 /// Вид части пакета с кодом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartKind {
@@ -317,6 +320,31 @@ impl Kernel {
     /// Отказ, если встроенный пакет отключён. Ядро, собранное без него, ничего не требует.
     pub fn require_builtin(&self, name: &str) -> Result<()> {
         self.snapshot()?.entries.get(name).filter(|entry| entry.package.scope == Scope::Builtin).map_or(Ok(()), Entry::ensure_active)
+    }
+
+    /// Сокращения пользователя: слово и имя пакета.
+    pub fn aliases(&self) -> Result<BTreeMap<String, String>> {
+        Ok(state::read(&self.paths)?.aliases)
+    }
+
+    /// Задать сокращение. Слова ядра и короткие команды поставки занять нельзя; пакет сам себе
+    /// сокращения не добавляет.
+    pub fn set_alias(&self, word: &str, package: &str) -> Result<()> {
+        let plain = word.starts_with(|first: char| first.is_ascii_lowercase()) && word.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-');
+        ensure!(plain, "сокращение «{word}»: строчные латинские буквы, цифры и дефис, первой — буква");
+        ensure!(!KERNEL_COMMANDS.contains(&word) && self.short_command_owner(word)?.is_none(), "слово «{word}» занято командой burnex");
+        find(&self.snapshot()?, package)?;
+        state::update(&self.paths, |state| {
+            state.aliases.insert(word.to_string(), package.to_string());
+            Ok(())
+        })
+    }
+
+    pub fn remove_alias(&self, word: &str) -> Result<()> {
+        state::update(&self.paths, |state| {
+            ensure!(state.aliases.remove(word).is_some(), "нет сокращения «{word}». Список: burnex alias list");
+            Ok(())
+        })
     }
 
     /// Встроенный пакет, которому принадлежит короткая команда вроде `burnex run`.

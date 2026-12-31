@@ -251,7 +251,9 @@ export const StepManifestSchema = z
     kind: z.literal('step'),
     name: z.string().min(1),
     description: z.string().min(1),
-    file: z.string().min(1).regex(/\S/),
+    /** Файл со своим кодом; у шага пакета в песочнице вместо него `wasm: true`. */
+    file: z.string().min(1).regex(/\S/).optional(),
+    wasm: z.literal(true).optional(),
     params: z.record(z.string(), z.unknown()).optional(),
     output_schema: z.string().optional(),
     runner: z.string().optional(),

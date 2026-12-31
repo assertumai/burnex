@@ -77,6 +77,13 @@ pub(crate) fn read_mark(dir: &Path) -> Option<InstallMark> {
     Some(serde_json::from_str(&text).unwrap_or_else(|_| InstallMark { native: NATIVE_DIRS.map(str::to_string).to_vec(), digest: "повреждена".to_string() }))
 }
 
+/// Шаг, чей код лежит в компоненте пакета: вне песочницы от него ничего не исполняется.
+/// Манифест с `file` рядом с `wasm` движок отклоняет, поэтому здесь он — обычный чужой код.
+fn sandboxed_step(step_dir: &Path) -> bool {
+    let manifest = fs::read_to_string(step_dir.join("step.yml")).ok().and_then(|text| yaml_serde::from_str::<serde_json::Value>(&text).ok());
+    manifest.is_some_and(|manifest| manifest.get("wasm") == Some(&serde_json::Value::Bool(true)) && manifest.get("file").is_none())
+}
+
 fn mark_of(dir: &Path) -> Result<InstallMark> {
     fn walk(root: &Path, dir: &Path, hasher: &mut Sha256) -> Result<bool> {
         let mut entries = fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
@@ -84,6 +91,9 @@ fn mark_of(dir: &Path) -> Result<InstallMark> {
         let mut found = false;
         for path in entries {
             if path.is_dir() {
+                if dir == root.join("steps") && sandboxed_step(&path) {
+                    continue;
+                }
                 found |= walk(root, &path, hasher)?;
                 continue;
             }
@@ -342,6 +352,13 @@ mod tests {
         fs::write(dir.join("package.yml"), "version: 1\nkind: package\nname: board\ndescription: Пример\npackage_version: 1.0.0\n").unwrap();
         let kernel = Kernel::new(Paths::new(home.path(), None), vec![]);
         assert_eq!(kernel.install(&dir).unwrap().status, Status::Active);
+
+        // Шаг в песочнице своего кода вне её не несёт; `file` рядом с `wasm` это меняет.
+        fs::create_dir_all(dir.join("steps/safe")).unwrap();
+        fs::write(dir.join("steps/safe/step.yml"), "version: 1\nkind: step\nname: safe\ndescription: Шаг\nwasm: true\n").unwrap();
+        assert_eq!(kernel.install(&dir).unwrap().status, Status::Active);
+        fs::write(dir.join("steps/safe/step.yml"), "version: 1\nkind: step\nname: safe\ndescription: Шаг\nwasm: true\nfile: ./go.sh\n").unwrap();
+        assert_eq!(kernel.install(&dir).unwrap().status, Status::Disabled);
     }
 
     #[test]

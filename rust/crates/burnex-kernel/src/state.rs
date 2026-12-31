@@ -22,11 +22,14 @@ pub struct State {
     /// Папки, добавленные командой `package add`: имя пакета и путь.
     #[serde(default)]
     pub added: BTreeMap<String, PathBuf>,
+    /// Сокращения пользователя для командной строки: слово и имя пакета.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { version: VERSION, packages: BTreeMap::new(), added: BTreeMap::new() }
+        Self { version: VERSION, packages: BTreeMap::new(), added: BTreeMap::new(), aliases: BTreeMap::new() }
     }
 }
 

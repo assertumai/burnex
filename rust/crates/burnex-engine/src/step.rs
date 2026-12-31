@@ -11,6 +11,7 @@ use burnex_document::lint::{describe_script_unresolved, name_glob_matches};
 use burnex_document::lock::{job_lock_hash, step_key_with};
 use burnex_document::model::{Predicate, ScriptOutcome, Step, StepBody};
 use burnex_document::outputs::{OutputPolicy, needs_var_name, parse_job_outputs};
+use burnex_document::uses::SANDBOX_RUNNER;
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms};
 use indexmap::IndexMap;
@@ -605,7 +606,12 @@ impl Engine<'_> {
                     }
                     extra.push(("uses", record));
                 }
-                (resolved.argv.clone(), false, skip_exit_code, output_schema_path, Some(resolved))
+                let mut argv = resolved.argv.clone();
+                // В журнале и ключе шага — имя, а исполняет тот же файл, что ведёт прогон.
+                if resolved.runner == SANDBOX_RUNNER {
+                    argv[0] = std::env::current_exe().map_or_else(|_| argv[0].clone(), |path| path.to_string_lossy().into_owned());
+                }
+                (argv, false, skip_exit_code, output_schema_path, Some(resolved))
             }
             _ => bail!("шаг не командный"),
         };

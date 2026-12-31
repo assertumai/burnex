@@ -64,3 +64,62 @@ fn installed_code_outside_the_sandbox_waits_for_its_own_flag() {
     assert_eq!(code, 2, "{printed}");
     assert!(printed.contains("отключён"), "{printed}");
 }
+
+/// Шаг, код которого лежит в компоненте пакета, прогон исполняет в песочнице. Согласие дано
+/// пакету проекта, а работа идёт в отдельном дереве: проект у шага остаётся прежним.
+#[test]
+fn pipeline_runs_a_sandboxed_step_of_a_project_package() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/probe");
+    assert!(Command::new("cargo").args(["build", "--quiet", "--release", "--target", "wasm32-wasip2"]).current_dir(&source).status().unwrap().success());
+    let bed = Bed::new();
+    let package = bed.project().join(".burnex/packages/probe");
+    let step = package.join("steps/same");
+    fs::create_dir_all(&step).unwrap();
+    fs::copy(source.join("package.yml"), package.join("package.yml")).unwrap();
+    fs::copy(source.join("target/wasm32-wasip2/release/probe.wasm"), package.join("probe.wasm")).unwrap();
+    let manifest = "version: 1\nkind: step\nname: same\ndescription: Вернуть вход\nwasm: true\nparams: { type: object, properties: { word: { type: string, default: тест } } }\n";
+    fs::write(step.join("step.yml"), manifest).unwrap();
+    fs::write(step.join("out.json"), r#"{"type":"object","required":["word"]}"#).unwrap();
+    fs::write(step.join("step.yml"), format!("{manifest}output_schema: ./out.json\n")).unwrap();
+    fs::write(bed.project().join("pipeline.yml"), "version: 1\nkind: pipeline\nname: one\nworkspace: { mode: worktree }\njobs: { only: { steps: [{ id: go, uses: same, with: { word: привет } }] } }\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]] {
+        assert!(Command::new("git").args(args).current_dir(bed.project()).status().unwrap().success());
+    }
+
+    // Без согласия шага нет, с согласием на права он работает: код вне песочницы пакет не несёт.
+    let (code, printed) = bed.burnex(&["run", "pipeline.yml"]);
+    assert!(code == 2 && printed.contains("probe (проект) отключён"), "{code} {printed}");
+    let (code, printed) = bed.burnex(&["package", "enable", "probe", "--yes"]);
+    assert_eq!(code, 0, "{printed}");
+    let (code, printed) = bed.burnex(&["run", "pipeline.yml"]);
+    assert_eq!(code, 0, "{printed}");
+    let runs = bed.0.path().join(".burnex/runs");
+    let key = fs::read_dir(&runs).unwrap().flatten().map(|entry| entry.path()).find(|path| path.is_dir()).unwrap();
+    let run = fs::read_dir(key).unwrap().flatten().map(|entry| entry.path()).find(|path| path.is_dir() && !path.is_symlink()).unwrap();
+    let output: serde_json::Value = serde_json::from_str(&fs::read_to_string(run.join("jobs/only/steps/01-go/output.json")).unwrap()).unwrap();
+    assert_eq!(output["word"], "привет");
+
+    // Команда пакета: параметры приходят ей документом, сокращение задаёт пользователь.
+    let word = |args: &[&str]| -> String {
+        let (code, printed) = bed.burnex(args);
+        assert_eq!(code, 0, "{args:?}: {printed}");
+        printed
+    };
+    assert_eq!(word(&["package", "probe", "ok"]), "пакет отвечает\n");
+    word(&["alias", "set", "p", "probe"]);
+    assert_eq!(word(&["p", "ok"]), "пакет отвечает\n");
+    assert!(word(&["alias", "list"]).contains("p → probe"));
+    for taken in ["run", "package", "serve"] {
+        let (code, printed) = bed.burnex(&["alias", "set", taken, "probe"]);
+        assert!(code == 1 && printed.contains("занято"), "{taken}: {printed}");
+    }
+    let (code, printed) = bed.burnex(&["p", "ok", "вход", "--лишнее"]);
+    assert!(code == 1 && printed.contains("либо одной строкой"), "{printed}");
+    word(&["alias", "remove", "p"]);
+    assert_eq!(bed.burnex(&["p", "ok"]).0, 1);
+
+    // Шаг, которого манифест пакета не объявляет, — отказ до начала прогона.
+    fs::write(package.join("package.yml"), fs::read_to_string(source.join("package.yml")).unwrap().replace("same: Вернуть", "other: Вернуть")).unwrap();
+    let (code, printed) = bed.burnex(&["run", "pipeline.yml"]);
+    assert!(code == 2 && printed.contains("не объявляет шаг same"), "{code} {printed}");
+}

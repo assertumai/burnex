@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use burnex_document::uses::SANDBOX_COMMAND;
 use burnex_kernel::{Ask, DisableOutcome, EnableOutcome, Grant, Kernel, PartKind, Paths, RemoveOutcome, Scope, Status};
 use burnex_manifest::{CLI, INTERFACE, Limits, PIPELINES, Permissions};
 use burnex_sandbox::Sandbox;
@@ -39,7 +40,11 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex package mock <пакет> <команда> <вход> <файл ответов>
                                           Запустить команду на заготовленных ответах вместо сети
   burnex package <пакет> --help           Команды пакета
-  burnex package <пакет> <команда> [вход]  Исполнить команду пакета
+  burnex package <пакет> <команда> [вход]  Исполнить команду пакета. Параметры — одной строкой
+                                          либо парами --ключ значение: команда получит их JSON
+  burnex alias set <слово> <пакет>        Своё сокращение: burnex <слово> <команда>
+  burnex alias list                       Сокращения
+  burnex alias remove <слово>             Убрать сокращение
 
 Подключения (команды ядра):
   burnex connection list                  Подключения и кому они даны
@@ -70,6 +75,11 @@ fn kernel() -> Result<Arc<Kernel>> {
 }
 
 fn plain_kernel() -> Result<Kernel> {
+    kernel_of(&std::env::current_dir()?)
+}
+
+/// Ядро проекта, в котором лежит `dir`.
+fn kernel_of(dir: &Path) -> Result<Kernel> {
     let named = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
     // Правило одно с движком и экранами: иначе ядро и они читали бы разные каталоги.
     let home = match (named("HOME"), named("BURNEX_HOME")) {
@@ -77,7 +87,7 @@ fn plain_kernel() -> Result<Kernel> {
         (None, Some(home)) => home,
         (None, None) => bail!("не задан ни BURNEX_HOME, ни HOME"),
     };
-    let project = Paths::find_project(&std::env::current_dir()?, &home);
+    let project = Paths::find_project(dir, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
     Ok(Kernel::new(Paths::new(home, project), vec![Box::new(interface::Cli), Box::new(interface::Interface { node_bin: node_bin.clone() }), Box::new(marketplace::Marketplace), Box::new(pipelines::Pipelines { node_bin })]))
 }
@@ -125,12 +135,20 @@ fn run(args: &[String]) -> Result<i32> {
         ["package", name, "--help" | "-h"] => help(&kernel()?, name),
         ["package", name, command, ..] => command_of(&kernel()?, name, command, &args[3..]),
         ["package", name] => help(&kernel()?, name),
+        [SANDBOX_COMMAND, package, step, project] => package_step(package, step, Path::new(project)),
+        ["alias", rest @ ..] => alias(&*kernel()?, rest),
         ["connection", rest @ ..] => connection::run(&kernel()?, rest),
         [command, ..] => {
             let kernel = kernel()?;
             match kernel.short_command_owner(command)? {
                 Some(owner) => command_of(&kernel, &owner, command, &args[1..]),
-                None => bail!("нет команды «{command}». Справка: burnex --help"),
+                None => match kernel.aliases()?.get(*command) {
+                    Some(package) => match &words[1..] {
+                        [] | ["--help" | "-h"] => help(&kernel, package),
+                        [part, ..] => command_of(&kernel, package, part, &args[2..]),
+                    },
+                    None => bail!("нет команды «{command}». Справка: burnex --help"),
+                },
             }
         }
     }
@@ -325,6 +343,76 @@ fn help(kernel: &Arc<Kernel>, name: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// Сокращения пользователя.
+fn alias(kernel: &Kernel, words: &[&str]) -> Result<i32> {
+    match words {
+        ["list"] => {
+            let aliases = kernel.aliases()?;
+            if aliases.is_empty() {
+                println!("Сокращений нет. Задать: burnex alias set <слово> <пакет>");
+            }
+            for (word, package) in aliases {
+                println!("{word} → {package}");
+            }
+        }
+        ["set", word, package] => {
+            kernel.set_alias(word, package)?;
+            println!("Сокращение задано: burnex {word} <команда> — то же, что burnex package {package} <команда>.");
+        }
+        ["remove", word] => {
+            kernel.remove_alias(word)?;
+            println!("Сокращение «{word}» убрано.");
+        }
+        _ => bail!("команда не разобрана. Вызов: burnex alias set <слово> <пакет>, burnex alias list, burnex alias remove <слово>"),
+    }
+    Ok(0)
+}
+
+/// Вход команды пакета: одна строка как есть либо пары `--ключ значение` документом JSON.
+/// Лишнее не отбрасывается молча: команда получила бы не то, что набрал пользователь.
+fn command_input(args: &[String]) -> Result<String> {
+    match args {
+        [] => return Ok(String::new()),
+        [only] if !only.starts_with("--") => return Ok(only.clone()),
+        _ => {}
+    }
+    let mut fields = serde_json::Map::new();
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        let Some(name) = word.strip_prefix("--").filter(|name| !name.is_empty()) else {
+            bail!("параметры команды задаются либо одной строкой, либо парами --ключ значение: лишнее «{word}»");
+        };
+        let (name, value) = match name.split_once('=') {
+            Some((name, value)) => (name, value.to_string()),
+            None => (name, rest.next().with_context(|| format!("после {word} нужно значение"))?.clone()),
+        };
+        if fields.insert(name.to_string(), value.into()).is_some() {
+            bail!("параметр --{name} задан дважды");
+        }
+    }
+    Ok(serde_json::Value::Object(fields).to_string())
+}
+
+/// Шаг пакета в песочнице — так его зовёт прогон. Вход и выход те же, что у шага со скриптом:
+/// файлы `BURNEX_INPUT` и `BURNEX_OUTPUT`. Проект назван явно: рабочее дерево прогона — не он.
+fn package_step(package: &str, step: &str, project: &Path) -> Result<i32> {
+    let input = match std::env::var_os("BURNEX_INPUT") {
+        Some(file) => std::fs::read_to_string(&file).with_context(|| format!("не прочитан вход шага {}", file.to_string_lossy()))?,
+        None => "{}".to_string(),
+    };
+    let sandbox = Sandbox::new(Arc::new(kernel_of(project)?))?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let output = runtime.block_on(sandbox.run(package, PartKind::Step, step, &input))?;
+    println!("{output}");
+    // Выход шага — документ JSON; обычный текст остаётся печатью.
+    if let Some(file) = std::env::var_os("BURNEX_OUTPUT")
+        && serde_json::from_str::<serde_json::Value>(&output).is_ok()
+    {
+        std::fs::write(&file, &output).with_context(|| format!("не записан выход шага {}", file.to_string_lossy()))?;
+    }
+    Ok(0)
+}
+
 fn command_of(kernel: &Arc<Kernel>, name: &str, command: &str, args: &[String]) -> Result<i32> {
     require_cli(kernel)?;
     // Начатый прогон завершается и при отключённых пайплайнах: его шаги зовут команды движка,
@@ -336,10 +424,35 @@ fn command_of(kernel: &Arc<Kernel>, name: &str, command: &str, args: &[String]) 
     if entry.package.scope == Scope::Builtin {
         return kernel.run_builtin(name, command, args);
     }
-    let input = args.first().map(String::as_str).unwrap_or_default();
+    if let [flag] = args
+        && (flag == "--help" || flag == "-h")
+    {
+        return help(kernel, name);
+    }
+    let input = command_input(args)?;
     let sandbox = Sandbox::new(kernel.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let output = runtime.block_on(sandbox.run(name, PartKind::Command, command, input))?;
+    let output = runtime.block_on(sandbox.run(name, PartKind::Command, command, &input))?;
     println!("{output}");
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_input;
+
+    fn input(args: &[&str]) -> Result<String, String> {
+        command_input(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn command_gets_every_parameter_or_a_refusal() {
+        assert_eq!(input(&[]).unwrap(), "");
+        assert_eq!(input(&["{\"a\":1}"]).unwrap(), "{\"a\":1}");
+        assert_eq!(input(&["--title", "Новый PR", "--base=main"]).unwrap(), r#"{"title":"Новый PR","base":"main"}"#);
+        assert!(input(&["один", "два"]).unwrap_err().contains("лишнее «один»"));
+        assert!(input(&["--title", "a", "два"]).unwrap_err().contains("лишнее «два»"));
+        assert!(input(&["--title"]).unwrap_err().contains("нужно значение"));
+        assert!(input(&["--a", "1", "--a", "2"]).unwrap_err().contains("дважды"));
+    }
 }

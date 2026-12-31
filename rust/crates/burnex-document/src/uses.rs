@@ -192,7 +192,8 @@ struct Manifest {
     step_dir: String,
     path: String,
     fingerprint: String,
-    file: String,
+    /// Файл шага; `None` — шаг пакета, который исполняется в песочнице.
+    file: Option<String>,
     runner: Option<String>,
     output_schema: Option<String>,
     params_schema: Option<Value>,
@@ -226,6 +227,13 @@ fn read_manifest(name: &str, layer: &str, step_dir: &str, package: Option<String
     if declared != name {
         return Err(ScriptUnresolved::NameMismatch { name: name.to_string(), manifest_name: declared, manifest_path: path });
     }
+    let (file, wasm) = (field("file"), doc.get("wasm").is_some());
+    if file.is_some() == wasm {
+        return Err(invalid("манифест объявляет ровно одно из file и wasm".to_string()));
+    }
+    if wasm && field("runner").is_some() {
+        return Err(invalid("runner неприменим к шагу в песочнице".to_string()));
+    }
     if let Some(defect) = doc.get("params").and_then(params_schema_defect) {
         return Err(invalid(defect));
     }
@@ -234,7 +242,7 @@ fn read_manifest(name: &str, layer: &str, step_dir: &str, package: Option<String
         package,
         step_dir: step_dir.to_string(),
         fingerprint: fingerprint_content(&text),
-        file: field("file").unwrap_or_default(),
+        file,
         runner: field("runner"),
         output_schema: field("output_schema"),
         params_schema: doc.get("params").cloned(),
@@ -310,6 +318,60 @@ pub struct UsesBuild {
     pub output_schema_path: Option<String>,
 }
 
+/// Файл шага и раннер, который его исполнит.
+fn step_file(name: &str, file: &str, manifest: &Manifest, env: &ScriptEnv) -> Result<Result<ResolvedScript, ScriptUnresolved>, Fault> {
+    let file = match within_step_dir(file, &manifest.step_dir) {
+        Ok(file) => file,
+        Err(detail) => return Ok(Err(ScriptUnresolved::ManifestInvalid { name: name.to_string(), manifest_path: manifest.path.clone(), detail })),
+    };
+    if !is_file(&file) {
+        return Ok(Err(ScriptUnresolved::StepFileMissing { name: name.to_string(), manifest_path: manifest.path.clone(), expected_path: file }));
+    }
+    let content = read_lossy(&file).map_err(|error| Fault::new(format!("Не удалось прочитать файл шага {file}: {error}")))?;
+    let (runner, command) = match select_runner(manifest.runner.as_deref(), &file, &content, env.config) {
+        Ok(runner) => runner,
+        Err(unresolved) => return Ok(Err(unresolved)),
+    };
+    let wrapper = resolve_wrapper(&env.config.runners[&runner], env.script_roots, env.engine_root)?;
+    Ok(Ok(ResolvedScript {
+        argv: command.into_iter().chain(wrapper).chain([file.clone()]).collect(),
+        fingerprint: fingerprint_content(&content),
+        absolute_path: file,
+        layer: manifest.layer.clone(),
+        package: manifest.package.clone(),
+        runner,
+    }))
+}
+
+/// Раннер шага в песочнице; приставка `burnex:` — поставки, в таблице раннеров его нет.
+pub const SANDBOX_RUNNER: &str = "burnex:wasm";
+
+/// Команда `burnex`, которой прогон вызывает шаг в песочнице.
+pub const SANDBOX_COMMAND: &str = "package-step";
+
+/// Шаг пакета в песочнице: код лежит в компоненте пакета, имя шага — в его манифесте.
+/// Первое слово команды — `burnex` без пути: им становится исполняемый файл, который ведёт прогон.
+fn sandboxed_step(name: &str, manifest: &Manifest, env: &ScriptEnv) -> Result<ResolvedScript, String> {
+    let package = manifest.package.as_deref().ok_or("wasm: true действует только у шага пакета: код берётся из его компонента")?;
+    let dir = dirname(&dirname(&manifest.step_dir));
+    let file = join(&[&dir, "package.yml"]);
+    let declared = fs::read_to_string(&file).map_err(|error| format!("не прочитан {file}: {error}"))?;
+    let declared = burnex_manifest::PackageManifest::parse(&declared, package).map_err(|error| format!("{error:#}"))?;
+    if !declared.parts.steps.contains_key(name) {
+        return Err(format!("пакет {package} не объявляет шаг {name} в parts.steps"));
+    }
+    let component = join(&[&dir, declared.wasm.as_deref().ok_or_else(|| format!("у пакета {package} нет компонента wasm"))?]);
+    let code = fs::read(&component).map_err(|error| format!("не прочитан компонент {component}: {error}"))?;
+    Ok(ResolvedScript {
+        argv: ["burnex", SANDBOX_COMMAND, package, name, &env.step_roots.project].map(str::to_string).to_vec(),
+        fingerprint: hex(&Sha256::digest(&code))[..16].to_string(),
+        absolute_path: component,
+        layer: manifest.layer.clone(),
+        package: manifest.package.clone(),
+        runner: SANDBOX_RUNNER.to_string(),
+    })
+}
+
 /// Разрешить переиспользуемый шаг: каталог по слоям, манифест, файл, параметры.
 pub fn resolve_uses_step(name: &str, provided: &Map<String, Value>, env: &ScriptEnv) -> Result<UsesBuild, Fault> {
     let bare = |unresolved: ScriptUnresolved| UsesBuild { uses: UsesOrigin { name: name.to_string(), ..UsesOrigin::default() }, outcome: ScriptOutcome::Unresolved(unresolved), output_schema_path: None };
@@ -348,26 +410,13 @@ pub fn resolve_uses_step(name: &str, provided: &Map<String, Value>, env: &Script
         }
     };
 
-    let file = match within_step_dir(&manifest.file, &manifest.step_dir) {
-        Ok(file) => file,
-        Err(detail) => return Ok(failed(None, invalid(detail), output_schema_path)),
+    let resolved = match &manifest.file {
+        Some(file) => step_file(name, file, &manifest, env)?,
+        None => sandboxed_step(name, &manifest, env).map_err(invalid),
     };
-    if !is_file(&file) {
-        return Ok(failed(None, ScriptUnresolved::StepFileMissing { name: name.to_string(), manifest_path: manifest.path.clone(), expected_path: file }, output_schema_path));
-    }
-    let content = read_lossy(&file).map_err(|error| Fault::new(format!("Не удалось прочитать файл шага {file}: {error}")))?;
-    let (runner, command) = match select_runner(manifest.runner.as_deref(), &file, &content, env.config) {
-        Ok(runner) => runner,
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
         Err(unresolved) => return Ok(failed(None, unresolved, output_schema_path)),
-    };
-    let wrapper = resolve_wrapper(&env.config.runners[&runner], env.script_roots, env.engine_root)?;
-    let resolved = ResolvedScript {
-        argv: command.into_iter().chain(wrapper).chain([file.clone()]).collect(),
-        fingerprint: fingerprint_content(&content),
-        absolute_path: file,
-        layer: manifest.layer.clone(),
-        package: manifest.package.clone(),
-        runner,
     };
 
     let params_invalid = |detail: String| ScriptUnresolved::ParamsInvalid { name: name.to_string(), manifest_path: manifest.path.clone(), detail };

@@ -24,5 +24,5 @@ commands:
   memory: Захват памяти
   hang: Сетевой вызов без ответа
 parts:
-  steps: { echo: Вернуть вход }
+  steps: { echo: Описать вход, same: Вернуть вход без изменений }
   endpoints: { echo: Вернуть запрос, headers: Имена заголовков запроса }

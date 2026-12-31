@@ -86,6 +86,9 @@ impl Package for Probe {
     }
 
     fn step(name: &str, input: &str) -> Result<String, String> {
+        if name == "same" {
+            return Ok(input.to_string());
+        }
         Ok(format!("шаг {name} получил {input}"))
     }
 

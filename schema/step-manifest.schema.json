@@ -24,6 +24,10 @@
       "minLength": 1,
       "pattern": "\\S"
     },
+    "wasm": {
+      "type": "boolean",
+      "const": true
+    },
     "params": {
       "type": "object",
       "propertyNames": {
@@ -42,8 +46,7 @@
     "version",
     "kind",
     "name",
-    "description",
-    "file"
+    "description"
   ],
   "additionalProperties": false
 }

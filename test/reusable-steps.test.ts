@@ -262,6 +262,24 @@ describe('reusable-step: манифест', () => {
     }
   });
 
+  it('шаг в песочнице — внятный отказ: его исполняет только движок на Rust', () => {
+    for (const [manifest, detail] of [
+      [GREET_MANIFEST.replace('file: ./main.cjs', 'wasm: true'), /только движок на Rust/],
+      [GREET_MANIFEST.replace('file: ./main.cjs\n', ''), /ровно одно из file и wasm/],
+      [`${GREET_MANIFEST}\nwasm: true\n`, /ровно одно из file и wasm/],
+    ] as const) {
+      const project = makeProject({ 'burnex.yml': pipelineWithUses('greet') });
+      const stepRoots = isolatedStepRoots(project);
+      writeStepDir(join(stepRoots.project, '.burnex', 'steps'), 'greet', manifest, {
+        'main.cjs': GREET_MAIN,
+        'output.schema.json': GREET_OUTPUT_SCHEMA,
+      });
+      const step = asScript(expandUses(project, stepRoots).pipeline.jobs[0]!.steps[0]!);
+      assert.equal(step.unresolved?.reason, 'manifest_invalid');
+      if (step.unresolved?.reason === 'manifest_invalid') assert.match(step.unresolved.detail, detail);
+    }
+  });
+
   it('file за пределами каталога шага — unresolved manifest_invalid', () => {
     const project = makeProject({ 'burnex.yml': pipelineWithUses('greet') });
     const stepRoots = isolatedStepRoots(project);
