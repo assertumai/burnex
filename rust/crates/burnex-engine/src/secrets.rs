@@ -38,7 +38,7 @@ fn json_form(value: &str) -> String {
 }
 
 impl Masker {
-    fn new(values: impl IntoIterator<Item = String>) -> Self {
+    pub(crate) fn new(values: impl IntoIterator<Item = String>) -> Self {
         let mut ordered: Vec<String> = Vec::new();
         // Значение с кавычкой или обратной чертой узнаётся и в том виде, в каком его печатает JSON.
         for value in values.into_iter().flat_map(|value| [json_form(&value), value]) {
@@ -52,6 +52,11 @@ impl Masker {
 
     pub fn active(&self) -> bool {
         !self.values.is_empty()
+    }
+
+    /// Длина самого длинного значения в байтах: столько без одного хвоста нельзя сбрасывать до конца строки.
+    pub fn longest(&self) -> usize {
+        self.values.iter().map(String::len).max().unwrap_or(0)
     }
 
     pub fn mask(&self, text: &str) -> String {

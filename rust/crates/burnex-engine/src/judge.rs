@@ -218,6 +218,8 @@ impl Engine<'_> {
         let clock = Instant::now();
         let mut on_line = |line: &str| -> bool {
             stream.apply(backend::parse(name, line, true));
+            // Непонятую строку судьи журнал не несёт.
+            stream.unparsed.clear();
             false
         };
         let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(&launch.stdin), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(trial.run, trial.step, silent))) }, trial.run.cancel, Some(&mut on_line))?;

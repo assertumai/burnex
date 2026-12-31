@@ -38,6 +38,14 @@ jobs:
         run: 'true'
         expect:
           - exit_code: 3
+  long-output:
+    steps:
+      - id: end-out-of-sight
+        run: "head -c 1000100 /dev/zero | tr '\\0' x; echo; echo конец"
+        expect:
+          - not_matches: конец
+          - matches: вывод обрезан
+          - matches: конец
   after-skip:
     needs: [skips]
     steps:

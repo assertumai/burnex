@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::backend::{self, Delta, Event, Invocation, Refusal};
 use crate::prices::{Prices, estimate};
-use crate::process::{Ended, GRACE, Spawn, watch_process};
+use crate::process::{Ended, GRACE, Spawn, captured_log, watch_process};
 use crate::step::Place;
 use crate::usage::Exceeded;
 use crate::step::{Check, Performed};
@@ -157,7 +157,7 @@ pub(crate) struct Stream {
     /// Отказы в правах: инструмент и его вход.
     denials: Vec<(String, Option<Value>)>,
     observed: BTreeSet<Vec<u16>>,
-    unparsed: Vec<String>,
+    pub unparsed: Vec<String>,
     seen_messages: BTreeSet<String>,
     /// Диалог, который сообщил сам бэкенд.
     session: Option<String>,
@@ -511,25 +511,31 @@ impl Engine<'_> {
                 usage
             };
             // Поток читается по мере прихода: расход, перешедший потолок, обрывает попытку.
+            // Непонятая строка уходит в журнал сразу: копить их до конца вызова — держать в памяти весь вывод.
+            let mut unwritten = None;
             let mut on_line = |line: &str| -> bool {
-                if stream.apply(backend::parse(agent, line, !resume)) {
+                let spent = stream.apply(backend::parse(agent, line, !resume));
+                for line in stream.unparsed.drain(..) {
+                    unwritten = self.event(json!({ "kind": "backend.unparsed", "job": job_id, "step": step_id, "line": line })).err().or(unwritten.take());
+                }
+                if spent {
                     let usage = account(&mut stream);
                     if exceeded.is_none() {
                         exceeded = self.exceeded(run, Some((step, started)), Some(&usage));
                     }
                 }
-                exceeded.is_some()
+                exceeded.is_some() || unwritten.is_some()
             };
             let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(&launch.stdin), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))) }, run.cancel, Some(&mut on_line))?;
             drop(slot);
+            if let Some(error) = unwritten {
+                return Err(error);
+            }
             stream.text = stream.answer();
             // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.
             if let Some(named) = &stream.session {
                 session_id = Some(named.clone());
                 self.state().sessions.started.insert(alias.clone(), named.clone());
-            }
-            for line in &stream.unparsed {
-                self.event(json!({ "kind": "backend.unparsed", "job": job_id, "step": step_id, "line": line }))?;
             }
             for (tool, input) in &stream.denials {
                 let mut event = json!({ "kind": "permission.denied", "job": job_id, "step": step_id, "attempt": number, "tool": tool });
@@ -588,7 +594,7 @@ impl Engine<'_> {
                 }
                 _ if exit_code != Some(0) => {
                     // Причину бэкенд пишет в конец своего потока ошибок.
-                    let errors = String::from_utf8_lossy(&fs::read(&stderr).unwrap_or_default()).trim().to_string();
+                    let errors = captured_log(&stderr).trim().to_string();
                     let lines: Vec<&str> = errors.split('\n').collect();
                     let detail = lines[lines.len().saturating_sub(3)..].join("\n");
                     vec![json!({ "predicate": "backend", "passed": false, "hard": true, "actual": exit_code, "detail": if detail.is_empty() { format!("бэкенд завершился кодом {}", code_text()) } else { detail } })]

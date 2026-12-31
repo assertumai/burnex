@@ -22,7 +22,7 @@ use crate::anchor::{Anchor, Kind};
 use crate::resume::Decision;
 use crate::usage::Exceeded;
 use crate::job::{JobRun, Trail};
-use crate::process::{Ended, GRACE, Spawn, run_process, watch_process};
+use crate::process::{Ended, GRACE, Spawn, CAPTURE_LIMIT, captured, captured_log, run_process, watch_process};
 use crate::{Engine, document, make_dir};
 
 /// Чем кончился шаг со всеми его попытками.
@@ -685,7 +685,7 @@ impl Engine<'_> {
                     // Проверки видят окружение первой попытки, как у движка.
                     // Проверки идут с окружением первой попытки и без значений секретов, названных шагом.
                     let check_env = if number == 1 && step.common.secrets.as_ref().is_none_or(Vec::is_empty) { env } else { self.step_env(run, Some(step), Some(step_dir), 1).0 };
-                    let text = fs::read(step_dir.join(format!("stdout{suffix}.log"))).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+                    let text = captured_log(&step_dir.join(format!("stdout{suffix}.log")));
                     // Изменённые пути нужны только проверке границ.
                     let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
@@ -849,9 +849,13 @@ impl Engine<'_> {
                 },
                 Predicate::Cmd { command } => {
                     // Оба потока — одним, в порядке появления; в каталоге шага вывод проверки не остаётся.
-                    let mut lines = Vec::new();
+                    let mut output = String::new();
                     let mut on_line = |line: &str| {
-                        lines.push(line.to_string());
+                        // Подробность несёт только начало вывода: остальное незачем и копить.
+                        if output.len() <= CAPTURE_LIMIT * 3 {
+                            output.push_str(line);
+                            output.push('\n');
+                        }
                         false
                     };
                     let sink = Path::new("/dev/null");
@@ -868,7 +872,7 @@ impl Engine<'_> {
                             Ended::Canceled => "прогон отменён\n".to_string(),
                             _ => String::new(),
                         };
-                        result["detail"] = json!(format!("{command}:\n{stopped}{}", lines.join("\n").trim()));
+                        result["detail"] = json!(format!("{command}:\n{stopped}{}", captured(output).trim()));
                     }
                     result
                 }
