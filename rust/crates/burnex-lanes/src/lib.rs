@@ -6,6 +6,9 @@
 //! Составной прогон (`project.nested_repos`) не перенесён: команда отдаёт его
 //! движку на Node.
 
+#[macro_use]
+extern crate burnex_base;
+
 pub mod apply;
 pub mod backlog;
 pub mod check;

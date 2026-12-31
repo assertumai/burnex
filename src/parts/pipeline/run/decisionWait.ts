@@ -45,6 +45,8 @@ export interface WaitForDecisionOptions {
   readonly carried?: {
     readonly record: DecisionRequestFile;
     readonly source: string;
+    /** Шаг изменился с тех пор, как человек отвечал: решение ему не адресовано. */
+    readonly stale?: boolean;
     readonly onApplied: () => void;
   };
 }
@@ -136,6 +138,12 @@ export function waitForDecision(options: WaitForDecisionOptions): Promise<Decisi
       if (pending === undefined) return false;
       carried = undefined;
       pending.onApplied();
+      if (pending.stale === true) {
+        options.onRefused(
+          `решение, перенесённое из прогона ${pending.source}, не применено: шаг, его входы или вопрос изменились с тех пор`,
+        );
+        return false;
+      }
       try {
         const validated = validateDecision(options.awaiting, toProposed(pending.record), options.knownSteps);
         finish({ kind: 'decided', decision: validated, by: 'user' });

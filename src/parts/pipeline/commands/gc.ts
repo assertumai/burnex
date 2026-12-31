@@ -9,6 +9,7 @@ import {
   type UsageRecordSelectTraits,
 } from '../run/journal/usageStore.js';
 import { cleanupRun, listCandidates, selectOlderThan } from '../run/cleanup.js';
+import { isRunAlive } from '../run/journal/reader.js';
 import { formatBytes, parseDuration } from '../../../kernel/units.js';
 import { ExitCode, BurnexError, type ExitCodeValue } from '../../../kernel/errors.js';
 import { formatColumns } from '../../../kernel/cli/output.js';
@@ -174,7 +175,14 @@ export function runGcCommand(
   }
 
   let freed = 0;
+  let removed = 0;
   for (const candidate of selected) {
+    // Момент завершения у живого прогона не записан, и возраст считается от запуска.
+    if (isRunAlive(candidate.paths)) {
+      write(`пропущен, ещё идёт: ${shortRunId(candidate.runId)}`);
+      continue;
+    }
+    removed += 1;
     const result = cleanupRun(candidate.paths);
     freed += candidate.sizeBytes;
     write(`удалён: ${shortRunId(candidate.runId)} (${formatBytes(candidate.sizeBytes)})`);
@@ -185,7 +193,7 @@ export function runGcCommand(
       write(`  каталог сохранён ради продолжения прогоном ${shortRunId(item.adoptedBy)}: ${item.path}`);
     }
   }
-  write(`освобождено: ${formatBytes(freed)}, прогонов ${selected.length}`);
+  write(`освобождено: ${formatBytes(freed)}, прогонов ${removed}`);
   return ExitCode.ok;
 }
 

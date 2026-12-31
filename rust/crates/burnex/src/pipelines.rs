@@ -1,6 +1,7 @@
 //! Встроенный пакет «пайплайны» переходного периода: чтение прогонов (`runs.rs`) и
 //! проверки `lint`, `config`, `schema` (`checks.rs`) ведёт Rust, остальные команды исполняет нынешний движок на Node. Пакет остаётся отключаемым, как любой другой.
 
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -68,7 +69,8 @@ impl Builtin for Pipelines {
         let Some(bin) = &self.node_bin else {
             bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
         };
-        let status = Command::new("node").arg(bin).arg(command).args(args).status().context("не запущен node")?;
-        Ok(status.code().unwrap_or(1))
+        // Процесс заменяется, а не порождается: сигналы и pid должны быть у того, кто ведёт вызов.
+        // Возврат из `exec` — всегда отказ запуска.
+        Err(Command::new("node").arg(bin).arg(command).args(args).exec()).context("не запущен node")
     }
 }

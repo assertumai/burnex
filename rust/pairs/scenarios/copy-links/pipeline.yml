@@ -1,0 +1,14 @@
+version: 1
+kind: pipeline
+name: copy-links
+jobs:
+  prepare:
+    steps:
+      - id: links
+        run: [sh, -c, 'ln -s data.txt near; mkdir -p sub; ln -s ../data.txt sub/up; ln -s sub dir; ln -s nowhere broken; rm gone.txt']
+  use:
+    needs: [prepare]
+    workspace: { mode: copy }
+    steps:
+      - id: look
+        run: [sh, -c, 'for l in near sub/up dir broken; do readlink "$l"; done; test ! -e gone.txt; echo через-ссылку > near; cat data.txt']

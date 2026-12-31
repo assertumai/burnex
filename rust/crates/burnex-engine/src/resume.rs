@@ -15,8 +15,8 @@ use indexmap::IndexMap;
 
 use anyhow::{Context, Result};
 use burnex_document::config::typed::Config;
-use burnex_document::graph::execution_order;
-use burnex_document::lock::{job_lock_hash, parse_lock};
+use burnex_document::graph::{execution_order, loop_entry_points};
+use burnex_document::lock::{job_lock_hash, parse_lock, same_job, serialize_lock};
 use burnex_document::model::{ExpandedPipeline, Job, Step, StepBody};
 use burnex_journal::short_run_id;
 use serde_json::{Value, json};
@@ -274,10 +274,17 @@ impl From {
         let Some(target) = jobs.iter().find(|job| job.id == from.job) else {
             return refuse(format!("Работа {} в пайплайне не объявлена", from.job), format!("Доступны: {}", jobs.iter().map(|job| job.id.as_str()).collect::<Vec<_>>().join(", ")));
         };
-        if let Some(step) = &from.step {
-            if !target.steps.iter().any(|item| &item.common.id == step) {
-                return refuse(format!("Работа {} не объявляет шаг {step}", from.job), format!("Шаги работы: {}", target.steps.iter().map(|item| item.common.id.as_str()).collect::<Vec<_>>().join(", ")));
-            }
+        if let Some(step) = from.step.as_ref().filter(|step| !target.steps.iter().any(|item| &item.common.id == *step)) {
+            return refuse(format!("Работа {} не объявляет шаг {step}", from.job), format!("Шаги работы: {}", target.steps.iter().map(|item| item.common.id.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        // Цикл — единица повтора: точка внутри него описывала бы проход, которого в новом прогоне нет.
+        if let Some(def) = expanded.pipeline.loops.iter().find(|def| def.jobs.contains(&from.job))
+            && let Some(entry) = loop_entry_points(&graph_of(&expanded.pipeline), &def.jobs).into_iter().next()
+            && (entry != from.job || from.step.is_some())
+        {
+            return refuse(format!("Работа {} состоит в цикле {} — возобновление с участника цикла или его шага невозможно", from.job, def.id), format!("Цикл переисполняется с первого прохода. Укажите --from {entry}"));
+        }
+        if from.step.is_some() {
             if target.session == "shared" {
                 return refuse(
                     format!("Работа {} объявляет session: shared — возобновление с отдельного шага невозможно", target.id),
@@ -309,15 +316,58 @@ struct Tree<'a> {
     changed: Option<Vec<String>>,
     /// Почему состояния прошлого прогона с сегодняшним не сравнить вовсе: состав вложенных репозиториев другой.
     incomparable: Option<String>,
+    /// Дерево перед первой итерацией или первым проходом: по адресу шага работы с повторами.
+    bases: HashMap<String, String>,
+}
+
+/// Дерево, с которого шаг начал свою правку, у работ с `until` и участников циклов. Запись шага в
+/// `status.json` — последней итерации последнего прохода, и её `tree_before` уже несёт правки прежних:
+/// без этого основания возобновление возвращало бы только последнюю итерацию.
+fn loop_bases(expanded: &ExpandedPipeline, source: &Source) -> HashMap<String, String> {
+    let pipeline = &expanded.pipeline;
+    let paths = burnex_journal::RunPaths { dir: source.dir.clone() };
+    let before = |job: &str, step: &str, at: [Option<u32>; 3]| -> Option<String> {
+        let record: Value = serde_json::from_slice(&fs::read(burnex_journal::find_step_dir_at(&paths, job, step, at)?.join("step.json")).ok()?).ok()?;
+        record["tree_before"].as_str().map(str::to_string)
+    };
+    let mut bases = HashMap::new();
+    let records = source.status["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let repeated = |record: &Value| record["iterations"].as_u64().unwrap_or(1) > 1;
+    for record in records.iter().filter(|record| repeated(record)) {
+        let job = record["id"].as_str().unwrap_or_default();
+        for id in steps_of(record).iter().filter_map(|step| step["id"].as_str()) {
+            if let Some(base) = before(job, id, [None, None, Some(1)]) {
+                bases.insert(format!("{job}/{id}"), base);
+            }
+        }
+    }
+    // Основание первого прохода цикла раньше первой итерации любого прохода.
+    let graph = graph_of(pipeline);
+    for def in &pipeline.loops {
+        if !source.status["loops"].as_array().into_iter().flatten().any(|record| record["id"].as_str() == Some(&def.id) && repeated(record)) {
+            continue;
+        }
+        let entry = loop_entry_points(&graph, &def.jobs).into_iter().next().and_then(|id| pipeline.jobs.iter().find(|job| job.id == id));
+        let Some(base) = entry.and_then(|entry| before(&entry.id, &entry.steps.first()?.common.id, [Some(1), Some(1), Some(1)])) else { continue };
+        for record in records.iter().filter(|record| def.jobs.iter().any(|job| record["id"].as_str() == Some(job))) {
+            for id in steps_of(record).iter().filter_map(|step| step["id"].as_str()) {
+                bases.insert(format!("{}/{id}", record["id"].as_str().unwrap_or_default()), base.clone());
+            }
+        }
+    }
+    bases
 }
 
 impl Tree<'_> {
     /// Пути, которые произвёл шаг прошлого прогона.
-    fn produced(&self, step: &Value) -> Option<Vec<String>> {
+    fn produced(&self, address: &str, step: &Value) -> Option<Vec<String>> {
         if self.incomparable.is_some() {
             return None;
         }
-        let (before, after) = (anchor_of(step, "tree_before")?, anchor_of(step, "tree_id")?);
+        let (mut before, after) = (anchor_of(step, "tree_before")?, anchor_of(step, "tree_id")?);
+        if let Some(base) = self.bases.get(address) {
+            before.id.clone_from(base);
+        }
         self.anchorer.changed_paths(&before, &after).ok()
     }
 
@@ -336,8 +386,8 @@ impl Tree<'_> {
     }
 
     /// Результаты шага, тронутые после прошлого прогона.
-    fn clobbered(&self, step: &Value) -> Vec<String> {
-        let (Some(changed), Some(produced)) = (&self.changed, self.produced(step)) else { return Vec::new() };
+    fn clobbered(&self, address: &str, step: &Value) -> Vec<String> {
+        let (Some(changed), Some(produced)) = (&self.changed, self.produced(address, step)) else { return Vec::new() };
         changed.iter().filter(|path| produced.contains(path)).cloned().collect()
     }
 }
@@ -360,7 +410,7 @@ pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: 
     // Файлы определения пайплайна правкой дерева не считаются: их изменение ловит ключ шага.
     let definitions: HashSet<String> = std::iter::once(&pipeline.file).chain(pipeline.jobs.iter().map(|job| &job.source)).filter_map(|file| Path::new(file).strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).collect();
     let changed = final_anchor(&source.status).filter(|_| incomparable.is_none()).and_then(|before| anchorer.changed_paths(&before, &anchorer.capture().ok()?).ok()).map(|paths| paths.into_iter().filter(|path| !definitions.contains(path)).collect());
-    let tree = Tree { anchorer: &anchorer, changed, incomparable };
+    let tree = Tree { anchorer: &anchorer, changed, incomparable, bases: loop_bases(expanded, source) };
     let built = build(expanded, config, source, &tree, from.as_ref(), engine_root);
     drop(anchorer);
     let _ = fs::remove_dir_all(&state);
@@ -382,11 +432,12 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     let mut suffix: HashSet<String> = HashSet::new();
     let past: Vec<(String, &Value)> = order.iter().filter_map(|job| record_of(job).map(|record| (job, record))).flat_map(|(job, record)| steps_of(record).iter().map(|step| (format!("{}/{}", job.id, step["id"].as_str().unwrap_or_default()), step))).collect();
     for (address, step) in past.iter().rev() {
-        suffix.extend(tree.produced(step).unwrap_or_default());
+        suffix.extend(tree.produced(address, step).unwrap_or_default());
         produced_from.insert(address.clone(), suffix.clone());
     }
 
-    let source_conditions: HashMap<String, Option<String>> = parse_lock(&fs::read_to_string(source.dir.join("pipeline.lock.yml")).unwrap_or_default()).jobs.into_iter().map(|job| (job.id, job.condition)).collect();
+    let source_lock = fs::read_to_string(source.dir.join("pipeline.lock.yml")).unwrap_or_default();
+    let source_conditions: HashMap<String, Option<String>> = parse_lock(&source_lock).jobs.into_iter().map(|job| (job.id, job.condition)).collect();
     let inputs_before = source.status["inputs"].as_object();
     let same_inputs = pipeline.inputs.keys().chain(inputs_before.into_iter().flat_map(|inputs| inputs.keys())).all(|key| pipeline.inputs.get(key) == inputs_before.and_then(|inputs| inputs.get(key)));
 
@@ -406,8 +457,12 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     for job in &order {
         let record = record_of(job);
         let skipped_before = record.is_some_and(|record| record["status"].as_str() == Some("skipped") && record["skip"].as_str() == Some("condition") && steps_of(record).is_empty());
-        if skipped_before && poisoned.is_none() && same_inputs && job.condition.is_some() && source_conditions.get(&job.id) == Some(&job.condition) && from.is_none_or(|from| from.job != job.id) {
-            let reason = format!("пропущена условием, как в прошлом прогоне ({})", job.condition.as_deref().unwrap_or_default());
+        // Участник цикла мог исполняться в ранних проходах, и дерево зависит от всего его определения;
+        // работу вне цикла пропустило только её условие.
+        let looped = pipeline.loops.iter().any(|def| def.jobs.contains(&job.id));
+        let same_skip = || if looped { same_job(&source_lock, &serialize_lock(pipeline), &job.id) } else { job.condition.is_some() && source_conditions.get(&job.id) == Some(&job.condition) };
+        if skipped_before && poisoned.is_none() && same_inputs && from.is_none_or(|from| from.job != job.id) && same_skip() {
+            let reason = job.condition.as_deref().map_or_else(|| "пропущена в последнем проходе цикла, как в прошлом прогоне".to_string(), |condition| format!("пропущена условием, как в прошлом прогоне ({condition})"));
             steps.extend(job.steps.iter().map(|step| StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision: Decision::Skip(reason.clone()) }));
             continue;
         }
@@ -429,11 +484,15 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
             ignored.extend(edits);
             let decision = match (reason, previous) {
                 (None, Some(previous)) if previous["status"].as_str() == Some("success") => {
-                    let own = tree.produced(previous).unwrap_or_default();
+                    let own = tree.produced(&address, previous).unwrap_or_default();
                     produced_by_job.entry(&job.id).or_default().extend(own.iter().cloned());
                     produced.extend(own);
                     last_reused_by_job.insert(&job.id, previous);
-                    last_reused = Some(previous);
+                    // Каталогу запуска годится только якорь работы, которая в нём и шла: якорь отдельного
+                    // дерева описывает чужую копию.
+                    if job.workspace.mode == "cwd" {
+                        last_reused = Some(previous);
+                    }
                     Decision::Reuse(previous.clone())
                 }
                 // Оборванный шаг продолжил бы сессию агента; шагов агента здесь нет, поэтому он исполняется заново.
@@ -563,7 +622,7 @@ impl Question<'_> {
         let key_changed = previous["key"].as_str() != Some(&key);
         let nothing = HashSet::new();
         let touched = tree.touched(self.job, self.produced_after.unwrap_or(&nothing));
-        let clobbered = tree.clobbered(previous);
+        let clobbered = tree.clobbered(&format!("{}/{}", self.job.id, self.step.common.id), previous);
         if self.is_above {
             if key_changed {
                 return reason("изменилось определение шага, промпт или бэкенд".to_string());

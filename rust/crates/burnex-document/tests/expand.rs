@@ -183,11 +183,14 @@ fn expand_repo(path: &str, inputs: &Map<String, Value>, engine: &str) -> (Value,
 fn repository_pipelines_expand_as_typescript_does() {
     let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/expand-repo.json")).unwrap();
     let engine = engine_root().to_string_lossy().into_owned();
+    let main = burnex_document::expand::find_project_root(&engine);
     let mut failures = Vec::new();
     for case in &cases {
         let path = case["path"].as_str().unwrap();
         let (got, home) = expand_repo(path, case["inputs"].as_object().unwrap(), &engine);
         let got = mask(&serde_json::from_str(&serde_json::to_string(&got).unwrap().replace(&home, "<home>")).unwrap(), "\u{0}", &engine);
+        // В связанном рабочем дереве корнем проекта считается главный репозиторий: для сверки это то же место.
+        let got: Value = serde_json::from_str(&got.to_string().replace(&main, "<engine>")).unwrap();
         let (mut got, lock) = (got.clone(), got["lock"].clone());
         got.as_object_mut().unwrap().remove("lock");
         let lint = got.as_object_mut().unwrap().remove("lint").unwrap_or(Value::Null);

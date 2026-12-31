@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use burnex_base::units::js_number;
@@ -33,7 +34,19 @@ pub(crate) struct JobRun<'j> {
     pub pass: Option<&'j Pass>,
     /// Когда работа началась: от этого момента идёт её бюджет времени.
     pub started: std::time::Instant,
+    /// Просьба об отмене, которую слушает работа.
+    pub cancel: &'j AtomicBool,
 }
+
+impl JobRun<'_> {
+    pub fn canceled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// Просьба, которой никогда не бывает: завершающая работа `needs: all`, начатая после
+/// отмены, идёт до конца — ей и убирать за отменённым прогоном.
+static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Состояния дерева по ходу работы.
 #[derive(Default)]
@@ -72,12 +85,20 @@ impl Trail {
 }
 
 /// Причины отказа, при которых повтор работы имеет смысл.
+/// Паника внутри работы — такой же её отказ, как ошибка: планировщик ждёт исхода каждой нити.
+fn contained<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)).unwrap_or_else(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+        anyhow::bail!("внутренняя ошибка исполнителя: {}", text.unwrap_or("причина не названа"))
+    })
+}
+
 const RETRYABLE: &[&str] = &["expect_failed", "timeout", "spawn_failed", "until_not_met"];
 
 impl Engine<'_> {
     /// Начало работы: каталог, событие, запись. Зовёт планировщик — в порядке запуска.
     pub(crate) fn begin_job(&self, job: &Job) -> Result<()> {
-        make_dir(&self.job_dir(&job.id))?;
+        make_dir(&self.job_dir(&job.id).join("scratch"))?;
         self.event(json!({ "kind": "job.started", "job": job.id }))?;
         self.update_record(&job.id, |record| {
             record["status"] = json!("running");
@@ -112,8 +133,10 @@ impl Engine<'_> {
 
     /// Исполнить работу. Ошибка самого исполнителя — отказ работы, а не прогона.
     pub(crate) fn execute(&self, job: &Job, pass: Option<&Pass>, jobs: &Value) -> Result<Outcome> {
-        let outcome = self.run_job(job, pass, jobs);
+        let outcome = contained(|| self.run_job(job, pass, jobs));
         self.with_trees(|trees, _| trees.end(&job.id))?;
+        // Каталог черновиков без черновиков в журнале не остаётся; непустой `remove_dir` не тронет.
+        drop(std::fs::remove_dir(self.job_dir(&job.id).join("scratch")));
         match outcome {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
@@ -213,7 +236,8 @@ impl Engine<'_> {
     fn run_attempts(&self, job: &Job, declared: &Job, job_dir: &std::path::Path, cwd: &std::path::Path, pass: Option<&Pass>, trail: &mut Trail) -> Result<Outcome> {
         let limit = job.attempts.max.0 as u32;
         let started = std::time::Instant::now();
-        let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, previous_check: None, attempt, pass, started };
+        let cancel = if self.canceled() && self.graph.terminal.contains(&job.id) { &NEVER } else { self.cancel_flag() };
+        let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, previous_check: None, attempt, pass, started, cancel };
         if limit <= 1 {
             return self.run_iterations(run(None), trail);
         }
@@ -240,7 +264,7 @@ impl Engine<'_> {
             }
             self.event(event)?;
             let retryable = outcome.status == "failed" && !outcome.terminal && outcome.cause.is_some_and(|cause| RETRYABLE.contains(&cause));
-            if !retryable || attempt == limit {
+            if !retryable || attempt == limit || run(None).canceled() {
                 return finish(outcome, attempt);
             }
             last = Some(outcome);
@@ -283,6 +307,9 @@ impl Engine<'_> {
         let mut script_calls = 0;
         for iteration in 1..=limit {
             self.event(json!({ "kind": "iteration.started", "job": job.id, "iteration": iteration }))?;
+            if iteration > 1 {
+                self.state().usage.begin_iteration(&job.id);
+            }
             run.iteration = Some(iteration);
             run.previous_check.clone_from(&previous);
             let outcome = self.run_steps(&run, trail)?;
@@ -294,13 +321,16 @@ impl Engine<'_> {
             // Проверки цикла видят окружение работы, без шага.
             let (env, _) = self.step_env(&run, None, None, 1);
             let timeout = std::time::Duration::from_millis(self.config.defaults.step_timeout_ms.0 as u64);
-            let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed: None, dir: &run.job_dir, attempt: 1, timeout, calls: &mut script_calls, structured: None };
+            let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed: None, dir: &run.job_dir, attempt: 1, timeout, calls: &mut script_calls, structured: None, cancel: run.cancel };
             let results = self.evaluate(&until.check, check)?;
             let passed = results.iter().all(|result| result["passed"] == true || result["hard"] == false);
             self.event(json!({ "kind": "iteration.finished", "job": job.id, "iteration": iteration, "passed": passed }))?;
             self.update_record(&job.id, |record| record["iterations"] = json!(iteration));
             if passed {
                 return Ok(self.unpublished_outputs(job).unwrap_or(outcome));
+            }
+            if run.canceled() {
+                return Ok(Outcome::canceled("прогон отменён"));
             }
             previous = Some(results);
             if self.exceeded(&run, None, None).is_some() {
@@ -330,6 +360,7 @@ impl Engine<'_> {
             }
             let detail = || format!("шаг {}: {}", step.common.id, done.reason.clone().unwrap_or_default());
             match done.status {
+                "unstarted" => return Ok(Outcome::canceled("прогон отменён")),
                 "violation" => return Ok(Outcome { status: "failed", reason: done.reason, terminal: true, ..Outcome::default() }),
                 "failed" => return Ok(Outcome::failed(detail(), done.cause)),
                 "budget_exceeded" => return Ok(Outcome { status: "budget_exceeded", reason: Some(detail()), cause: Some(done.cause), ..Outcome::default() }),
@@ -395,5 +426,15 @@ impl Engine<'_> {
         let record = state.records.get_mut(job).context("запись работы")?;
         record["steps"] = json!(steps);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_panic_inside_a_job_is_its_failure() {
+        let outcome = super::contained::<()>(|| panic!("сломалось: {}", 1));
+        assert_eq!(outcome.unwrap_err().to_string(), "внутренняя ошибка исполнителя: сломалось: 1");
+        assert_eq!(super::contained(|| Ok(2)).unwrap(), 2);
     }
 }

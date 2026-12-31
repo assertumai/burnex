@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::agent::{Stream, schema_section, structured_from_text, uuid};
 use crate::backend::{self, Invocation, Refusal};
 use crate::job::JobRun;
-use crate::process::{Ended, Spawn, watch_process};
+use crate::process::{Ended, GRACE, Spawn, watch_process};
 use crate::usage::Exceeded;
 use crate::{Engine, document, make_dir};
 
@@ -219,7 +219,7 @@ impl Engine<'_> {
             stream.apply(backend::parse(name, line, true));
             false
         };
-        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }), mask: self.masker() }, self.cancel_flag(), Some(&mut on_line))?;
+        let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(trial.run, trial.step, silent))) }, trial.run.cancel, Some(&mut on_line))?;
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());
         let structured = if text_mode { structured_from_text(&schema, text.as_deref()).0 } else { stream.structured.take() };

@@ -10,9 +10,9 @@ use burnex_document::model::{Job, Pipeline};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
-use crate::anchor::{Anchor, Anchorer, Kind};
+use crate::anchor::{Anchor, Anchorer, Kind, is_own_worktree_root};
 use crate::resume::Plan;
-use crate::workspace::{OpenTree, Part, Seed, discard_tree_dir, open_tree_dir, reset_to_initial, tree_dir_path};
+use crate::workspace::{OpenTree, Part, Seed, check_dir_owner, dir_owners, discard_tree_dir, open_tree_dir, reset_to_initial, tree_dir_path};
 
 const OWN_TREE: &str = "own";
 const DEFAULT_TREE: &str = "main";
@@ -138,6 +138,16 @@ pub(crate) struct RunTrees {
     pub events: Vec<Value>,
     /// Деревья, о которых возобновление уже спрошено: каталог перенимается один раз.
     resumed: HashSet<String>,
+}
+
+/// Годится ли каталог исходного прогона для перенятия: он цел, в режиме `worktree` он и его части — вершины
+/// собственных рабочих деревьев (иначе `git reset` ушёл бы в объемлющий репозиторий), а каталог по своему
+/// пути не достался с тех пор другому прогону.
+fn adoptable(context: &TreeContext, mode: &str, dir: &Path, parts: &[Part]) -> bool {
+    let Some(source) = context.resume.map(|plan| plan.source_dir.as_path()) else { return false };
+    dir.exists()
+        && (mode != "worktree" || is_own_worktree_root(dir) && parts.iter().all(|(part, _)| is_own_worktree_root(&dir.join(part))))
+        && (dir.starts_with(source) || dir_owners(dir, source).into_iter().find(|run| run != context.run_dir).is_some_and(|run| run == source))
 }
 
 impl RunTrees {
@@ -291,13 +301,16 @@ impl RunTrees {
         let opener = record.as_ref().map(|_| job.id.clone());
         let restore = self.resume_of(context, &key);
         // Возобновление перенимает каталог дерева у исходного прогона: в нём и установленные зависимости, и сборка.
-        if let Some((run_id, (dir, parts))) = restore.as_ref().and_then(|restore| Some((&restore.run_id, restore.adopt.as_ref().filter(|(dir, _)| dir.exists())?))) {
+        if let Some((run_id, (dir, parts))) = restore.as_ref().and_then(|restore| Some((&restore.run_id, restore.adopt.as_ref().filter(|(dir, parts)| adoptable(context, &job.workspace.mode, dir, parts))?))) {
             self.slots.insert(key.clone(), Slot { mode: job.workspace.mode.clone(), dir: dir.clone(), opener, seed: None, failed: None, parts: parts.clone(), adopted_from: Some(run_id.clone()) });
             self.restore(context, &key, restore.as_ref().and_then(|restore| restore.anchor.as_ref()));
             return;
         }
         let dir = tree_dir_path(context.run_dir, job.workspace.path.as_deref(), shared, &job.id);
-        let opened = open_tree_dir(&OpenTree {
+        // Каталог, который завёл этот же прогон, заводится заново без вопросов: новый проход цикла.
+        let ours = self.slots.values().any(|slot| slot.failed.is_none() && slot.dir == dir);
+        let free = if ours { Ok(()) } else { check_dir_owner(&dir, context.run_dir) };
+        let opened = free.and_then(|()| open_tree_dir(&OpenTree {
             mode: &job.workspace.mode,
             dir: &dir,
             cwd: context.cwd,
@@ -308,7 +321,7 @@ impl RunTrees {
             anchor_kind: context.anchor_kind,
             anchors_dir: &context.run_dir.join("anchors"),
             anchor_scope: &format!("seed:{key}"),
-        });
+        }));
         match opened {
             Ok(parts) => {
                 if let Some(seeded) = record.as_ref().filter(|record| record["from"] != "none") {
@@ -343,7 +356,7 @@ impl RunTrees {
         // Каталог берётся из записи работы, чьё состояние возобновление продолжает, а без перенесённых
         // шагов — любой работы дерева: он перенимается тоже, но приводится к исходному состоянию целиком.
         let owner = last.map(|(job, ..)| job.as_str()).or_else(|| members.iter().copied().find(|id| plan.source_workspaces.contains_key(*id)));
-        let adopt = owner.and_then(|id| plan.source_workspaces.get(id)).filter(|previous| previous["mode"] != "cwd").and_then(|previous| {
+        let adopt = owner.and_then(|id| plan.source_workspaces.get(id)).filter(|previous| previous["mode"] == context.pipeline.jobs.iter().find(|job| tree_key(job) == key).map_or("cwd", |job| &job.workspace.mode)).and_then(|previous| {
             let parts = previous["nested"].as_array().into_iter().flatten().filter_map(|part| Some((part["dir"].as_str()?.to_string(), PathBuf::from(part["repo"].as_str()?)))).collect();
             Some((PathBuf::from(previous["path"].as_str()?), parts))
         });
@@ -361,14 +374,19 @@ impl RunTrees {
 
     /// Привести каталог дерева к состоянию перед первым переисполнением: перенятый — сначала к исходному
     /// состоянию нового прогона, затем пути перенесённых шагов — по якорю последнего из них.
-    /// Недоступный якорь не отказ: лишнее переисполнится, как и без возобновления.
+    /// Отказ — отказ дерева: перенесённые шаги не переисполняются, и работа пошла бы без их результатов.
     fn restore(&mut self, context: &TreeContext, key: &str, anchor: Option<&(Anchor, Vec<String>)>) {
-        let Some(slot) = self.slots.get(key).filter(|slot| slot.failed.is_none()) else { return };
+        let Some(slot) = self.slots.get_mut(key).filter(|slot| slot.failed.is_none()) else { return };
         let nested = if slot.mode == "worktree" { context.nested } else { &[] };
         let restored = (|| -> Result<Option<Value>> {
             let anchorer = Anchorer::of(&slot.dir, &context.run_dir.join("anchors"), context.anchor_kind, &format!("resume:{key}"), context.cwd, nested)?;
             if slot.adopted_from.is_some() {
-                reset_to_initial(&slot.mode, &slot.dir, &slot.parts, context.cwd, context.source_commits)?;
+                // Состояние, снятое отпечатками, вернуть нечем: файлы перенесённых шагов остаются как есть.
+                let kept = anchor.filter(|(anchor, _)| !anchor.restorable()).map_or(&[][..], |(_, paths)| paths);
+                reset_to_initial(&slot.mode, &slot.dir, &slot.parts, context.cwd, context.source_commits, kept)?;
+                if !kept.is_empty() {
+                    return Ok(None);
+                }
             }
             let Some((anchor, paths)) = anchor else { return Ok(None) };
             anchorer.restore_paths(anchor, paths)?;
@@ -376,7 +394,12 @@ impl RunTrees {
         })();
         match restored {
             Ok(event) => self.events.extend(event),
-            Err(error) => self.events.push(json!({ "kind": "bookkeeping.failed", "operation": "восстановление дерева по якорю", "detail": format!("{error:#}") })),
+            Err(error) => {
+                // От отказа git человеку нужна причина, а не команда.
+                let text = format!("{error:#}");
+                let detail = text.find("fatal:").map_or(text.as_str(), |at| &text[at..]).trim();
+                slot.failed = Some(format!("дерево исходного прогона не привести к состоянию перенесённых шагов: {detail}"));
+            }
         }
     }
 }

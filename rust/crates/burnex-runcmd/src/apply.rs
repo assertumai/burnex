@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use burnex_base::GitIndex;
 use burnex_journal::{JobRecord, RunManifestAnchorKind, RunPaths, RunStatus, StatusValue};
 use serde_json::Value;
 
@@ -86,6 +87,7 @@ fn apply_parts(cwd: &Path, parts: &[Part]) -> Outcome<Vec<bool>> {
     let state = tempfile::Builder::new().prefix("stepcast-apply-").tempdir()?;
     let anchorer = GitAnchorer::new(cwd, state.path(), "apply");
     let before = anchorer.capture().map_err(|_| Halt::Delegate)?;
+    let index = GitIndex::capture(cwd)?;
     let mut applied = Vec::new();
     for Part { label, subject, range } in parts {
         let result = match range {
@@ -95,7 +97,8 @@ fn apply_parts(cwd: &Path, parts: &[Part]) -> Outcome<Vec<bool>> {
         match result {
             Ok(done) => applied.push(done),
             Err(halt) => {
-                // Частично наложенный результат недопустим.
+                // Частично наложенный результат недопустим — ни в дереве, ни в индексе.
+                index.restore()?;
                 anchorer.restore(&before).map_err(|error| anyhow::anyhow!("дерево не возвращено в исходное состояние: {}", error.0.trim()))?;
                 return Err(halt);
             }
@@ -114,7 +117,7 @@ fn refuse_if_merged(paths: &RunPaths, lane: &str) -> Outcome<()> {
     if record.get("at").and_then(Value::as_str).is_none_or(str::is_empty) {
         return Err(Halt::Delegate);
     }
-    if kind != "merged" {
+    if !matches!(kind, "merged" | "already_merged") {
         return Ok(());
     }
     let commits: Vec<String> = match record.get("commits").and_then(Value::as_object) {

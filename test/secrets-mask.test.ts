@@ -20,6 +20,11 @@ describe('маскировщик значений секретов', () => {
     assert.equal(masker.mask('x abcdefgh-хвост y'), `x ${MASK} y`);
   });
 
+  it('значение с кавычкой и обратной чертой узнаётся внутри строки JSON', () => {
+    const value = String.raw`па"ро\ль`;
+    assert.equal(createMasker([value]).mask(JSON.stringify({ text: `до ${value} после` })), `{"text":"до ${MASK} после"}`);
+  });
+
   it('пустое множество — проход без обработки', () => {
     assert.equal(createMasker([]).active, false);
     assert.equal(NO_MASK.mask('любой текст'), 'любой текст');
@@ -40,6 +45,14 @@ describe('журнал: маскирование', () => {
     const bed = makeJournalBed();
     return RunJournal.create({ runsRoot: bed.runsRoot, projectRoot: bed.projectRoot, secrets });
   }
+
+  it('status.json: маскируются причины и подробности, данные прогона — нет', () => {
+    const journal = journalWith(['секрет-12345']);
+    const status = { inputs: { a: 'секрет-12345' }, jobs: [{ reason: 'упал: секрет-12345', last_check: [{ detail: 'секрет-12345' }] }] };
+    journal.writeStatus(status as unknown as Parameters<RunJournal['writeStatus']>[0]);
+    const written = JSON.parse(readFileSync(journal.paths.status, 'utf8')) as typeof status;
+    assert.deepEqual(written, { inputs: { a: 'секрет-12345' }, jobs: [{ reason: `упал: ${MASK}`, last_check: [{ detail: MASK }] }] });
+  });
 
   it('prompt.txt и прочие текстовые файлы шага пишутся замаскированными', () => {
     const journal = journalWith(['секрет-12345']);

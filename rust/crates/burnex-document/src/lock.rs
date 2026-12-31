@@ -794,6 +794,15 @@ pub fn parse_lock(text: &str) -> LockRead {
     LockRead { readable: true, jobs: jobs.iter().filter_map(lock_job).collect(), loops: (!loops.is_empty()).then_some(loops), workspace: publication }
 }
 
+/// Описана ли работа в двух замках одинаково.
+pub fn same_job(left: &str, right: &str, id: &str) -> bool {
+    let job = |text: &str| {
+        let document: Value = yaml_serde::from_str(text).ok()?;
+        document.get("jobs")?.as_array()?.iter().find(|job| job.get("id").and_then(Value::as_str) == Some(id)).cloned()
+    };
+    job(left).is_some_and(|left| job(right) == Some(left))
+}
+
 /// Прочитать замок с диска; нечитаемый файл — `readable: false`.
 pub fn read_lock(path: &str) -> LockRead {
     fs::read_to_string(path).map_or_else(|_| LockRead::default(), |text| parse_lock(&text))

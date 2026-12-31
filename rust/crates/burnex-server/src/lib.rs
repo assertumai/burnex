@@ -7,6 +7,9 @@
 //! - ответ пакета отдаётся с `content-security-policy: sandbox`: страница пакета
 //!   не получает прав страницы интерфейса.
 
+#[macro_use]
+extern crate burnex_base;
+
 use std::sync::Arc;
 
 pub mod decide;

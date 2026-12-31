@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 
-pub use locate::{find_project_root, find_step_dir, list_runs, project_key, resolve_run, short_run_id};
+pub use locate::{find_project_root, find_step_dir, find_step_dir_at, list_runs, project_key, resolve_run, short_run_id};
 pub use schema::*;
 pub use serde_util::True;
 pub use write::{RunWriter, atomic_write};

@@ -1,0 +1,9 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "iteration.finished", "job": "draft", "iteration": 1, "passed": false},
+    {"kind": "budget.exceeded", "job": "draft", "step": "write", "dimension": "cost"},
+    {"kind": "job.finished", "job": "draft", "status": "budget_exceeded"}
+  ]
+}

@@ -209,6 +209,45 @@ describe('step-execution: окружение', () => {
 
 describe('step-execution: процесс', () => {
   // Сценарий: «Форма списком»
+  it('потомок, держащий вывод, не держит шаг', async () => {
+    const started = Date.now();
+    const result = await runProcess({
+      command: ['sh', '-c', 'sleep 20 & echo готово'],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 60_000,
+    });
+    assert.equal(result.outcome, 'exited');
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, 'готово\n');
+    assert.ok(Date.now() - started < 10_000);
+  });
+
+  it('потомок, глухой к SIGTERM, добивается по истечении отсрочки', async () => {
+    const result = await runProcess({
+      // Главный процесс слушается SIGTERM и уходит сразу, потомок — нет, и вывода он не держит.
+      command: ['sh', '-c', `sh -c 'trap "" TERM; echo $$; exec >/dev/null 2>&1; while :; do sleep 0.1; done' & wait`],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 500,
+      graceMs: 500,
+    });
+    assert.equal(result.outcome, 'timeout');
+    assert.equal(result.forceKilled, true);
+    assert.throws(() => process.kill(Number(result.stdout.trim()), 0), 'потомок пережил добивание');
+  });
+
+  it('процесс, начатый после отмены, останавливается', async () => {
+    const result = await runProcess({
+      command: ['sleep', '20'],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 60_000,
+      signal: AbortSignal.abort(),
+    });
+    assert.equal(result.outcome, 'canceled');
+  });
+
   it('исполняет список argv без оболочки', async () => {
     const result = await runProcess({
       command: ['echo', 'a b', '$HOME'],

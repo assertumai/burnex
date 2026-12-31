@@ -225,10 +225,12 @@ dependencies = [
  "getrandom 0.3.4",
  "indexmap",
  "jiff",
+ "libc",
  "regress",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

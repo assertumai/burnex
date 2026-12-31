@@ -1,4 +1,4 @@
-import { openSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
+import { openSync, readFileSync, readSync, realpathSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, resolve as resolvePath, sep } from 'node:path';
 
 import { BurnexError } from '../../kernel/errors.js';
@@ -94,7 +94,13 @@ export function readJournalFile(
   requested: string,
   side: FileSide = 'tail',
 ): JournalFileContent {
-  const target = resolveJournalPath(runDir, requested);
+  // Лексической проверки мало: шаг мог положить в каталог прогона ссылку наружу.
+  const target = realpathSync(resolveJournalPath(runDir, requested));
+  if (!target.startsWith(realpathSync(runDir) + sep)) {
+    throw new BurnexError('Path leads outside the run directory', {
+      hint: 'The dashboard serves only files inside the run',
+    });
+  }
   const bytes = statSync(target).size;
 
   if (bytes <= MAX_FILE_BYTES) {

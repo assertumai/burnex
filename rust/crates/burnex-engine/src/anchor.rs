@@ -294,8 +294,9 @@ impl IgnoreRules {
 }
 
 /// Файлы каталога, не закрытые правилами игнорирования, в порядке строк JavaScript.
-pub(crate) fn walk_files(root: &Path) -> Vec<String> {
-    fn visit(dir: &Path, prefix: &str, rules: &IgnoreRules, found: &mut Vec<String>) {
+/// Символические ссылки называются по просьбе: отпечаток манифеста их не видит, копия обязана перенести.
+pub(crate) fn walk(root: &Path, links: bool) -> Vec<String> {
+    fn visit(dir: &Path, prefix: &str, rules: &IgnoreRules, links: bool, found: &mut Vec<String>) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(kind) = entry.file_type() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -304,14 +305,14 @@ pub(crate) fn walk_files(root: &Path) -> Vec<String> {
                 continue;
             }
             if kind.is_dir() {
-                visit(&entry.path(), &relative, rules, found);
-            } else if kind.is_file() {
+                visit(&entry.path(), &relative, rules, links, found);
+            } else if kind.is_file() || links && kind.is_symlink() {
                 found.push(relative);
             }
         }
     }
     let mut found = Vec::new();
-    visit(root, "", &IgnoreRules::load(root), &mut found);
+    visit(root, "", &IgnoreRules::load(root), links, &mut found);
     found.sort_by_cached_key(|path| path.encode_utf16().collect::<Vec<u16>>());
     found
 }
@@ -321,7 +322,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn build_manifest(root: &Path) -> String {
-    walk_files(root)
+    walk(root, false)
         .into_iter()
         .map(|relative| {
             let full = root.join(&relative);

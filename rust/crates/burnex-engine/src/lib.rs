@@ -322,7 +322,7 @@ pub(crate) struct State<'a> {
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
     /// Решения, перенесённые из исходного прогона: «работа/шаг» → запись решения и прогон, которому она писалась.
-    pub carried_decisions: HashMap<String, (Value, String)>,
+    pub(crate) carried_decisions: HashMap<String, decision::Carried>,
     /// Отрезки ожидания решения и сна до сброса окна лимита: в бюджет времени они не входят.
     pub waits: Vec<(Instant, Instant)>,
     /// Отрезки сна до сброса окна лимита: их объединение ограничено пределом `defaults.max_wait`.
@@ -551,7 +551,9 @@ impl<'a> Engine<'a> {
     /// Переписать `status.json` по текущим записям.
     pub fn refresh(&self, status: &str) -> Result<()> {
         let state = self.state();
-        let status: RunStatus = serde_json::from_value(self.status_document(&state, status)).context("status.json не подходит под схему журнала")?;
+        let mut document = self.status_document(&state, status);
+        self.vault.masker.mask_reasons(&mut document);
+        let status: RunStatus = serde_json::from_value(document).context("status.json не подходит под схему журнала")?;
         state.writer.write_status(&status)
     }
 
@@ -836,12 +838,15 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         engine.bookkeep_run("перенос неприменённых решений", || {
             for entry in decision::collect_pending(&plan.source_dir, &plan.source_run_id)? {
                 let mut event = json!({ "kind": "decision.carried", "wait_id": entry.wait_id, "job": entry.job, "step": entry.step, "source": entry.source, "outcome": entry.record["outcome"] });
+                if let Some(key) = &entry.key {
+                    event["key"] = json!(key);
+                }
                 for field in ["reason", "restart_from"] {
                     if let Some(value) = entry.record.get(field) {
                         event[field] = value.clone();
                     }
                 }
-                engine.state().carried_decisions.insert(format!("{}/{}", entry.job, entry.step), (entry.record, entry.source));
+                engine.state().carried_decisions.insert(format!("{}/{}", entry.job, entry.step), entry);
                 engine.event(event)?;
             }
             Ok(())

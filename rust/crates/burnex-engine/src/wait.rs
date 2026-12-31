@@ -35,7 +35,7 @@ pub(crate) enum Refused {
 impl Engine<'_> {
     /// Проспать до сброса окна. `threshold` — потолок доли окна, если превышение измерил сам прогон.
     /// Сон в бюджет времени не входит, прерывается отменой и ограничен пределом `defaults.max_wait` на весь прогон.
-    pub(crate) fn await_window(&self, resets_at: Option<f64>, (job, step): (&str, &str), scope: &str, threshold: Option<f64>) -> Result<Waited> {
+    pub(crate) fn await_window(&self, run: &JobRun, resets_at: Option<f64>, (job, step): (&str, &str), scope: &str, threshold: Option<f64>) -> Result<Waited> {
         let Some(resets_at) = resets_at else { return Ok(Waited::Stopped("бэкенд не сообщил момент сброса окна лимита".to_string())) };
         let wait_ms = resets_at - now_ms() as f64;
         // Момент сброса в прошлом сном не считается: следующая попытка упрётся снова либо пройдёт.
@@ -64,7 +64,7 @@ impl Engine<'_> {
 
         let started = Instant::now();
         let until = started + Duration::from_millis(wait_ms as u64);
-        while !self.canceled() && Instant::now() < until {
+        while !run.canceled() && Instant::now() < until {
             std::thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
         }
         let ended = Instant::now();
@@ -77,7 +77,7 @@ impl Engine<'_> {
             }
         }
         self.refresh("running")?;
-        if self.canceled() {
+        if run.canceled() {
             return Ok(Waited::Canceled);
         }
         let actual_ms = (ended - started).as_millis() as f64;
@@ -108,7 +108,7 @@ impl Engine<'_> {
         if mode.as_deref() != Some("wait") {
             return Ok(stopped("упор в окно лимита подписки бэкенда"));
         }
-        Ok(match self.await_window(refusal.reset_at.map(|at| at as f64), (job_id, step_id), &scope, None)? {
+        Ok(match self.await_window(run, refusal.reset_at.map(|at| at as f64), (job_id, step_id), &scope, None)? {
             Waited::Resumed => {
                 // Расход оборванной попытки остаётся учтённым: новая ляжет под тем же номером.
                 self.state().usage.seal(job_id, step_id);

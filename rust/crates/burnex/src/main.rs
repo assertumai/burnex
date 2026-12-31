@@ -1,5 +1,8 @@
 //! Исполняемый файл Burnex: собирает ядро и встроенные пакеты, разбирает команды ядра.
 
+#[macro_use]
+extern crate burnex_base;
+
 mod checks;
 mod connection;
 mod develop;
@@ -48,8 +51,9 @@ burnex — движок пайплайнов для ИИ-агентов
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // Аргументы разбираются как текст: иной их вид — отказ, а не паника.
+    let args: Result<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().map_err(|arg| anyhow::anyhow!("аргумент не в UTF-8: {}", arg.to_string_lossy()))).collect();
+    match args.and_then(|args| run(&args)) {
         Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
         Err(error) => {
             eprintln!("burnex: {error:#}");

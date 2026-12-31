@@ -106,13 +106,18 @@ fn numbered(dir: &Path, prefix: &str) -> Vec<u64> {
 
 /// Каталог шага в последнем проходе цикла, последней попытке работы и последней итерации.
 pub fn find_step_dir(paths: &RunPaths, job: &str, step: &str) -> Option<PathBuf> {
+    find_step_dir_at(paths, job, step, [None; 3])
+}
+
+/// То же с названными номерами прохода, попытки работы и итерации; `None` — последний. Раскладка без уровня его не требует.
+pub fn find_step_dir_at(paths: &RunPaths, job: &str, step: &str, at: [Option<u32>; 3]) -> Option<PathBuf> {
     let mut dir = paths.dir.join("jobs").join(job).join("steps");
     if !dir.exists() {
         return None;
     }
-    for prefix in ["pass-", "attempt-", "iter-"] {
+    for (prefix, wanted) in ["pass-", "attempt-", "iter-"].into_iter().zip(at) {
         if let Some(last) = numbered(&dir, prefix).last() {
-            dir = dir.join(format!("{prefix}{last}"));
+            dir = dir.join(format!("{prefix}{}", wanted.map_or(*last, u64::from)));
         }
     }
     fs::read_dir(&dir).ok()?.flatten().find_map(|entry| {

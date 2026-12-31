@@ -163,6 +163,8 @@ export interface AgentStepOptions {
     plan: AttemptPlan,
   ) => readonly PredicateResult[] | Promise<readonly PredicateResult[]>;
   readonly canContinue?: (attempt: number) => boolean;
+  /** Отменён ли прогон: отказ, пришедший на отмену, говорит о ней, а не о шаге. */
+  readonly canceled?: () => boolean;
 }
 
 export interface AgentAttemptOutcome {
@@ -527,7 +529,7 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
       previousFailure = passed ? undefined : describeFailure(results, process_);
 
       const status: StatusValue =
-        process_.outcome === 'canceled' ? 'canceled' : passed ? 'success' : 'failed';
+        passed ? 'success' : process_.outcome === 'canceled' || options.canceled?.() === true ? 'canceled' : 'failed';
 
       const record: AttemptRecord = {
         attempt: plan.attempt,

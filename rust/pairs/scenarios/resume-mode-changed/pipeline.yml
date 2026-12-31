@@ -1,0 +1,16 @@
+version: 1
+kind: pipeline
+name: resume-mode-changed
+workspace: { mode: copy }
+jobs:
+  make:
+    session: per_step
+    steps:
+      - id: write
+        run: [sh, -c, 'echo made > made.txt']
+  gate:
+    needs: [make]
+    session: per_step
+    steps:
+      - id: pass
+        run: [sh, -c, 'ls; test -f "$HOME/second"']

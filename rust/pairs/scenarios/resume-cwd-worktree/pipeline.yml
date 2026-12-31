@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: resume-cwd-worktree
+defaults: { session: per_step }
+jobs:
+  here:
+    steps:
+      - id: write
+        run: [sh, -c, 'echo here > here.txt']
+  aside:
+    needs: [here]
+    workspace: { mode: worktree }
+    steps:
+      - id: write
+        run: [sh, -c, 'echo aside > aside.txt']
+  gate:
+    needs: [aside]
+    steps:
+      - id: pass
+        run: [sh, -c, 'cat here.txt; test -f "$HOME/second"']

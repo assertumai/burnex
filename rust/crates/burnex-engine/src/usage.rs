@@ -83,10 +83,12 @@ struct Address {
     step: String,
     job_attempt: Option<u32>,
     attempt: u32,
-    /// Который раз шаг исполняется в этой работе: итерации и проходы не затирают друг друга.
+    /// Который раз шаг исполняется в этой работе: проходы не затирают друг друга.
     round: u32,
     /// Участник шага `review` или `discuss`: потолок шага общий, сводка разложена по участникам.
     participant: Option<String>,
+    /// Прошлая итерация `until`: остаётся в счёте работы и прогона, но не в потолке шага.
+    past: bool,
     /// Номер запечатывания: прежний вызов участника с тем же номером попытки остаётся учтённым.
     seal: u32,
 }
@@ -237,7 +239,7 @@ impl UsageBook {
         if usage.get("peak_prefix_tokens").is_none() && !self.unreported.contains(&"peak_prefix_tokens") {
             self.unreported.push("peak_prefix_tokens");
         }
-        let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round, participant: participant.map(str::to_string), seal: 0 };
+        let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round, participant: participant.map(str::to_string), past: false, seal: 0 };
         let cost = effective_cost(usage);
         self.unpriced.retain(|known| *known != address);
         if cost.is_none() || usage["cost_incomplete"] == true {
@@ -280,11 +282,20 @@ impl UsageBook {
     /// Запечатать расход шага перед его переисполнением: новые попытки начнут счёт под теми же номерами,
     /// а расход оборванных останется учтённым.
     pub fn seal(&mut self, job: &str, step: &str) {
+        self.seal_where(false, |address| address.job == job && address.step == step);
+    }
+
+    /// Начать следующую итерацию `until`: номера попыток идут заново, расход прошлой остаётся в счёте работы и прогона.
+    pub fn begin_iteration(&mut self, job: &str) {
+        self.seal_where(true, |address| address.job == job);
+    }
+
+    fn seal_where(&mut self, past: bool, chosen: impl Fn(&Address) -> bool) {
         let entries: Vec<(Address, Counters)> = self.attempts.drain(..).collect();
         for (mut address, counters) in entries {
-            if address.seal == 0 && address.job == job && address.step == step {
+            if chosen(&address) && (address.seal == 0 || past) {
                 self.seals += 1;
-                let sealed = Address { seal: self.seals, ..address.clone() };
+                let sealed = Address { seal: self.seals, past: address.past || past, ..address.clone() };
                 if let Some(known) = self.unpriced.iter_mut().find(|known| **known == address) {
                     *known = sealed.clone();
                 }
@@ -313,7 +324,7 @@ impl UsageBook {
         const PASS: u32 = 100_000;
         for scope in scopes {
             let within = |address: &Address| match &scope.reach {
-                Reach::Step { job, step, pass } => address.job == *job && address.step == *step && address.round / PASS == *pass,
+                Reach::Step { job, step, pass } => address.job == *job && address.step == *step && address.round / PASS == *pass && !address.past,
                 Reach::Job { job, pass } => address.job == *job && address.round / PASS == *pass,
                 Reach::Loop(jobs) => jobs.contains(&address.job),
                 Reach::Run => true,

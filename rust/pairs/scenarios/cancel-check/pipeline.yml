@@ -1,0 +1,24 @@
+version: 1
+kind: pipeline
+name: cancel-check
+jobs:
+  first:
+    attempts: { max: 3 }
+    steps:
+      - id: checked
+        run: "true"
+        attempts: { max: 2 }
+        expect:
+          - cmd: touch "$HOME/ready"; sleep 30
+      - id: never
+        run: echo never
+  cleanup:
+    needs: all
+    on: always
+    steps:
+      - id: sweep
+        run: [sh, -c, 'sleep 0.3; echo swept']
+      - id: check
+        run: "true"
+        expect:
+          - cmd: "true"

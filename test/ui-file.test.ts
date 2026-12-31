@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -33,6 +33,17 @@ describe('ui-dashboard: чтение файла журнала', () => {
     assert.throws(() => resolveJournalPath(runDir, '../секрет.txt'), BurnexError);
     assert.throws(() => resolveJournalPath(runDir, 'jobs/../../секрет.txt'), BurnexError);
     assert.throws(() => resolveJournalPath(runDir, '/etc/passwd'), BurnexError);
+  });
+
+  it('не выходит за каталог прогона по ссылке, положенной шагом', () => {
+    const runDir = bed();
+    symlinkSync(join(runDir, '..', 'секрет.txt'), join(runDir, 'jobs', 'ссылка'));
+    symlinkSync(join(runDir, '..'), join(runDir, 'наружу'));
+    symlinkSync('stdout.log', join(runDir, 'jobs', 'своя'));
+
+    assert.throws(() => readJournalFile(runDir, 'jobs/ссылка'), BurnexError);
+    assert.throws(() => readJournalFile(runDir, 'наружу/секрет.txt'), BurnexError);
+    assert.equal(readJournalFile(runDir, 'jobs/своя').content, 'строка журнала\n');
   });
 
   it('не принимает каталог-сосед с общим префиксом за вложенный', () => {

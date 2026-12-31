@@ -154,10 +154,13 @@ impl Stage<'_> {
         self.clean(&mut command);
         command.envs(self.executor.env.iter().map(|(name, value)| (*name, value)));
         let Some(trigger) = cancel_on else { return command.output().unwrap() };
-        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let started = Instant::now();
         while !self.reached(trigger.trim()) {
             assert!(started.elapsed() < CANCEL_DEADLINE, "{}: отмена не дождалась «{}»", self.executor.name, trigger.trim());
+            if child.try_wait().unwrap().is_some() && !self.reached(trigger.trim()) {
+                panic!("{}: завершился раньше условия отмены «{}»:\n{}", self.executor.name, trigger.trim(), console(&child.wait_with_output().unwrap()));
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
@@ -355,7 +358,7 @@ impl Normalizer {
     }
 
     fn text(&self, text: &str) -> String {
-        mask_moments(&self.names.iter().fold(text.to_string(), |text, (from, to)| text.replace(from, to)))
+        mask_moments(&self.names.iter().fold(text.to_string(), |text, (from, to)| replace_word(&text, from, to)))
     }
 
     /// Печать: у строк хода стираются часы прогона и длительность шага.
@@ -389,6 +392,20 @@ impl Normalizer {
             other => other,
         }
     }
+}
+
+/// Заменить имя, стоящее отдельным словом: короткий идентификатор прогона может совпасть с куском хеша.
+fn replace_word(text: &str, from: &str, to: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let (before, after) = (&rest[..at], &rest[at + from.len()..]);
+        let glued = |symbol: Option<char>| symbol.is_some_and(|symbol| symbol.is_ascii_alphanumeric());
+        result.push_str(before);
+        result.push_str(if glued(before.chars().next_back()) || glued(after.chars().next()) { from } else { to });
+        rest = after;
+    }
+    result + rest
 }
 
 /// Часы строк хода `+0:00:07` и длительность в их конце.
@@ -481,7 +498,7 @@ fn collect(run_dir: &Path, dir: &Path, prefix: &str, norm: &Normalizer, snapshot
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let relative = format!("{prefix}{}", norm.text(&path.strip_prefix(run_dir).unwrap().to_string_lossy()));
         if path.is_dir() {
-            // Каталог черновиков обещан переменной `BURNEX_SCRATCH`: он есть, даже когда пуст.
+            // Каталог черновиков обещан переменной `BURNEX_SCRATCH`: он есть, пока в нём что-то лежит.
             if name == "scratch" {
                 snapshot.insert(format!("{relative}/"), json!("каталог"));
             }

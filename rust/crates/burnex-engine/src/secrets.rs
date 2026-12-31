@@ -25,10 +25,17 @@ pub(crate) struct Masker {
     values: Vec<String>,
 }
 
+/// Значение внутри строки JSON, без кавычек вокруг.
+fn json_form(value: &str) -> String {
+    let quoted = Value::from(value).to_string();
+    quoted[1..quoted.len() - 1].to_string()
+}
+
 impl Masker {
     fn new(values: impl IntoIterator<Item = String>) -> Self {
         let mut ordered: Vec<String> = Vec::new();
-        for value in values {
+        // Значение с кавычкой или обратной чертой узнаётся и в том виде, в каком его печатает JSON.
+        for value in values.into_iter().flat_map(|value| [json_form(&value), value]) {
             if !value.is_empty() && !ordered.contains(&value) {
                 ordered.push(value);
             }
@@ -49,6 +56,18 @@ impl Masker {
             }
         }
         out
+    }
+
+    /// То же, но лишь в тексте причин и подробностей: остальное в документе — данные прогона.
+    pub fn mask_reasons(&self, value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| self.mask_reasons(item)),
+            Value::Object(fields) => fields.iter_mut().for_each(|(key, item)| match item {
+                Value::String(text) if key == "reason" || key == "detail" => *text = self.mask(text),
+                item => self.mask_reasons(item),
+            }),
+            _ => {}
+        }
     }
 
     /// То же во всех строках значения JSON, включая ключи объектов.
@@ -240,6 +259,11 @@ mod tests {
         assert_eq!(masker.mask("а токен-12345 б токен-1 в"), "а *** б *** в");
         assert_eq!(masker.mask_value(json!({ "токен-1": ["x токен-12345", 5] })), json!({ "***": ["x ***", 5] }));
         assert!(!Masker::default().active());
+        let mut status = json!({ "jobs": [{ "id": "токен-1", "reason": "вот токен-1", "last_check": [{ "detail": "токен-1" }] }] });
+        masker.mask_reasons(&mut status);
+        assert_eq!(status, json!({ "jobs": [{ "id": "токен-1", "reason": "вот ***", "last_check": [{ "detail": "***" }] }] }));
+        let quoted = Masker::new([r#"па"ро\ль"#.to_string()]);
+        assert_eq!(quoted.mask(&json!({ "text": r#"до па"ро\ль после"# }).to_string()), r#"{"text":"до *** после"}"#);
     }
 
     #[test]

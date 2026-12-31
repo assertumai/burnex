@@ -53,6 +53,7 @@ import { runJudgePass } from './exec/judgePass.js';
 import { planAttempt } from './exec/attempts.js';
 import { isUnpricedCall, loadPriceCatalog, type PriceCatalog } from './budget/priceCatalog.js';
 import { runPluginStep } from './exec/pluginStep.js';
+import { BUDGET_ABORT } from './exec/process.js';
 import { evaluatePredicates, validateAgainstSchema, validateAgainstSchemaFile } from '../expect/evaluate.js';
 import { createKnowledgeSource } from '../domain/knowledge/source.js';
 import type { KnowledgeSource } from '../domain/knowledge/types.js';
@@ -612,6 +613,7 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
         wait_id: waitId,
         job: identity.job,
         step: identity.step,
+        key: identity.key,
         outcomes,
         ...(request.prompt === undefined ? {} : { prompt: request.prompt }),
         ...(deadline === undefined ? {} : { deadline }),
@@ -640,6 +642,7 @@ export async function runPipeline(options: RunOptions): Promise<RunResult> {
               carried: {
                 record: carried.record,
                 source: shortRunId(carried.source),
+                stale: carried.key !== identity.key,
                 onApplied: () => carriedDecisions.delete(key),
               },
             }),
@@ -1151,7 +1154,7 @@ export interface RunContext extends RunOptions {
    * `DecisionHalt`, взводя `decisionLatch` до возврата управления исполнителю.
    */
   readonly awaitDecision: (
-    identity: DecisionIdentity,
+    identity: DecisionIdentity & { readonly key: string },
     request: StepKindDecisionRequest,
   ) => Promise<StepKindDecisionResult>;
   /**
@@ -1652,6 +1655,9 @@ async function runJob(
       root: prepared.dir,
       specDir: context.config.project.spec.dir,
     }),
+    // Завершающая работа, начатая после отмены, идёт до конца: ей и убирать
+    // за отменённым прогоном.
+    ...(job.needs === 'all' && context.signal?.aborted === true ? { signal: new AbortController().signal } : {}),
   };
   const anchorState: AnchorState = {
     anchorer: undefined,
@@ -1696,6 +1702,7 @@ async function runJob(
     for (let iteration = 1; iteration <= maxIterations; iteration += 1) {
       if (job.until !== undefined) {
         journal.event({ kind: 'iteration.started', job: job.id, iteration });
+        if (iteration > 1) context.usage.beginIteration(job.id);
       }
 
       const outcome = await runJobSteps(job, declared, attemptContext, anchorState, {
@@ -1730,6 +1737,7 @@ async function runJob(
       });
 
       if (passed) return unpublishedOutputs(context, job) ?? outcome;
+      if (attemptContext.signal?.aborted === true) return canceledOutcome();
       previousCheck = results;
 
       if (context.usage.check(jobScopes(job, context)) !== undefined) {
@@ -1782,7 +1790,7 @@ async function runJob(
         startedAttempts = jobAttempt;
         const attemptOutcome = await runIterations({ ...jobContext, jobAttempt }, jobAttempt);
         closeAttempt(jobAttempt, attemptOutcome);
-        if (!isRetryableJobOutcome(attemptOutcome) || jobAttempt === maxAttempts) {
+        if (!isRetryableJobOutcome(attemptOutcome) || jobAttempt === maxAttempts || jobContext.signal?.aborted === true) {
           return finishAttempts(attemptOutcome, jobAttempt);
         }
         last = attemptOutcome;
@@ -1920,7 +1928,8 @@ function resetLoopParticipants(context: RunContext, runtime: LoopRuntime): void 
     const scope = { journal, job: id };
     bookkeep(scope, 'сброс данных участника перед проходом', () => {
       resetJobData(jobDir(journal.paths, id));
-      resetJobOutputs(jobOutputsPath(journal.paths, id));
+      // Участник, пропущенный в прошлом проходе, файла выходов не заводил.
+      if (existsSync(jobOutputsPath(journal.paths, id))) resetJobOutputs(jobOutputsPath(journal.paths, id));
       rmSync(join(journal.paths.artifacts, `${id}.json`), { force: true });
     });
     const index = context.outputs.findIndex((output) => output.job === id);
@@ -2036,8 +2045,8 @@ async function evaluateCheck(
       structured: undefined,
       cwd: context.cwd,
       // Проверка цикла запускает настоящую команду сборки или тестов, и без
-      // окружения она не найдёт ни одного инструмента: `execaSync` зовётся с
-      // `extendEnv: false`, поэтому пустой набор означает буквально пустой —
+      // окружения она не найдёт ни одного инструмента: процесс получает
+      // ровно этот набор, поэтому пустой набор означает буквально пустой —
       // ни PATH, ни HOME.
       env: jobEnv(job, context),
       knowledge: context.knowledgeSource,
@@ -2051,6 +2060,7 @@ async function evaluateCheck(
         journal: context.journal,
         nextCallIndex: nextScriptCallIndex,
         timeoutMs: context.config.defaults.stepTimeoutMs,
+        ...(context.signal === undefined ? {} : { signal: context.signal }),
       },
     },
     context.registry,
@@ -2439,6 +2449,11 @@ interface IterationOptions {
   readonly previousCheck?: readonly PredicateResult[];
 }
 
+/** Исход работы, которую отмена застала между шагами, — тот же, что у не начатой. */
+function canceledOutcome(): JobOutcome {
+  return { status: 'canceled', reason: 'прогон отменён', cause: HaltCause.canceled };
+}
+
 async function runJobSteps(
   job: Job,
   declared: Job,
@@ -2626,6 +2641,10 @@ async function runJobSteps(
       continue;
     }
 
+    // Отмена между шагами: перенесённый шаг ничего не исполняет, остальные не
+    // начинаются.
+    if (context.signal?.aborted === true) return canceledOutcome();
+
     // Продолжение оборванной сессии: засев реестра и отметок об отправленном
     // контексте случается до первой попытки — `executeAgentStep` берёт
     // сессию как обычно и получает `resume: true` там, где реестр сегодня
@@ -2667,6 +2686,23 @@ async function runJobSteps(
       treeAnchor: treeBefore,
       declared: job.inputs,
       observed: context.observedInputs?.get(`${job.id}/${step.id}`),
+    });
+    const stepKey = computeStepKey({
+      // Хеш определения именно этой работы, а не всего пайплайна: правка
+      // файла другой работы не должна менять ключ шагов, которые её не
+      // касаются. Оба входа — нераскрытые: раскрытие подставляет величины
+      // пространства `run`, уникальные для каждого прогона.
+      lockHash: jobLockHash(context.expanded.pipeline, declared),
+      jobId: job.id,
+      step: declaredStep,
+      inputsFingerprint: fingerprint?.value,
+      ...stepBackendCommands(declaredStep, context.config.backends),
+      // Порядок завершения работ у исполнителя свой, у планировщика
+      // возобновления свой; общая функция приводит оба к одному виду.
+      // Состав берётся по графу, а не по тому, что успело завершиться:
+      // иначе ключ шага, а с ним и решение о переиспользовании, зависели бы
+      // от длительности соседних работ.
+      upstream: upstreamForKey(upstreamOutputs(context.graph, job.id, context.outputs)),
     });
 
     // Начало шага — здесь: потолок времени шага меряет шаг, а не прогон.
@@ -2748,7 +2784,7 @@ async function runJobSteps(
               changedPaths,
             )
           : step.kind === 'plugin'
-            ? await runPluginStepDispatch(step, job, context, stepDirPath, budgetScopes, changedPaths, iteration)
+            ? await runPluginStepDispatch(step, job, context, stepDirPath, budgetScopes, changedPaths, iteration, stepKey)
             : await runAgentStep(
                 step,
                 job,
@@ -2816,23 +2852,7 @@ async function runJobSteps(
       id: step.id,
       index: step.index,
       kind: step.kind,
-      key: computeStepKey({
-        // Хеш определения именно этой работы, а не всего пайплайна: правка
-        // файла другой работы не должна менять ключ шагов, которые её не
-        // касаются. Оба входа — нераскрытые: раскрытие подставляет величины
-        // пространства `run`, уникальные для каждого прогона.
-        lockHash: jobLockHash(context.expanded.pipeline, declared),
-        jobId: job.id,
-        step: declaredStep,
-        inputsFingerprint: fingerprint?.value,
-        ...stepBackendCommands(declaredStep, context.config.backends),
-        // Порядок завершения работ у исполнителя свой, у планировщика
-        // возобновления свой; общая функция приводит оба к одному виду.
-        // Состав берётся по графу, а не по тому, что успело завершиться:
-        // иначе ключ шага, а с ним и решение о переиспользовании, зависели бы
-        // от длительности соседних работ.
-        upstream: upstreamForKey(upstreamOutputs(context.graph, job.id, context.outputs)),
-      }),
+      key: stepKey,
       status,
       ...(treeAfter === undefined
         ? { anchor_missing: 'якорь состояния дерева снять не удалось' }
@@ -3044,6 +3064,7 @@ function stepAbort(
 } {
   const controller = new AbortController();
   const onRunAbort = (): void => controller.abort();
+  if (context.signal?.aborted === true) onRunAbort();
   context.signal?.addEventListener('abort', onRunAbort, { once: true });
   // Слушатель снимается вместе с областью попытки, а не вручную после
   // исполнения: попытка, прерванная исключением, оставляла бы его висеть на
@@ -3058,7 +3079,7 @@ function stepAbort(
     trigger(found: Exceeded | undefined) {
       if (found === undefined || controller.signal.aborted) return;
       if (found.onExceed === 'wait' && found.dimension === 'rate_limit') state.waitTrigger = found;
-      controller.abort();
+      controller.abort(BUDGET_ABORT);
     },
   };
   return state;
@@ -3254,7 +3275,8 @@ async function runPluginStepDispatch(
   stepDirPath: string,
   budgetScopes: () => BudgetScope[],
   changedPaths: () => readonly string[] | undefined,
-  iteration?: number,
+  iteration: number | undefined,
+  stepKey: string,
 ): Promise<StepOutcome> {
   const contribution = context.registry.steps.get(step.name);
   if (contribution === undefined || !hasStepExecutor(contribution)) {
@@ -3271,7 +3293,7 @@ async function runPluginStepDispatch(
       results: [[{ predicate: 'step_kind', passed: false, hard: true, detail: reason }]],
     };
   }
-  return runPluginStep(step, job, context, stepDirPath, contribution, budgetScopes, changedPaths, iteration);
+  return runPluginStep(step, job, context, stepDirPath, contribution, budgetScopes, changedPaths, iteration, stepKey);
 }
 
 /**
@@ -3505,6 +3527,8 @@ async function runCommandStep(
           return judgeResults;
         },
         onStall,
+        canceled: () => context.signal?.aborted === true,
+        canContinue: () => context.signal?.aborted !== true,
         onExpectFailed: (plan, failure) =>
           journal.event({
             kind: 'expect.failed',
@@ -3902,6 +3926,7 @@ async function runAgentStep(
           predicate: failure.predicate,
           ...(failure.detail === undefined ? {} : { detail: failure.detail }),
         }),
+      canceled: () => context.signal?.aborted === true,
       canContinue: () => {
         // Отменённый прогон не заводит новых попыток: `AbortController` в
         // `stepAbort` реагирует на сигнал отмены один раз, и попытка,
@@ -4913,6 +4938,7 @@ function carryOverDecisions(
       job: entry.job,
       step: entry.step,
       source: entry.source,
+      ...(entry.key === undefined ? {} : { key: entry.key }),
       outcome: entry.record.outcome,
       ...(entry.record.reason === undefined ? {} : { reason: entry.record.reason }),
       ...(entry.record.restart_from === undefined ? {} : { restart_from: entry.record.restart_from }),

@@ -1,0 +1,1 @@
+{"code": 1, "status": "failed", "first_code": 1, "absent": [{"kind": "step.started"}], "events": [{"kind": "job.finished", "job": "make", "status": "failed"}]}

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { checkCompositeComposition, createAnchorer, type AnchorKind } from '../domain/anchor/index.js';
 import { BurnexError } from '../../../kernel/errors.js';
@@ -8,7 +8,7 @@ import { withTempDir } from '../../../kernel/fs/tempDir.js';
 import { readManifest, readStatus } from './journal/reader.js';
 import type { RunPaths } from './journal/paths.js';
 import type { JobRecord, RunManifest } from './journal/schema.js';
-import { readLaneMerge } from '../domain/lanes/mergeRecord.js';
+import { isMergedRecord, readLaneMerge } from '../domain/lanes/mergeRecord.js';
 
 /**
  * Возврат результата изолированного прогона в текущее дерево.
@@ -120,6 +120,29 @@ function gitlinkPathsTouched(cwd: string, from: string, to: string, nestedRepos:
   return git(cwd, ['diff', '--name-only', from, to])
     .split('\n')
     .filter((name) => name !== '' && declared.has(name));
+}
+
+/**
+ * Снять индексы git дерева и вложенных репозиториев; ответ возвращает их.
+ * `git apply --3way` при конфликте записывает его стороны в индекс
+ * пользователя, а отказавшее наложение обязано вернуть и индекс.
+ */
+function captureIndexes(cwd: string, nestedRepos: readonly string[]): () => void {
+  const saved = [cwd, ...nestedRepos.map((dir) => join(cwd, dir))].map((dir) => {
+    const path = resolve(dir, git(dir, ['rev-parse', '--git-path', 'index']).replace(/\n$/, ''));
+    return { path, content: existsSync(path) ? readFileSync(path) : undefined };
+  });
+  return () => {
+    for (const { path, content } of saved) {
+      if (content === undefined) {
+        rmSync(path, { force: true });
+        continue;
+      }
+      const draft = `${path}.burnex-${process.pid}`;
+      writeFileSync(draft, content);
+      renameSync(draft, path);
+    }
+  };
 }
 
 interface DiffByRepoOptions {
@@ -288,7 +311,7 @@ function describeMergeCommits(commits: Readonly<Record<string, string>> | undefi
 function refuseIfMerged(paths: RunPaths, lane: string, force: boolean): void {
   if (force) return;
   const record = readLaneMerge(paths.dir, lane);
-  if (record?.kind !== 'merged') return;
+  if (!isMergedRecord(record)) return;
   throw new BurnexError(
     `Дорожка «${lane}» уже сведена (${describeMergeCommits(record.commits)})`,
     { hint: 'Повторное наложение сведённой дорожки отсекается — если это осознанное решение, передайте --force' },
@@ -338,6 +361,7 @@ function applyLane(
       ...(anchorKind === 'composite' ? { nested: nestedRepos } : {}),
     });
     const before = anchorer.capture();
+    const restoreIndexes = captureIndexes(cwd, anchorKind === 'composite' ? nestedRepos : []);
 
     try {
       // Файлы патчей (`applyDiffByRepo`) пишутся в `stateDir` — снятие
@@ -353,6 +377,7 @@ function applyLane(
         subject: `дорожки ${lane}`,
       });
     } catch (error) {
+      restoreIndexes();
       anchorer.restore(before);
       throw error;
     } finally {
@@ -398,6 +423,7 @@ export function applyRun(options: ApplyOptions): ApplyOutcome {
       ...(anchorKind === 'composite' ? { nested: nestedRepos } : {}),
     });
     const before = anchorer.capture();
+    const restoreIndexes = captureIndexes(cwd, anchorKind === 'composite' ? nestedRepos : []);
 
     const result: string[] = [];
 
@@ -430,6 +456,7 @@ export function applyRun(options: ApplyOptions): ApplyOutcome {
     } catch (error) {
       // Возврат к исходному состоянию: пользователь получает вопрос, а не
       // наполовину наложенный результат.
+      restoreIndexes();
       anchorer.restore(before);
       throw error;
     } finally {

@@ -88,11 +88,14 @@ fn conflict_leaves_later_lanes_not_reached() {
 fn second_run_reports_already_merged() {
     let fixture = fixture("echo a > a.txt", "echo b > b.txt");
     let call: &[&str] = &["{run}", "--lanes", "all", "--check", "true"];
-    let (calls, state) = fixture.compare(&[call, call]);
+    let (calls, state) = fixture.compare(&[call, call, call]);
     assert_eq!(calls[1].code, Some(0));
     assert!(calls[1].stdout.contains("дорожка a: уже сведена ранее — уже сведена (.: "));
     assert!(calls[1].stdout.ends_with("итог: сведено 0, уже было сведено 2, не сведено 0\n"));
-    assert!(entry(&state, "merge-a.json").contains("\"kind\": \"already_merged\""));
+    // Третий обход видит то же, что и второй: запись о сведении и её коммиты на месте.
+    assert_eq!(calls[2].stdout, calls[1].stdout);
+    let record = entry(&state, "merge-a.json");
+    assert!(record.contains("\"kind\": \"merged\"") && record.contains("\"commits\""), "{record}");
 }
 
 #[test]

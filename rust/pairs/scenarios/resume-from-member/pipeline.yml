@@ -1,0 +1,33 @@
+version: 1
+kind: pipeline
+name: resume-from-member
+inputs:
+  extra:
+    type: bool
+    default: false
+loops:
+  polish:
+    jobs: [write, extra, check]
+    max_iterations: 3
+jobs:
+  write:
+    steps:
+      - id: add
+        run: [sh, -c, 'echo строка >> text.txt']
+  extra:
+    needs: [write]
+    if: "inputs.extra"
+    steps:
+      - id: more
+        run: [echo, раньше]
+  check:
+    needs: [extra]
+    on: always
+    steps:
+      - id: enough
+        run: [sh, -c, 'test "$(wc -l < text.txt | tr -d " ")" -ge 2']
+  finish:
+    needs: [check]
+    steps:
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']

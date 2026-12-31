@@ -100,6 +100,11 @@ struct Recorder<'a> {
 
 impl Recorder<'_> {
     fn record(&mut self, result: LaneMergeResult) -> Result<()> {
+        // Запись первого сведения остаётся: на ней держится отказ от повторного наложения, и в ней коммиты.
+        if result.kind == "already_merged" {
+            self.results.push(result);
+            return Ok(());
+        }
         write_lane_merge(
             self.run_dir,
             &LaneMergeRecord { lane: result.lane.clone(), kind: result.kind.to_string(), at: clock::iso(clock::now_ms()), slug: result.slug.clone(), reason: result.reason.clone(), repos: result.repos.clone(), commits: result.commits.clone() },
@@ -156,7 +161,7 @@ fn resolve_lanes(requested: &Lanes, known: Vec<String>) -> Result<Vec<String>> {
 
 /// Исход дорожки, уже сведённой в этом или в прежнем обходе: заново она не сводится.
 fn already_merged(run_dir: &Path, lane: &str) -> Result<Option<LaneMergeResult>> {
-    let merged = read_lane_merge(run_dir, lane)?.filter(|record| record.kind == "merged");
+    let merged = read_lane_merge(run_dir, lane)?.filter(LaneMergeRecord::is_merged);
     Ok(merged.map(|record| LaneMergeResult::because(lane, "already_merged", format!("уже сведена ({})", describe_commits(record.commits.as_ref())))))
 }
 

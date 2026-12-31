@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -21,7 +21,7 @@ use crate::anchor::{Anchor, Kind};
 use crate::resume::Decision;
 use crate::usage::Exceeded;
 use crate::job::{JobRun, Trail};
-use crate::process::{Ended, Spawn, run_process};
+use crate::process::{Ended, GRACE, Spawn, run_process, watch_process};
 use crate::{Engine, document, make_dir};
 
 /// Чем кончился шаг со всеми его попытками.
@@ -133,6 +133,8 @@ pub(crate) struct Place<'p> {
     pub trail: &'p Trail,
     /// Когда шаг начался: от этого момента идёт его бюджет времени.
     pub started: std::time::Instant,
+    /// Ключ шага.
+    pub key: &'p str,
 }
 
 /// Что видят проверки: исход процесса, его вывод и место вызова.
@@ -152,6 +154,8 @@ pub(crate) struct Check<'c> {
     pub calls: &'c mut u32,
     /// Структурированный выход шага, если он есть.
     pub structured: Option<&'c Value>,
+    /// Просьба об отмене, которую слушает работа.
+    pub cancel: &'c AtomicBool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -322,6 +326,10 @@ impl Engine<'_> {
             }
             _ => {}
         }
+        // Отмена между шагами: перенесённый шаг ничего не исполняет, остальные не начинаются.
+        if run.canceled() {
+            return Ok(StepDone { status: "unstarted", reason: None, cause: "canceled" });
+        }
         let root = &run.cwd;
         let tree_before = trail.last.clone();
         // Отпечаток входов: объявленные входы работы либо всё дерево.
@@ -336,7 +344,12 @@ impl Engine<'_> {
         self.event(json!({ "kind": "step.started", "job": job_id, "step": step_id, "attempt": 1 }))?;
         let started = std::time::Instant::now();
 
-        let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started };
+        // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
+        // Оба входа ключа нераскрытые: раскрытие подставляет величины пространства `run`, свои у каждого прогона.
+        let declared_step = run.declared.steps.iter().find(|declared| declared.common.id == *step_id).unwrap_or(step);
+        let key = step_key_with(&job_lock_hash(self.pipeline, run.declared, self.engine_root), job_id, declared_step, fingerprint.as_ref().map(|(value, _)| value.as_str()), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), &self.upstream_for_key(job_id), self.engine_root);
+
+        let place = Place { run, step, dir: &step_dir, tree_before: tree_before.as_ref(), trail, started, key: &key };
         // Шаг, перед которым потолок уже перейдён, не запускается.
         let Performed { status, reason, cause, attempts, number, extra, exceeded, structured } = match (self.exceeded(run, Some((step, started)), None), &step.body) {
             (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found), structured: None },
@@ -357,10 +370,6 @@ impl Engine<'_> {
         {
             atomic_write(&step_dir.join("diff.patch"), &patch)?;
         }
-        // Ключ шага: по нему возобновление узнаёт, что шаг и его входы те же.
-        // Оба входа ключа нераскрытые: раскрытие подставляет величины пространства `run`, свои у каждого прогона.
-        let declared_step = run.declared.steps.iter().find(|declared| declared.common.id == *step_id).unwrap_or(step);
-        let key = step_key_with(&job_lock_hash(self.pipeline, run.declared, self.engine_root), job_id, declared_step, fingerprint.as_ref().map(|(value, _)| value.as_str()), &|agent| self.config.backends.get(agent).map(|backend| backend.command.clone()), &self.upstream_for_key(job_id), self.engine_root);
         let mut record = json!({ "id": step_id, "index": common.index, "kind": step.body.kind(), "key": key, "status": status });
         match &tree_after {
             Some(anchor) => {
@@ -538,7 +547,7 @@ impl Engine<'_> {
     }
 
     fn perform_run(&self, place: &Place) -> Result<Performed> {
-        let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
+        let Place { run, step, dir: step_dir, tree_before, trail, started, .. } = *place;
         let common = &step.common;
         let (job_id, step_id) = (&run.job.id, &common.id);
         let root = &run.cwd;
@@ -617,7 +626,7 @@ impl Engine<'_> {
         // Отказ бэкенда добирается до командного шага только через судью.
         let mut refused: Option<crate::backend::Refusal> = None;
         let mut exceeded: Option<Exceeded> = None;
-        while number < max && status == "failed" && refused.is_none() {
+        while number < max && status == "failed" && refused.is_none() && (number == 0 || !run.canceled()) {
             number += 1;
             let env = self.attempt_env(run, step, step_dir, number)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
@@ -638,8 +647,10 @@ impl Engine<'_> {
                     stderr: &step_dir.join(format!("stderr{suffix}.log")),
                     stdin: None,
                     mask: self.masker(),
+                    grace: GRACE,
+                    stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))),
                 },
-                self.cancel_flag(),
+                run.cancel,
             )?;
             let exit_code = match ended {
                 Ended::Exited(code) => code,
@@ -692,7 +703,7 @@ impl Engine<'_> {
                     match unparsed {
                         Some(unparsed) => vec![unparsed],
                         None => {
-                            let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls, structured: structured.as_ref() };
+                            let check = Check { exit_code, text: &text, cwd: root, env: &check_env, changed, dir: step_dir, attempt: number, timeout: Duration::from_millis(common.timeout_ms.0 as u64), calls: &mut script_calls, structured: structured.as_ref(), cancel: run.cancel };
                             let mut results = self.evaluate_step(&common.expect, check)?;
                             match contract {
                                 // Судьи по промаху контракта не зовутся: отказ попытки уже решён.
@@ -719,6 +730,8 @@ impl Engine<'_> {
             status = match (skip, ended, failed) {
                 (Some(_), ..) => "skipped",
                 (_, Ended::Canceled, _) => "canceled",
+                // Проверку оборвала отмена: отказ говорит о ней, а не о шаге.
+                (.., Some(_)) if run.canceled() => "canceled",
                 (.., Some(_)) => "failed",
                 _ => "success",
             };
@@ -726,6 +739,7 @@ impl Engine<'_> {
                 Some("timeout") => "timeout",
                 Some("spawn_failed") => "spawn_failed",
                 Some("canceled") => "canceled",
+                _ if status == "canceled" => "canceled",
                 _ => "expect_failed",
             };
             if skip.is_none() {
@@ -755,6 +769,12 @@ impl Engine<'_> {
         }
         return Ok(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: structured.filter(|_| status == "success" || status == "failed") });
         }
+    }
+
+    /// Шаг молчит дольше объявленного: записать и ждать дальше.
+    pub(crate) fn stalled(&self, run: &JobRun, step: &Step, silent: Duration) {
+        // Отказ записи журнала покажет следующее же событие шага.
+        drop(self.event(json!({ "kind": "step.stalled", "job": run.job.id, "step": step.common.id, "silent_ms": silent.as_millis() as u64 })));
     }
 
     /// Проверки командного шага: без объявленных шаг обязан завершиться кодом 0, объявленные заменяют это правило.
@@ -817,13 +837,27 @@ impl Engine<'_> {
                     }
                 },
                 Predicate::Cmd { command } => {
-                    let output = Command::new("/bin/sh").arg("-c").arg(command).current_dir(cwd).env_clear().envs(env).stdin(Stdio::null()).output();
-                    let status = output.as_ref().ok().and_then(|output| output.status.code());
-                    let passed = status == Some(0);
-                    let mut result = json!({ "predicate": "cmd", "passed": passed, "hard": true, "expected": command, "actual": status });
-                    if !passed {
-                        let all = output.map(|output| format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))).unwrap_or_default();
-                        result["detail"] = json!(format!("{command}:\n{}", all.trim()));
+                    // Оба потока — одним, в порядке появления; в каталоге шага вывод проверки не остаётся.
+                    let mut lines = Vec::new();
+                    let mut on_line = |line: &str| {
+                        lines.push(line.to_string());
+                        false
+                    };
+                    let sink = Path::new("/dev/null");
+                    let argv = [format!("exec 2>&1; {command}")];
+                    let ended = watch_process(&Spawn { argv: &argv, shell: true, cwd, env, timeout: check.timeout, stdout: sink, stderr: sink, stdin: None, mask: self.masker(), grace: GRACE, stall: None }, check.cancel, Some(&mut on_line))?;
+                    let code = match ended {
+                        Ended::Exited(code) => code,
+                        _ => None,
+                    };
+                    let mut result = json!({ "predicate": "cmd", "passed": code == Some(0), "hard": true, "expected": command, "actual": code });
+                    if code != Some(0) {
+                        let stopped = match ended {
+                            Ended::Timeout { .. } => format!("проверка не завершилась за {} мс\n", check.timeout.as_millis()),
+                            Ended::Canceled => "прогон отменён\n".to_string(),
+                            _ => String::new(),
+                        };
+                        result["detail"] = json!(format!("{command}:\n{stopped}{}", lines.join("\n").trim()));
                     }
                     result
                 }
@@ -835,14 +869,18 @@ impl Engine<'_> {
                         make_dir(&dir)?;
                         let suffix = if check.attempt == 1 { String::new() } else { format!(".{}", check.attempt) };
                         let (input, output) = (dir.join("input.json"), dir.join("output.json"));
-                        atomic_write(&input, &document(&json!({ "exit_code": exit_code, "stdout": check.dir.join(format!("stdout{suffix}.log")), "stderr": check.dir.join(format!("stderr{suffix}.log")) })))?;
+                        let mut told = json!({ "exit_code": exit_code, "stdout": check.dir.join(format!("stdout{suffix}.log")), "stderr": check.dir.join(format!("stderr{suffix}.log")) });
+                        if let Some(structured) = check.structured {
+                            told["structured"] = structured.clone();
+                        }
+                        atomic_write(&input, &document(&told))?;
                         let mut script_env = env.clone();
                         for (name, value) in [("INPUT", &input), ("OUTPUT", &output)] {
                             for prefix in ["BURNEX_", "STEPCAST_"] {
                                 script_env.insert(format!("{prefix}{name}"), value.to_string_lossy().into_owned());
                             }
                         }
-                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None, mask: self.masker() }, self.cancel_flag())?;
+                        let ended = run_process(&Spawn { argv: &script.argv, shell: false, cwd, env: &script_env, timeout: check.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: None, mask: self.masker(), grace: GRACE, stall: None }, check.cancel)?;
                         let code = match ended {
                             Ended::Exited(code) => code,
                             _ => None,

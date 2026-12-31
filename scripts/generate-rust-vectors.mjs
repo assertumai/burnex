@@ -1454,11 +1454,14 @@ async function repoVector(path) {
   const pipelinePath = join(engine, path);
   const cwd = findProjectRoot(dirname(pipelinePath));
   const inputs = displayInputs(pipelinePath);
+  // В связанном рабочем дереве корнем проекта считается главный репозиторий: для сверки это то же место.
+  const main = findProjectRoot(engine);
   const mask = (value) =>
     JSON.parse(
       JSON.stringify(value ?? null, (key, inner) => (key === 'profileContextFingerprint' ? '<отпечаток>' : inner))
         .replaceAll(home, '<home>')
-        .replaceAll(engine, '<engine>'),
+        .replaceAll(engine, '<engine>')
+        .replaceAll(main, '<engine>'),
     );
   let lock;
   let lint;

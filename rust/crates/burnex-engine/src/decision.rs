@@ -48,22 +48,25 @@ pub(crate) struct Carried {
     /// Прогон, которому решение было записано.
     pub source: String,
     pub wait_id: String,
+    /// Ключ шага, на который человек отвечал; прежние журналы его не знают.
+    pub key: Option<String>,
     pub record: Value,
 }
 
 /// Неприменённые решения исходного прогона: записи на диске и решения, перенесённые в него самого, —
 /// иначе цепочка из двух возобновлений теряла бы решение на втором звене.
 pub(crate) fn collect_pending(source_dir: &std::path::Path, source_run_id: &str) -> Result<Vec<Carried>> {
-    let mut awaiting: indexmap::IndexMap<String, (String, String)> = indexmap::IndexMap::new();
+    let mut awaiting: indexmap::IndexMap<String, (String, String, Option<String>)> = indexmap::IndexMap::new();
     let mut pending: indexmap::IndexMap<String, Carried> = indexmap::IndexMap::new();
     let text = |event: &Value, key: &str| event[key].as_str().unwrap_or_default().to_string();
+    let step_key = |event: &Value| event["key"].as_str().map(str::to_string);
     for event in fs::read_to_string(source_dir.join("events.ndjson"))?.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
         let key = format!("{}/{}", text(&event, "job"), text(&event, "step"));
         match event["kind"].as_str() {
-            Some("decision.awaiting") => drop(awaiting.insert(text(&event, "wait_id"), (text(&event, "job"), text(&event, "step")))),
+            Some("decision.awaiting") => drop(awaiting.insert(text(&event, "wait_id"), (text(&event, "job"), text(&event, "step"), step_key(&event)))),
             Some("decision.carried") => {
                 let record: Map<String, Value> = ["outcome", "reason", "restart_from"].into_iter().filter_map(|field| Some((field.to_string(), event.get(field)?.clone()))).collect();
-                pending.insert(key, Carried { job: text(&event, "job"), step: text(&event, "step"), source: text(&event, "source"), wait_id: text(&event, "wait_id"), record: Value::Object(record) });
+                pending.insert(key, Carried { job: text(&event, "job"), step: text(&event, "step"), source: text(&event, "source"), wait_id: text(&event, "wait_id"), key: step_key(&event), record: Value::Object(record) });
             }
             Some("decision.applied") => {
                 awaiting.shift_remove(&text(&event, "wait_id"));
@@ -73,10 +76,10 @@ pub(crate) fn collect_pending(source_dir: &std::path::Path, source_run_id: &str)
         }
     }
     // Запись на диске сильнее перенесённой: она свежее и адресована ожиданию самого исходного прогона.
-    for (wait_id, (job, step)) in awaiting {
+    for (wait_id, (job, step, key)) in awaiting {
         let record = fs::read_to_string(source_dir.join("decisions").join(format!("{wait_id}.json"))).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(well_formed);
         if let Some(record) = record {
-            pending.insert(format!("{job}/{step}"), Carried { job, step, source: source_run_id.to_string(), wait_id, record });
+            pending.insert(format!("{job}/{step}"), Carried { job, step, source: source_run_id.to_string(), wait_id, key, record });
         }
     }
     Ok(pending.into_values().collect())
@@ -89,7 +92,7 @@ fn validate(outcomes: &Map<String, Value>, outcome: &str, reason: Option<&str>) 
 
 impl Engine<'_> {
     pub(crate) fn perform_decision(&self, place: &Place, fields: &Value) -> Result<Performed> {
-        let Place { run, step, dir, started, .. } = *place;
+        let Place { run, step, dir, started, key, .. } = *place;
         let (job_id, step_id) = (&run.job.id, &step.common.id);
         let started_at = iso(now_ms());
         let outcomes = outcomes_of(fields);
@@ -103,12 +106,12 @@ impl Engine<'_> {
             None => None,
         };
         let mut awaiting = json!({ "wait_id": wait_id, "job": job_id, "step": step_id, "outcomes": outcomes });
-        let mut event = json!({ "kind": "decision.awaiting", "wait_id": wait_id, "job": job_id, "step": step_id, "outcomes": outcomes });
-        for (key, value) in [("prompt", fields["prompt"].as_str()), ("since", Some(since.as_str())), ("deadline", deadline.as_deref()), ("on_expire", fields["on_expire"].as_str())] {
+        let mut event = json!({ "kind": "decision.awaiting", "wait_id": wait_id, "job": job_id, "step": step_id, "key": key, "outcomes": outcomes });
+        for (field, value) in [("prompt", fields["prompt"].as_str()), ("since", Some(since.as_str())), ("deadline", deadline.as_deref()), ("on_expire", fields["on_expire"].as_str())] {
             if let Some(value) = value {
-                awaiting[key] = json!(value);
-                if key != "since" {
-                    event[key] = json!(value);
+                awaiting[field] = json!(value);
+                if field != "since" {
+                    event[field] = json!(value);
                 }
             }
         }
@@ -126,11 +129,12 @@ impl Engine<'_> {
         // Решение, перенесённое возобновлением, — первым же тактом и один раз: следующая итерация спрашивает заново.
         let mut carried = self.state().carried_decisions.remove(&format!("{job_id}/{step_id}"));
         let decided: Option<(Value, &str)> = loop {
-            if self.canceled() {
+            if run.canceled() {
                 break None;
             }
-            if let Some((record, source)) = carried.take() {
-                match validate(&outcomes, record["outcome"].as_str().unwrap_or_default(), record["reason"].as_str()) {
+            if let Some(Carried { record, source, key: answered, .. }) = carried.take() {
+                let verdict = if answered.as_deref() == Some(key) { validate(&outcomes, record["outcome"].as_str().unwrap_or_default(), record["reason"].as_str()) } else { Err("шаг, его входы или вопрос изменились с тех пор".to_string()) };
+                match verdict {
                     Ok(decision) => break Some((decision, "user")),
                     Err(detail) => refuse(format!("решение, перенесённое из прогона {}, не применено: {detail}", burnex_journal::short_run_id(&source)))?,
                 }

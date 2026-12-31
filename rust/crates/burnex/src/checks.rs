@@ -244,7 +244,7 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     // Входы — те, с которыми шёл прошлый прогон; `--set` их переопределяет.
     let mut inputs: Map<String, Value> = source.manifest["inputs"].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect();
     inputs.extend(overrides.clone());
-    let Some((expanded, _)) = expand_and_lint(place, source.manifest["pipeline_file"].as_str().unwrap_or_default(), &inputs) else { return Ok(Some(CONFIG_ERROR)) };
+    let Some((expanded, diagnostics)) = expand_and_lint(place, source.manifest["pipeline_file"].as_str().unwrap_or_default(), &inputs) else { return Ok(Some(CONFIG_ERROR)) };
     if let Some(what) = unsupported(&expanded, &resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
@@ -258,6 +258,12 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
             return Ok(Some(refuse(refusal.message, refusal.hint)));
         }
     };
+    // Возобновление идёт по нынешним файлам: на ошибках проверки оно отказывает, как `run`.
+    // Предупреждения человек видел при запуске.
+    diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).for_each(print);
+    if has_errors(&diagnostics) {
+        return Ok(Some(CONFIG_ERROR));
+    }
     plan.describe().iter().for_each(|line| println!("{line}"));
     if dry_run {
         println!("пробный запуск: ничего не исполнено, прогон не создан");
@@ -295,7 +301,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         plugins,
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
-        base_env: std::env::vars().filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
+        base_env: std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
         feed: !quiet && resume.is_none(),
         // Закрытый вывод прогону не помеха: его результат — журнал.
         progress: Box::new(|line| drop(writeln!(std::io::stdout(), "{line}"))),

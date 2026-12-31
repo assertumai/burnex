@@ -59,6 +59,8 @@ export interface RunStepOptions {
     plan: AttemptPlan,
   ) => readonly PredicateResult[] | Promise<readonly PredicateResult[]>;
   readonly canContinue?: (attempt: number) => boolean;
+  /** Отменён ли прогон: отказ, пришедший на отмену, говорит о ней, а не о шаге. */
+  readonly canceled?: () => boolean;
 }
 
 export interface RunStepResult {
@@ -166,7 +168,7 @@ export async function executeRunStep(options: RunStepOptions): Promise<RunStepRe
 
       const passed = results.every((item) => item.passed || !item.hard);
       const status: StatusValue =
-        result.outcome === 'canceled' ? 'canceled' : passed ? 'success' : 'failed';
+        passed ? 'success' : result.outcome === 'canceled' || options.canceled?.() === true ? 'canceled' : 'failed';
       const reason = passed ? undefined : firstFailureReason(results);
 
       const record: AttemptRecord = {

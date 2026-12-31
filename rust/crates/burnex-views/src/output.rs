@@ -68,6 +68,11 @@ fn resolve_inside(run_dir: &Path, requested: &str) -> Result<PathBuf, String> {
 pub fn read_journal_file(run_dir: &Path, requested: &str, tail: bool) -> Result<Value, (u16, String)> {
     let target = resolve_inside(run_dir, requested).map_err(|message| (400, message))?;
     let unreadable = |_| (404, "File cannot be read".to_string());
+    // Лексической проверки мало: шаг мог положить в каталог прогона ссылку наружу.
+    let target = target.canonicalize().map_err(unreadable)?;
+    if !target.starts_with(run_dir.canonicalize().map_err(unreadable)?) {
+        return Err((400, "Path leads outside the run directory".to_string()));
+    }
     let bytes = fs::metadata(&target).map_err(unreadable)?.len();
     if bytes <= MAX_FILE_BYTES {
         let content = fs::read(&target).map_err(unreadable)?;
@@ -205,4 +210,26 @@ pub fn read_step_output(paths: &Paths, job: &str, step: &str, query: &StepOutput
 /// Имена подкаталогов по возрастанию.
 pub fn list_dirs(dir: &Path) -> Vec<String> {
     dir_names(dir).into_iter().filter(|name| fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_dir())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_does_not_lead_outside_the_run() {
+        let base = tempfile::tempdir().unwrap();
+        let run = base.path().join("run");
+        fs::create_dir(&run).unwrap();
+        fs::write(base.path().join("secret"), "чужое").unwrap();
+        fs::write(run.join("stdout.log"), "своё").unwrap();
+        for (target, link) in [("../secret", "file"), ("..", "dir"), ("stdout.log", "own")] {
+            std::os::unix::fs::symlink(target, run.join(link)).unwrap();
+        }
+        let read = |path: &str| read_journal_file(&run, path, true);
+        assert_eq!(read("file").unwrap_err().0, 400);
+        assert_eq!(read("dir/secret").unwrap_err().0, 400);
+        assert_eq!(read("absent").unwrap_err().0, 404);
+        assert_eq!(read("own").unwrap()["content"], "своё");
+    }
 }

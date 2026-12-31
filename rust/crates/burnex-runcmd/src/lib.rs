@@ -6,6 +6,9 @@
 //! расхода, плагины, повреждённый журнал), отдаётся движку — и всегда до первой
 //! строки вывода и до первой правки диска.
 
+#[macro_use]
+extern crate burnex_base;
+
 mod apply;
 mod args;
 mod assert_clean;
@@ -216,7 +219,7 @@ fn execute(command: &str, args: &[String], call: &Call) -> (Output, anyhow::Resu
 /// Команда над каталогом прогона. `None` — вызов не исполнен, его ведёт движок на
 /// Node; `Some(код)` — исполнен, вывод напечатан.
 pub fn run(command: &str, args: &[String], cwd: &Path, burnex_home: &Path) -> anyhow::Result<Option<i32>> {
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env: HashMap<String, String> = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
     let (output, result) = execute(command, args, &Call { cwd, burnex_home, env: &env });
     if !matches!(result, Ok(None)) {
         for (to_stderr, line) in &output.lines {

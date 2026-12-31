@@ -27,6 +27,14 @@ pub struct LaneMergeRecord {
     pub at: String,
 }
 
+impl LaneMergeRecord {
+    /// Дорожка сведена этим или прежним обходом. `already_merged` писали прежние
+    /// версии поверх записи `merged`, поэтому и он закрывает повторное наложение.
+    pub fn is_merged(&self) -> bool {
+        matches!(self.kind.as_str(), "merged" | "already_merged")
+    }
+}
+
 fn merge_path(run_dir: &Path, lane: &str) -> PathBuf {
     run_dir.join(format!("merge-{lane}.json"))
 }

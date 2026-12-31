@@ -31,6 +31,8 @@ export interface CarriedDecision {
   readonly source: string;
   /** Ожидание исходного прогона, которому решение адресовано. */
   readonly waitId: string;
+  /** Ключ шага, на который человек отвечал; прежние журналы его не знают. */
+  readonly key?: string;
   readonly record: DecisionRequestFile;
 }
 
@@ -46,12 +48,16 @@ export function carriedKey(job: string, step: string): string {
  */
 export function collectPendingDecisions(source: RunPaths, sourceRunId: string): CarriedDecision[] {
   /** Объявленные ожидания исходного прогона: идентификатор → работа и шаг. */
-  const awaiting = new Map<string, { readonly job: string; readonly step: string }>();
+  const awaiting = new Map<string, { readonly job: string; readonly step: string; readonly key?: string }>();
   const pending = new Map<string, CarriedDecision>();
 
   for (const event of readEvents(source)) {
     if (event.kind === 'decision.awaiting') {
-      awaiting.set(event.wait_id, { job: event.job, step: event.step });
+      awaiting.set(event.wait_id, {
+        job: event.job,
+        step: event.step,
+        ...(event.key === undefined ? {} : { key: event.key }),
+      });
       continue;
     }
     if (event.kind === 'decision.carried') {
@@ -60,6 +66,7 @@ export function collectPendingDecisions(source: RunPaths, sourceRunId: string): 
         step: event.step,
         source: event.source,
         waitId: event.wait_id,
+        ...(event.key === undefined ? {} : { key: event.key }),
         record: {
           outcome: event.outcome,
           ...(event.reason === undefined ? {} : { reason: event.reason }),
@@ -84,6 +91,7 @@ export function collectPendingDecisions(source: RunPaths, sourceRunId: string): 
       step: identity.step,
       source: sourceRunId,
       waitId,
+      ...(identity.key === undefined ? {} : { key: identity.key }),
       record,
     });
   }

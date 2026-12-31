@@ -2,6 +2,9 @@
 //! и модели экранов витрины: проекты, пайплайны, настройки агентов, стратегии,
 //! секреты. Поведение то же, что у движка на Node.
 
+#[macro_use]
+extern crate burnex_base;
+
 mod cli;
 pub mod config_agents;
 pub mod edit;

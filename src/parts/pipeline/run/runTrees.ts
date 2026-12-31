@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { createAnchorer, type Anchor, type AnchorKind, type TreeAnchorer } from '../domain/anchor/index.js';
+import { createAnchorer, restorable, type Anchor, type AnchorKind, type TreeAnchorer } from '../domain/anchor/index.js';
+import { isOwnWorktreeRoot } from '../domain/anchor/git.js';
 import type { Graph } from '../domain/graph.js';
 import { OWN_TREE, type Job, type Pipeline } from '../document/model.js';
 import type { RunJournal } from './journal/writer.js';
@@ -18,7 +20,10 @@ import {
   type CompletedJob,
 } from './trees.js';
 import {
+  assertDirFree,
+  dirOwners,
   discardTreeDir,
+  inside,
   openTreeDir,
   resetToInitial,
   treeDirPath,
@@ -264,7 +269,7 @@ export class RunTrees {
     try {
       // Возобновление перенимает каталог дерева у исходного прогона: в нём
       // лежат и установленные зависимости, и сборка (решение 9).
-      if (restore?.adopt !== undefined && existsSync(restore.adopt.dir)) {
+      if (restore?.adopt !== undefined && this.adoptable(mode, restore.adopt)) {
         this.slots.set(key, {
           mode,
           dir: restore.adopt,
@@ -272,14 +277,19 @@ export class RunTrees {
           ...(opener === undefined ? {} : { opener }),
         });
       } else {
+        const path = treeDirPath({
+          runDir: journal.paths.dir,
+          path: job.workspace.path,
+          ...(shared === undefined ? {} : { shared }),
+          job: job.id,
+        });
+        // Каталог, который завёл этот же прогон, заводится заново без
+        // вопросов: новый проход цикла.
+        const ours = [...this.slots.values()].some((slot) => !('failed' in slot) && slot.dir.dir === path);
+        if (!ours) assertDirFree(path, journal.paths.dir);
         const dir = await openTreeDir({
           mode,
-          dir: treeDirPath({
-            runDir: journal.paths.dir,
-            path: job.workspace.path,
-            ...(shared === undefined ? {} : { shared }),
-            job: job.id,
-          }),
+          dir: path,
           cwd: this.options.cwd,
           runDir: journal.paths.dir,
           bookkeeping: { journal, job: job.id },
@@ -355,8 +365,9 @@ export class RunTrees {
     // исходному состоянию целиком.
     const owner = last?.job ?? [...members].find((id) => resume.source.status.jobs.some((record) => record.id === id));
     const previous = resume.source.status.jobs.find((record) => record.id === owner)?.workspace;
+    const mode = this.options.pipeline.jobs.find((job) => treeKey(job) === key)?.workspace.mode;
     const adopt =
-      previous === undefined || previous.mode === 'cwd'
+      previous === undefined || previous.mode === 'cwd' || previous.mode !== mode
         ? undefined
         : { dir: previous.path, ...(previous.nested === undefined ? {} : { nested: previous.nested }) };
     if (last === undefined && adopt === undefined) return undefined;
@@ -374,8 +385,8 @@ export class RunTrees {
    * перенятый каталог — сначала к исходному состоянию нового прогона (без
    * игнорируемого), затем пути, произведённые переиспользованными шагами
    * дерева, — по якорю последнего из них. Игнорируемое остаётся (вариант «а»
-   * решения 9). Недоступный якорь не отказ: переисполнить лишнее дороже, но
-   * это ровно то, что пользователь получил бы без возобновления.
+   * решения 9). Отказ — отказ дерева: перенесённые шаги не переисполняются, и
+   * работа пошла бы без их результатов.
    */
   private restore(key: string, plan: { readonly anchor?: Anchor; readonly paths?: readonly string[] }): void {
     const slot = this.slots.get(key);
@@ -392,19 +403,46 @@ export class RunTrees {
     });
     try {
       if (slot.adoptedFrom !== undefined) {
-        resetToInitial({ mode: slot.mode, dir: slot.dir, cwd: this.options.cwd, sourceCommits: this.options.sourceCommits });
+        // Состояние, снятое отпечатками, вернуть нечем: файлы перенесённых
+        // шагов остаются как есть.
+        const kept = plan.anchor === undefined || restorable(plan.anchor) ? [] : (plan.paths ?? []);
+        resetToInitial({
+          mode: slot.mode,
+          dir: slot.dir,
+          cwd: this.options.cwd,
+          sourceCommits: this.options.sourceCommits,
+          kept,
+        });
+        if (kept.length > 0) return;
       }
       if (plan.anchor === undefined) return;
       anchorer.restorePaths(plan.anchor, plan.paths ?? []);
       journal.event({ kind: 'tree.restored', anchor: plan.anchor.id, path: slot.dir.dir });
     } catch (error) {
-      journal.event({
-        kind: 'bookkeeping.failed',
-        operation: 'восстановление дерева по якорю',
-        detail: error instanceof Error ? error.message : String(error),
+      // От отказа git человеку нужна причина, а не команда.
+      const text = error instanceof Error ? error.message : String(error);
+      const detail = text.slice(Math.max(text.indexOf('fatal:'), 0)).trim();
+      this.slots.set(key, {
+        failed: `дерево исходного прогона не привести к состоянию перенесённых шагов: ${detail}`,
+        ...(slot.opener === undefined ? {} : { opener: slot.opener }),
       });
     } finally {
       anchorer.dispose();
     }
+  }
+
+  /**
+   * Годится ли каталог исходного прогона для перенятия: он цел, в режиме
+   * `worktree` он и его части — вершины собственных рабочих деревьев (иначе
+   * `git reset` ушёл бы в объемлющий репозиторий), а каталог по своему пути не
+   * достался с тех пор другому прогону.
+   */
+  private adoptable(mode: 'worktree' | 'copy', tree: TreeDir): boolean {
+    const source = this.options.resume?.source.paths.dir;
+    if (source === undefined || !existsSync(tree.dir)) return false;
+    const roots = [tree.dir, ...(tree.nested ?? []).map((part) => join(tree.dir, part.dir))];
+    if (mode === 'worktree' && !roots.every(isOwnWorktreeRoot)) return false;
+    if (inside(tree.dir, source)) return true;
+    return dirOwners(tree.dir, source).find((run) => run !== this.options.journal.paths.dir) === source;
   }
 }

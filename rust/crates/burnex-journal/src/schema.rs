@@ -10,7 +10,7 @@ use serde_json::{Number, Value};
 use crate::serde_util::True;
 
 /// Версия формата журнала, из которой получены эти типы.
-pub const JOURNAL_FORMAT: i64 = 35;
+pub const JOURNAL_FORMAT: i64 = 36;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -407,6 +407,8 @@ pub struct EvDecisionAwaiting {
     pub wait_id: String,
     pub job: String,
     pub step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub outcomes: IndexMap<String, AwaitingOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -425,6 +427,8 @@ pub struct EvDecisionCarried {
     pub job: String,
     pub step: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

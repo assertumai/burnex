@@ -442,10 +442,12 @@ fn apply_takes_one_job_and_refuses_conflicts() {
 
     // Незакоммиченная правка файла, который прогон удаляет: наложение отказывает и ничего не меняет.
     fs::write(fixture.project.join("pipeline.yml"), "version: 1\n# правка пользователя\n").unwrap();
+    let index = sh(&fixture.project, "git", &["ls-files", "--stage"]);
     let ran = fixture.same_changing(&["apply"]);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("не сошлось с текущим деревом"), "{}", ran.err);
-    // Файлы дерева возвращены; индекс пользователя движок не возвращает — как и эталон.
+    // Возвращены и файлы дерева, и индекс пользователя.
+    assert_eq!(index, sh(&fixture.project, "git", &["ls-files", "--stage"]));
     assert_eq!(fs::read_to_string(fixture.project.join("pipeline.yml")).unwrap(), "version: 1\n# правка пользователя\n");
     assert!(!fixture.project.join("one.txt").exists());
     fixture.restore(&saved);
@@ -561,6 +563,26 @@ fn gc_handles_copies_refusals_and_empty_history() {
     for args in [&["gc"][..], &["gc", "--stats"], &["gc", "--stats", "--older-than", "1d"], &["gc", "--help"]] {
         copy.delegated(args);
     }
+}
+
+#[test]
+fn gc_skips_a_run_that_is_still_going() {
+    let fixture = Fixture::scenario("worktree", true);
+    // Идущий прогон: состояние `running`, и процесс из манифеста жив — им служит сам тест.
+    let edit = |name: &str, change: &dyn Fn(&mut Value)| {
+        let file = fixture.run_dir().join(name);
+        let mut document: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        change(&mut document);
+        fs::write(&file, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    };
+    edit("status.json", &|status| status["status"] = json!("running"));
+    edit("run.json", &|manifest| {
+        manifest["pid"] = json!(std::process::id());
+        manifest.as_object_mut().unwrap().remove("finished_at");
+    });
+    let ran = fixture.same_changing(&["gc", "--older-than", "0s"]);
+    assert!(ran.out.starts_with("пропущен, ещё идёт: ") && ran.out.ends_with("прогонов 0\n"), "{}", ran.out);
+    assert!(fixture.run_dir().join("jobs").exists());
 }
 
 #[test]

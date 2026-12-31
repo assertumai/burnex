@@ -1217,6 +1217,8 @@ export const EventSchema = z.discriminatedUnion('kind', [
     wait_id: z.string(),
     job: z.string(),
     step: z.string(),
+    /** Ключ спрашивающего шага: ответ годен возобновлению, только пока шаг тот же. */
+    key: z.string().optional(),
     outcomes: z.record(z.string(), AwaitingOutcomeSchema),
     prompt: z.string().optional(),
     deadline: z.string().optional(),
@@ -1269,6 +1271,8 @@ export const EventSchema = z.discriminatedUnion('kind', [
     step: z.string(),
     /** Прогон, в котором решение записано. */
     source: z.string(),
+    /** Ключ шага, на который человек отвечал. */
+    key: z.string().optional(),
     outcome: z.string(),
     reason: z.string().optional(),
     restart_from: z.string().optional(),

@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use burnex_base::units::{Amount, format_bytes, parse_duration};
 use burnex_document::paths::{relative, resolve};
 use burnex_journal::clock::{iso, now_ms, parse_iso};
-use burnex_journal::{RunPaths, list_runs, project_key, short_run_id};
+use burnex_journal::alive::is_run_alive;
+use burnex_journal::{Run, RunPaths, list_runs, project_key, short_run_id};
 use indexmap::IndexMap;
 
 use crate::args::Parsed;
@@ -229,8 +230,14 @@ pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i3
         return Ok(0);
     }
 
-    let mut freed = 0;
+    let (mut freed, mut removed) = (0, 0);
     for candidate in &selected {
+        // Момент завершения у живого прогона не записан, и возраст считается от запуска.
+        if Run::read(candidate.paths.clone()).is_ok_and(|run| is_run_alive(&run)) {
+            output.out(format!("пропущен, ещё идёт: {}", short_run_id(&candidate.run_id)));
+            continue;
+        }
+        removed += 1;
         let result = cleanup_run(&candidate.paths, &place.runs_root, &key, &candidate.run_id)?;
         freed += candidate.size;
         output.out(format!("удалён: {} ({})", short_run_id(&candidate.run_id), format_bytes(candidate.size as f64)));
@@ -241,6 +248,6 @@ pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i3
             output.out(format!("  каталог сохранён ради продолжения прогоном {}: {path}", short_run_id(adopted_by)));
         }
     }
-    output.out(format!("освобождено: {}, прогонов {}", format_bytes(freed as f64), selected.len()));
+    output.out(format!("освобождено: {}, прогонов {}", format_bytes(freed as f64), removed));
     Ok(0)
 }

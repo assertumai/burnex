@@ -6,10 +6,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Result;
+use burnex_base::GitIndex;
 use burnex_journal::{JobRecord, RunManifest, RunManifestAnchorKind, RunPaths, RunStatus, read_document};
 
 use crate::git::{Call, git_plain, stderr_of};
-use crate::record::read_lane_merge;
+use crate::record::{LaneMergeRecord, read_lane_merge};
 use crate::util::{fault, text};
 
 fn read_journal<T: serde::de::DeserializeOwned>(paths: &RunPaths, file: &Path, missing: &str, damaged: &str) -> Result<T> {
@@ -72,7 +73,7 @@ pub enum ApplyOutcome {
 pub fn apply_lane(paths: &RunPaths, cwd: &Path, lane: &str, force: bool) -> Result<ApplyOutcome> {
     let manifest = read_manifest(paths)?;
     if !force
-        && let Some(record) = read_lane_merge(&paths.dir, lane)?.filter(|record| record.kind == "merged")
+        && let Some(record) = read_lane_merge(&paths.dir, lane)?.filter(LaneMergeRecord::is_merged)
     {
         return Err(fault(format!("Дорожка «{lane}» уже сведена ({})", describe_commits(record.commits.as_ref())))
             .hint("Повторное наложение сведённой дорожки отсекается — если это осознанное решение, передайте --force")
@@ -102,12 +103,14 @@ pub fn apply_lane(paths: &RunPaths, cwd: &Path, lane: &str, force: bool) -> Resu
     }
     let patch_file = state.path().join(format!("lane-{lane}.patch"));
     fs::write(&patch_file, &patch)?;
+    let user_index = GitIndex::capture(cwd)?;
     if let Err(error) = git_plain(cwd, &["apply", "--3way", &patch_file.to_string_lossy()]) {
         let conflicts = conflicting_paths(&stderr_of(&error));
         let hint = match conflicts.is_empty() {
             true => "Текущее дерево изменилось несовместимо с результатом прогона".to_string(),
             false => format!("Конфликтующие пути:\n{}\nЗакоммитьте или отложите свои правки в этих файлах и повторите", conflicts.iter().map(|path| format!("  {path}")).collect::<Vec<_>>().join("\n")),
         };
+        user_index.restore()?;
         // Возврат к состоянию до наложения: объекты проверяются до записи.
         if git_plain(cwd, &["cat-file", "-e", &format!("{before}^{{tree}}")]).is_err() {
             return Err(fault(format!("Объекты состояния {before} недоступны в этом репозитории")).hint("Прогон мог быть снят в другом репозитории или объекты удалены уборкой git").into());

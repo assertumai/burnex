@@ -9,6 +9,8 @@ import { assertOwnExecutor, describePlan, planResume, readSourceRun } from '../r
 import { runPipeline } from '../run/runner.js';
 import { commandRow } from '../../../kernel/cli/commandRow.js';
 import { PIPELINE_SERVICES } from '../services.js';
+import type { ExpandedPipeline } from '../document/model.js';
+import { hasErrors, lintPipeline } from '../domain/lint.js';
 import { formatDiagnostic } from './lint.js';
 import type { ParsedArgs } from '../../../kernel/cli/args.js';
 
@@ -51,6 +53,7 @@ export async function continueRestartChain(
     from,
     ...(registry === undefined ? {} : { registry }),
   });
+  if (lintErrors(expanded, config, cwd, registry, write)) return ExitCode.configError;
   for (const line of describePlan(plan)) write(line);
 
   const result = await runPipeline({
@@ -70,6 +73,25 @@ export async function continueRestartChain(
     return continueRestartChain(result.restart.from, result.journal.paths, baseConfig, cwd, write, registry, signal);
   }
   return result.exitCode;
+}
+
+/**
+ * Ошибки проверки сегодняшнего пайплайна: возобновление идёт по нынешним
+ * файлам и отказывает на них так же, как `run`, — до создания прогона.
+ * Предупреждения человек уже видел при запуске, и они не повторяются.
+ */
+function lintErrors(
+  expanded: ExpandedPipeline,
+  config: Config,
+  cwd: string,
+  registry: Registry | undefined,
+  write: (line: string) => void,
+): boolean {
+  const diagnostics = lintPipeline(expanded, { config, cwd, ...(registry === undefined ? {} : { registry }) });
+  for (const diagnostic of diagnostics.filter((item) => item.severity === 'error')) {
+    for (const line of formatDiagnostic(diagnostic)) write(line);
+  }
+  return hasErrors(diagnostics);
 }
 
 /**
@@ -118,6 +140,7 @@ export async function runResumeCommand(
       ...(from === undefined ? {} : { from }),
       ...(registry === undefined ? {} : { registry }),
     });
+    if (lintErrors(expanded, config, cwd, registry, write)) return ExitCode.configError;
 
     for (const line of describePlan(plan)) write(line);
 

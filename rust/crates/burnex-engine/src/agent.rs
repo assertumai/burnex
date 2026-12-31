@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::backend::{self, Delta, Event, Invocation, Refusal};
 use crate::prices::{Prices, estimate};
-use crate::process::{Ended, Spawn, watch_process};
+use crate::process::{Ended, GRACE, Spawn, watch_process};
 use crate::step::Place;
 use crate::usage::Exceeded;
 use crate::step::{Check, Performed};
@@ -371,7 +371,7 @@ impl Engine<'_> {
 
     /// Попытки вызова агента. `None` — окно лимита переждали: вызов исполняется заново.
     fn call_pass(&self, place: &Place, participant: Option<&str>) -> Result<Option<Performed>> {
-        let Place { run, step, dir: step_dir, tree_before, trail, started } = *place;
+        let Place { run, step, dir: step_dir, tree_before, trail, started, .. } = *place;
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, mcp, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let caps = backend::capabilities(agent, config);
@@ -388,7 +388,6 @@ impl Engine<'_> {
             self.event(json!({ "kind": "context.note_truncated", "job": job_id, "step": step_id, "original_tokens": Num(cut.original_tokens), "final_tokens": Num(cut.final_tokens) }))?;
         }
         let alias = session_alias(run, agent, session);
-        // Итерации `until` движок не разводит: расход шага новой итерации замещает расход прошлой.
         let round = run.pass.map_or(0, |pass| pass.iteration) * 100_000;
         let scratch = run.job_dir.join("scratch");
         let timeout = Duration::from_millis(common.timeout_ms.0 as u64);
@@ -408,7 +407,7 @@ impl Engine<'_> {
         let mut number = 0;
         // Потолок, перейдённый расходом попытки: попытка обрывается, новых не будет.
         let mut exceeded: Option<Exceeded> = None;
-        while number < max && status == "failed" && refused.is_none() && (number == 0 || !self.canceled()) {
+        while number < max && status == "failed" && refused.is_none() && (number == 0 || !run.canceled()) {
             if number > 0 && exceeded.is_none() {
                 exceeded = self.exceeded(run, Some((step, started)), None);
             }
@@ -519,7 +518,7 @@ impl Engine<'_> {
                 }
                 exceeded.is_some()
             };
-            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }), mask: self.masker() }, self.cancel_flag(), Some(&mut on_line))?;
+            let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))) }, run.cancel, Some(&mut on_line))?;
             stream.text = stream.answer();
             // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.
             if let Some(named) = &stream.session {
@@ -594,7 +593,7 @@ impl Engine<'_> {
                 _ => {
                     let check_env = self.step_env(run, Some(step), Some(step_dir), 1).0;
                     let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
-                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: structured.as_ref() };
+                    let check = Check { exit_code, text: stream.text.as_deref().unwrap_or_default(), cwd: &run.cwd, env: &check_env, changed, dir: step_dir, attempt: number, timeout, calls: &mut script_calls, structured: structured.as_ref(), cancel: run.cancel };
                     let first = self.evaluate_step(&common.expect, check)?;
                     // Судьи — второй проход: их расход прибавляется к расходу самого шага.
                     let judge_env = self.step_env(run, Some(step), Some(step_dir), number).0;
@@ -614,12 +613,14 @@ impl Engine<'_> {
             reason = failed.map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string());
             status = match (ended, failed) {
                 (Ended::Canceled | Ended::Aborted(_), _) => "canceled",
+                // Проверку оборвала отмена: отказ говорит о ней, а не о шаге.
+                (_, Some(_)) if run.canceled() => "canceled",
                 (_, Some(_)) => "failed",
                 _ => "success",
             };
             cause = match failed.and_then(|failed| failed["predicate"].as_str()) {
                 Some("timeout") => "timeout",
-                Some("canceled") => "canceled",
+                _ if status == "canceled" => "canceled",
                 _ => "expect_failed",
             };
             for result in results.iter().filter(|result| result["passed"] == false && result["hard"] == true) {
@@ -654,11 +655,11 @@ impl Engine<'_> {
             }
         } else if let Some(found) = exceeded.clone().filter(|found| found.wait) {
             // Перейдённую долю окна велено переждать. Отмена важнее: ждать уже нечего.
-            let waited = if self.canceled() {
+            let waited = if run.canceled() {
                 crate::wait::Waited::Canceled
             } else {
                 self.state().usage.seal(job_id, step_id);
-                self.await_window(found.resets_at, (job_id, step_id), &found.scope, Some(found.limit))?
+                self.await_window(run, found.resets_at, (job_id, step_id), &found.scope, Some(found.limit))?
             };
             match waited {
                 crate::wait::Waited::Resumed => return Ok(None),
@@ -674,7 +675,7 @@ impl Engine<'_> {
             }
         } else if let Some(found) = &exceeded {
             // Попытку оборвал потолок, а не отмена прогона.
-            if status == "canceled" && !self.canceled() {
+            if status == "canceled" && !run.canceled() {
                 (status, reason, cause) = ("budget_exceeded", Some(found.describe()), "budget_exceeded");
             }
         }

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use burnex_document::model::Pipeline;
 use indexmap::IndexMap;
 
-use crate::anchor::{Anchor, Anchorer, Kind, canonical_nested, git_in, is_git_worktree, walk_files};
+use crate::anchor::{Anchor, Anchorer, Kind, canonical_nested, git_in, is_git_worktree, walk};
 use crate::make_dir;
 
 /// Чем наполняется новый каталог дерева.
@@ -37,7 +37,24 @@ fn visible_files(root: &Path) -> Result<Vec<String>> {
         let listing = git_in(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], &[])?;
         return Ok(listing.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect());
     }
-    Ok(walk_files(root))
+    Ok(walk(root, true))
+}
+
+/// Перенести видимые прогону файлы проекта в каталог дерева: ссылка остаётся ссылкой, файл,
+/// названный индексом git, но удалённый с диска, пропускается, подмодуль без объявления — тоже.
+fn copy_visible(from: &Path, to: &Path, kept: &[String]) -> Result<()> {
+    for relative in visible_files(from)? {
+        let source = from.join(&relative);
+        if kept.contains(&relative) || !fs::symlink_metadata(&source).is_ok_and(|meta| !meta.is_dir()) {
+            continue;
+        }
+        let target = to.join(&relative);
+        if let Some(parent) = target.parent() {
+            make_dir(parent)?;
+        }
+        burnex_lanes::live::copy_tree(&source, &target).with_context(|| format!("не скопирован {}", source.display()))?;
+    }
+    Ok(())
 }
 
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
@@ -180,11 +197,11 @@ pub(crate) fn discard_tree_dir(mode: &str, dir: &Path, parts: &[Part], cwd: &Pat
     }
 }
 
-/// Что нужно, чтобы завести каталог дерева.
 /// Привести перенятый каталог к исходному состоянию нового прогона, не трогая игнорируемое:
 /// отслеживаемое — к коммиту начала прогона (`worktree`) либо к каталогу запуска (`copy`),
 /// новое неигнорируемое снимается. Установленные зависимости и сборка остаются на месте.
-pub(crate) fn reset_to_initial(mode: &str, dir: &Path, parts: &[Part], cwd: &Path, source_commits: &IndexMap<String, String>) -> Result<()> {
+/// `kept` — пути, которые приводить нечем и потому не трогают (только `copy`).
+pub(crate) fn reset_to_initial(mode: &str, dir: &Path, parts: &[Part], cwd: &Path, source_commits: &IndexMap<String, String>, kept: &[String]) -> Result<()> {
     if mode == "worktree" {
         // Корень не снимает каталоги частей: это чужие рабочие деревья.
         let keep: Vec<String> = parts.iter().map(|(part, _)| format!("--exclude=/{part}")).collect();
@@ -199,19 +216,45 @@ pub(crate) fn reset_to_initial(mode: &str, dir: &Path, parts: &[Part], cwd: &Pat
         }
         return Ok(());
     }
-    for path in visible_files(dir)? {
-        let _ = fs::remove_file(dir.join(path));
-    }
-    for path in visible_files(cwd)? {
-        let to = dir.join(&path);
-        if let Some(parent) = to.parent() {
-            make_dir(parent)?;
+    for path in visible_files(dir)?.into_iter().filter(|path| !kept.contains(path)) {
+        match fs::remove_file(dir.join(&path)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error).with_context(|| format!("не снят {}", dir.join(path).display())),
+            _ => {}
         }
-        burnex_lanes::live::copy_tree(&cwd.join(&path), &to)?;
+    }
+    copy_visible(cwd, dir, kept)
+}
+
+/// Свободен ли существующий каталог дерева: чужой — не заведённый ни одним прогоном проекта либо занятый
+/// идущим — снимать нельзя. Внутри каталога прогона чужого не бывает; снаружи (`workspace.path`) о владельце
+/// говорят записи работ в `status.json` прогонов проекта.
+pub(crate) fn check_dir_owner(dir: &Path, run_dir: &Path) -> Result<()> {
+    if !dir.exists() || dir.starts_with(run_dir) {
+        return Ok(());
+    }
+    let owners = dir_owners(dir, run_dir);
+    if let Some(live) = owners.iter().find(|run| run.as_path() != run_dir && burnex_journal::Run::read(burnex_journal::RunPaths { dir: run.to_path_buf() }).is_ok_and(|run| burnex_journal::alive::is_run_alive(&run))) {
+        bail!("каталог {} занят идущим прогоном {}", dir.display(), burnex_journal::short_run_id(&live.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    if owners.is_empty() {
+        bail!("каталог {} уже существует, и ни один прогон проекта его не заводил — уберите его или назовите другой workspace.path", dir.display());
     }
     Ok(())
 }
 
+/// Прогоны проекта, чьи работы шли в каталоге `dir`, новейшие первыми.
+pub(crate) fn dir_owners(dir: &Path, run_dir: &Path) -> Vec<PathBuf> {
+    let named = |run: &Path| {
+        let status: serde_json::Value = fs::read(run.join("status.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        status["jobs"].as_array().into_iter().flatten().any(|job| job["workspace"]["mode"] != "cwd" && job["workspace"]["path"].as_str().is_some_and(|path| Path::new(path) == dir))
+    };
+    let mut owners: Vec<PathBuf> = run_dir.parent().and_then(|runs| fs::read_dir(runs).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !path.is_symlink() && named(path)).collect();
+    owners.sort();
+    owners.reverse();
+    owners
+}
+
+/// Что нужно, чтобы завести каталог дерева.
 pub(crate) struct OpenTree<'a> {
     pub mode: &'a str,
     pub dir: &'a Path,
@@ -262,15 +305,7 @@ pub(crate) fn open_tree_dir(options: &OpenTree) -> Result<Vec<Part>> {
             make_dir(dir)?;
             match options.seed {
                 Seed::Copy(from) => transfer_content(from, dir, &[])?,
-                _ => {
-                    for relative in visible_files(cwd)? {
-                        let source = cwd.join(&relative);
-                        // Файл, названный индексом git, мог быть удалён из дерева.
-                        if source.is_file() {
-                            copy_file(&source, &dir.join(&relative))?;
-                        }
-                    }
-                }
+                _ => copy_visible(cwd, dir, &[])?,
             }
         }
         if let Seed::Anchor(anchor) = options.seed {

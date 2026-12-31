@@ -3,6 +3,9 @@
 //! `src/kernel/units.ts`.
 
 mod fault;
+mod git_index;
+mod print;
 pub mod units;
 
 pub use fault::Fault;
+pub use git_index::GitIndex;
