@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: backend-slots
+concurrency: 3
+# Граф ведёт три работы разом, а бэкенду объявлено одно место: шаги агентов и судья ждут очереди.
+jobs:
+  a:
+    steps:
+      - id: ask
+        prompt: БЕЗ-СОСЕДЕЙ, работа a.
+  b:
+    steps:
+      - id: ask
+        prompt: БЕЗ-СОСЕДЕЙ, работа b.
+  c:
+    steps:
+      - id: judged
+        run: echo готово
+        expect:
+          - judge: БЕЗ-СОСЕДЕЙ, ВЕРДИКТ-ДА

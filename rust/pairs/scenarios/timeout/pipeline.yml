@@ -1,0 +1,31 @@
+version: 1
+kind: pipeline
+name: timeout
+fail_fast: false
+jobs:
+  # Первая попытка шага не укладывается в срок, вторая укладывается.
+  again:
+    steps:
+      - id: slow
+        run: [sh, -c, 'test -f "$HOME/again" && exit 0; touch "$HOME/again"; sleep 30']
+        timeout: 1s
+        attempts: { max: 2 }
+  # Повторов нет: работа отказывает, следующий шаг не начинается.
+  once:
+    steps:
+      - id: slow
+        run: [sh, -c, 'echo жду; sleep 30']
+        timeout: 1s
+      - id: never
+        run: echo never
+  agent:
+    steps:
+      - id: slow
+        prompt: ПОТОК и ДОЛГО.
+        timeout: 1s
+        attempts: { max: 2 }
+  after:
+    needs: [again]
+    steps:
+      - id: go
+        run: echo дальше

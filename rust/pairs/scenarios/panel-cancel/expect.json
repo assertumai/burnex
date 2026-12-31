@@ -1,0 +1,23 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {
+      "kind": "step.finished",
+      "job": "look",
+      "step": "review",
+      "status": "canceled"
+    },
+    {
+      "kind": "job.finished",
+      "job": "cleanup",
+      "status": "success"
+    }
+  ],
+  "absent": [
+    {
+      "kind": "step.started",
+      "step": "never"
+    }
+  ]
+}

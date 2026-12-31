@@ -231,11 +231,13 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
                 fs::write(first.join("decisions").join(format!("{}.json", event["wait_id"].as_str().unwrap_or_default())), &decision).unwrap();
             }
         }
-        // Правка между заходами: скрипт идёт в каталоге проекта, каталог первого прогона — в RUN_DIR.
+        // Правка между заходами: скрипт идёт в каталоге проекта, каталог первого прогона — в RUN_DIR,
+        // сам исполнитель — в BURNEX.
         if scenario.join("between.sh").exists() {
             let mut command = Command::new("/bin/sh");
             command.arg("-e").arg(scenario.join("between.sh"));
             stage.clean(&mut command);
+            command.envs(executor.env.iter().map(|(name, value)| (*name, value))).env("BURNEX", executor.argv.join(" "));
             let done = command.env("RUN_DIR", &first).output().unwrap();
             assert!(done.status.success(), "{}: between.sh отказал:\n{}", scenario.display(), console(&done));
         }
@@ -314,7 +316,8 @@ fn ledger(path: &Path) -> Value {
 }
 
 /// Работы сценария с файлом `parallel` идут одновременно: порядок разных работ от исполнителя
-/// не зависит, порядок внутри работы — зависит. События и строки ленты группируются по работам.
+/// не зависит, порядок внутри работы — зависит. События и строки ленты группируются по работам,
+/// а события участников одного хода `review` и `discuss` — ещё и по участникам.
 fn ungroup(scenario: &Path, prefix: &str, snapshot: &mut BTreeMap<String, Value>) {
     if !scenario.join("parallel").exists() {
         return;
@@ -323,10 +326,27 @@ fn ungroup(scenario: &Path, prefix: &str, snapshot: &mut BTreeMap<String, Value>
         for item in items.iter_mut() {
             item.as_object_mut().map(|fields| fields.remove("seq"));
         }
-        items.sort_by_key(|item| item.get("job").and_then(Value::as_str).unwrap_or_default().to_string());
+        let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        items.sort_by_key(|item| text(item, "job"));
+        // Непрошедшая проверка участника имени его не несёт, но пишется в том же ходу.
+        let shared = |item: &Value| item.get("participant").is_some() || item["kind"] == "expect.failed";
+        for turn in items.chunk_by_mut(|left, right| shared(left) && shared(right) && left["job"] == right["job"]) {
+            if turn.iter().any(|item| item.get("participant").is_some()) {
+                turn.sort_by_key(|item| (text(item, "participant"), text(item, "detail")));
+            }
+        }
+    }
+    // Расход участников записан в порядке их прихода.
+    if let Some(jobs) = snapshot.get_mut(&format!("{prefix}usage.json")).and_then(|usage| usage["jobs"].as_object_mut()) {
+        for attempts in jobs.values_mut().filter_map(|job| job["steps"].as_object_mut()).flat_map(|steps| steps.values_mut()).filter_map(|step| step["attempts"].as_array_mut()) {
+            for turn in attempts.chunk_by_mut(|left, right| left.get("participant").is_some() && right.get("participant").is_some()) {
+                turn.sort_by_key(|attempt| (attempt["round"].as_i64(), attempt["participant"].to_string(), attempt["attempt"].as_i64()));
+            }
+        }
     }
     if let Some(Value::String(printed)) = snapshot.get_mut(&format!("{prefix}печать")).and_then(|console| console.get_mut("stdout")) {
-        let mut lines: Vec<&str> = printed.lines().collect();
+        // Расход в строке шага — нарастающий по прогону: он зависит от того, кто кончил раньше.
+        let mut lines: Vec<&str> = printed.lines().map(|line| if line.contains(" токенов, ") { line.rsplit_once(" — ").map_or(line, |(head, _)| head) } else { line }).collect();
         lines.sort_by_key(|line| line.strip_prefix("+<clock>  ").and_then(|line| line.split([':', '/']).next()).unwrap_or_default().to_string());
         *printed = lines.join("\n");
     }

@@ -492,6 +492,8 @@ impl Engine<'_> {
 
             let stdout = step_dir.join(format!("stdout{suffix}.log"));
             let stderr = step_dir.join(format!("stderr{suffix}.log"));
+            // Срок попытки и её длительность отсчитываются от старта программы, а не от постановки в очередь.
+            let slot = self.slots.take(agent, config.concurrency.0);
             let started_at = iso(now_ms());
             let clock = Instant::now();
             let mut stream = Stream { usage: Usage { backend: agent.clone(), model: resolved_model.map(str::to_string), ..Usage::default() }, ..Stream::default() };
@@ -519,6 +521,7 @@ impl Engine<'_> {
                 exceeded.is_some()
             };
             let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &run.cwd, env: &env, timeout, stdout: &stdout, stderr: &stderr, stdin: Some(if launch.prompt_on_stdin { &text } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(run, step, silent))) }, run.cancel, Some(&mut on_line))?;
+            drop(slot);
             stream.text = stream.answer();
             // Диалог, названный бэкендом, продолжат следующие вызовы того же псевдонима.
             if let Some(named) = &stream.session {

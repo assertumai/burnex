@@ -28,9 +28,14 @@
 //            (отметка — файл в нём); ЛИМИТ-ВСЕГДА — такой же отказ на каждом вызове, сброс через пять секунд;
 //   ДОЛЯ-РАЗ — итог первого вызова в каталоге шага сообщает окно лимита, занятое на 12 %, со сбросом через две секунды;
 //            ДОЛЯ-ДАЛЕКО — на каждом вызове, сброс через час; ДОЛЯ-БЕЗ-СРОКА — на каждом вызове, без момента сброса.
+//   ВСТРЕЧА-ИМЯ-N — агент отвечает, только когда в доме отметились N агентов с этим именем встречи:
+//            идущие по одному не дождутся и отказывают;
+//   БЕЗ-СОСЕДЕЙ — агент отказывает, если застал другого такого же: вызовы обязаны идти по одному;
+//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -39,10 +44,31 @@ if (process.argv.includes('--version')) {
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (prompt += chunk));
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
   const resumed = process.argv.includes('--resume');
   const lines = [];
+  const meeting = /ВСТРЕЧА-([А-Я]+)-(\d)/.exec(prompt);
+  if (meeting !== null) {
+    const mark = `came-${meeting[1]}-`;
+    writeFileSync(join(process.env.HOME, `${mark}${process.pid}`), '');
+    const deadline = Date.now() + 15_000;
+    while (readdirSync(process.env.HOME).filter((name) => name.startsWith(mark)).length < Number(meeting[2])) {
+      if (Date.now() > deadline) process.exit(1);
+      await sleep(50);
+    }
+  }
+  if (prompt.includes('БЕЗ-СОСЕДЕЙ')) {
+    const busy = join(process.env.HOME, 'busy');
+    if (existsSync(busy)) process.exit(1);
+    writeFileSync(busy, '');
+    await sleep(200);
+    unlinkSync(busy);
+  }
+  if (prompt.includes('ГОТОВ-ЖДИ')) {
+    writeFileSync(join(process.env.HOME, 'ready'), '');
+    await sleep(30_000);
+  }
   if (prompt.includes('ПОТОК')) {
     const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
     lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', tools: ['Read'] }));

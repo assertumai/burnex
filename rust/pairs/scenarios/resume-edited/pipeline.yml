@@ -1,0 +1,18 @@
+version: 1
+kind: pipeline
+name: resume-edited
+jobs:
+  # Команда шага меняется между заходами: переисполняется он и то, что ниже.
+  kept:
+    session: per_step
+    steps:
+      - id: make
+        run: [sh, -c, 'echo kept > kept.txt']
+  changed:
+    needs: [kept]
+    session: per_step
+    steps:
+      - id: say
+        run: [echo, до правки]
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']

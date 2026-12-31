@@ -1,0 +1,19 @@
+version: 1
+kind: pipeline
+name: panel-cancel
+jobs:
+  look:
+    steps:
+      # Отмена застаёт всех троих посреди ответа.
+      - id: review
+        review: ./review.yml
+        prompt: Проведи ревью. ВСТРЕЧА-РЕВЬЮ-3, ГОТОВ-ЖДИ.
+        output_schema: ./schema.json
+      - id: never
+        run: echo never
+  cleanup:
+    needs: all
+    on: always
+    steps:
+      - id: sweep
+        run: echo swept

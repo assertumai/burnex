@@ -1,0 +1,28 @@
+version: 1
+kind: pipeline
+name: loop-budget
+workspace: { mode: worktree }
+# Проверка не пройдёт никогда: цикл останавливает его бюджет, а не предел проходов.
+loops:
+  polish:
+    jobs: [write, check]
+    max_iterations: 9
+    cost: 0.03
+jobs:
+  write:
+    session: per_step
+    steps:
+      - id: ask
+        prompt: Допиши черновик. ПОСЛЕ.
+      - id: add
+        run: [sh, -c, 'echo строка >> draft.txt; wc -l < draft.txt | tr -d " "']
+  check:
+    needs: [write]
+    steps:
+      - id: enough
+        run: "false"
+  publish:
+    needs: [check]
+    steps:
+      - id: never
+        run: echo never

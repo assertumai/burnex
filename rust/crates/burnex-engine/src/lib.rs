@@ -23,6 +23,7 @@ mod review;
 mod scheduler;
 mod secrets;
 pub use secrets::Refusal as SecretRefusal;
+mod slots;
 mod step;
 mod trees;
 mod usage;
@@ -385,6 +386,7 @@ pub(crate) struct Engine<'a> {
     source_commits: IndexMap<String, String>,
     state: Mutex<State<'a>>,
     trees: Mutex<RunTrees>,
+    pub(crate) slots: slots::Slots,
 }
 
 impl<'a> Engine<'a> {
@@ -743,6 +745,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         source_commits,
         state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
         trees: Mutex::new(RunTrees::default()),
+        slots: slots::Slots::default(),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
     // Бэкенд без сессий ведёт общий диалог работы как отдельные вызовы: об этом сказано один раз.

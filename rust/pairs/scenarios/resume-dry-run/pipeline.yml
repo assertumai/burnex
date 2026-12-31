@@ -1,0 +1,17 @@
+version: 1
+kind: pipeline
+name: resume-dry-run
+jobs:
+  kept:
+    session: per_step
+    steps:
+      - id: make
+        run: [sh, -c, 'echo kept > kept.txt']
+  changed:
+    needs: [kept]
+    session: per_step
+    steps:
+      - id: say
+        run: [echo, до правки]
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']

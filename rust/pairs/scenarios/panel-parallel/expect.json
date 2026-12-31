@@ -1,0 +1,48 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {
+      "kind": "review.participant.finished",
+      "participant": "alpha",
+      "status": "success"
+    },
+    {
+      "kind": "review.participant.finished",
+      "participant": "beta",
+      "status": "success"
+    },
+    {
+      "kind": "review.participant.finished",
+      "participant": "gamma",
+      "status": "success"
+    },
+    {
+      "kind": "discuss.participant.finished",
+      "participant": "alpha",
+      "phase": "proposals",
+      "status": "success"
+    },
+    {
+      "kind": "discuss.participant.finished",
+      "participant": "beta",
+      "phase": "proposals",
+      "status": "success"
+    },
+    {
+      "kind": "discuss.participant.finished",
+      "participant": "gamma",
+      "phase": "proposals",
+      "status": "success"
+    },
+    {
+      "kind": "discuss.finished",
+      "job": "talk"
+    },
+    {
+      "kind": "job.finished",
+      "job": "talk",
+      "status": "success"
+    }
+  ]
+}

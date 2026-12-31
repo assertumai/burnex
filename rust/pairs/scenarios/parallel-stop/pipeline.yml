@@ -1,0 +1,26 @@
+version: 1
+kind: pipeline
+name: parallel-stop
+concurrency: 2
+# Отказ одной работы застаёт соседа в работе: сосед доводится до конца, новые работы не начинаются.
+jobs:
+  broken:
+    steps:
+      - id: fall
+        run: [sh, -c, 'until [ -e "$HOME/busy" ]; do sleep 0.05; done; touch "$HOME/fell"; exit 1']
+  busy:
+    steps:
+      - id: hold
+        run: [sh, -c, 'touch "$HOME/busy"; until [ -e "$HOME/fell" ]; do sleep 0.05; done; sleep 0.5']
+      - id: finish
+        run: echo доведено
+  next:
+    steps:
+      - id: never
+        run: echo never
+  sweep:
+    needs: all
+    on: always
+    steps:
+      - id: go
+        run: echo swept

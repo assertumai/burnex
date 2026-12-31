@@ -1,0 +1,7 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "absent": [{"kind": "step.reused"}],
+  "printed": ["результат шага тронут после завершения прогона (kept.txt)"]
+}

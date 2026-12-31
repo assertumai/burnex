@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {
+      "kind": "step.finished",
+      "job": "changed",
+      "step": "say",
+      "status": "success"
+    }
+  ]
+}

@@ -214,12 +214,14 @@ impl Engine<'_> {
         // Учётные данные бэкенда судья получает так же, как шаг агента.
         env.extend(self.vault.credentials.get(name).into_iter().flatten().cloned());
         let mut stream = Stream::judging(name, model);
+        let slot = self.slots.take(name, config.concurrency.0);
         let clock = Instant::now();
         let mut on_line = |line: &str| -> bool {
             stream.apply(backend::parse(name, line, true));
             false
         };
         let ended = watch_process(&Spawn { argv: &launch.command, shell: false, cwd: &trial.run.cwd, env: &env, timeout: trial.timeout, stdout: &dir.join("stdout.log"), stderr: &dir.join("stderr.log"), stdin: Some(if launch.prompt_on_stdin { &prompt } else { "" }), mask: self.masker(), grace: GRACE, stall: Some((Duration::from_millis(self.config.defaults.stall_timeout_ms.0 as u64), &|silent| self.stalled(trial.run, trial.step, silent))) }, trial.run.cancel, Some(&mut on_line))?;
+        drop(slot);
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());
         let structured = if text_mode { structured_from_text(&schema, text.as_deref()).0 } else { stream.structured.take() };
