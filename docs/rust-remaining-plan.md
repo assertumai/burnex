@@ -38,7 +38,7 @@
 
 - [x] `run`: `--shadow`, `--scheduled`, `--schedule-entry`, `--catchup`; справка и разбор всех флагов
 - [x] Адрес `пакет:имя` в `run`, `lint`, `config --pipeline`
-- [ ] Тот же адрес в экранах и расписаниях сервера: функция готова — `burnex_document::target::resolve_pipeline_target`
+- [x] Тот же адрес в экранах и расписаниях сервера: запуск, расписание и возобновление
 - [x] `context`, `skill`, `update`, `migrate-stepcast`, `widgets`, `plugins` (без плагинов на JS)
 - [x] Случаи, которые уже перенесённые команды отдают Node: `gc`, `render`, `decide`, `diff`, `apply`, `assert-clean`, `data`, `backlog`, `knowledge`, `propose`, `merge-lanes`, `init`, `project`
 
@@ -54,7 +54,7 @@
 
 - [x] Ресурсы поставки находятся без `BURNEX_NODE_BIN`
 - [x] Установка из исходников и из готового архива (`scripts/pack-release.sh`, `install.sh --archive`)
-- [ ] Сквозная проверка без `node` в `PATH`: установка, демон, прогон, возобновление, экраны
+- [x] Сквозная проверка без `node` в `PATH`: установка, демон, прогон, возобновление, экраны
 
 ## Чего этот план не делает
 
