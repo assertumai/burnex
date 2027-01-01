@@ -33,10 +33,11 @@
 
 ### О2. Команды
 
-- [ ] `run`: `--shadow`, `--scheduled`, `--schedule-entry`, `--catchup`; справка и разбор всех флагов
-- [ ] Адрес `пакет:имя` в `run`, `lint`, `config --pipeline`, экранах и расписаниях
-- [ ] `context`, `skill`, `update`, `migrate-stepcast`, `widgets`, `plugins` (без плагинов на JS)
-- [ ] Случаи, которые уже перенесённые команды отдают Node: `gc`, `render`, `decide`, `diff`, `apply`, `assert-clean`, `data`, `backlog`, `knowledge`, `propose`, `merge-lanes`, `init`, `project`
+- [x] `run`: `--shadow`, `--scheduled`, `--schedule-entry`, `--catchup`; справка и разбор всех флагов
+- [x] Адрес `пакет:имя` в `run`, `lint`, `config --pipeline`
+- [ ] Тот же адрес в экранах и расписаниях сервера: функция готова — `burnex_document::target::resolve_pipeline_target`
+- [x] `context`, `skill`, `update`, `migrate-stepcast`, `widgets`, `plugins` (без плагинов на JS)
+- [x] Случаи, которые уже перенесённые команды отдают Node: `gc`, `render`, `decide`, `diff`, `apply`, `assert-clean`, `data`, `backlog`, `knowledge`, `propose`, `merge-lanes`, `init`, `project`
 
 ### О3. Сервер и демон
 
