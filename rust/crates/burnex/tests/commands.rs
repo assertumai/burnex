@@ -246,3 +246,51 @@ fn shipped_backends_are_named_in_the_report() {
     bed.write("home/.burnex/config.yml", "version: 1\n");
     bed.same(&["config"]);
 }
+
+#[test]
+fn context_of_a_step_is_shown_without_a_run() {
+    let bed = Bed::new();
+    bed.write("project/.burnex/config.yml", "version: 1\nproject:\n  knowledge: { provider: fs, dir: docs/knowledge }\nagents:\n  careful:\n    backend: claude\n    context: [{ text: Будь внимателен. }, README.md]\n");
+    for (name, text) in [
+        ("README.md", "Описание проекта."),
+        ("docs/a1.md", "Первый документ."),
+        ("docs/b2.md", "Второй документ подлиннее, чтобы размеры различались."),
+        ("docs/Z.MD", "Прописное окончание."),
+        ("docs/c/deep.md", "Глубоко."),
+        ("docs/.hidden.md", "Скрыто."),
+        ("secret/key.md", "Тайна."),
+        ("item.json", r#"{"goal":"docs/a1.md","details":["docs/c/deep.md",""]}"#),
+        ("bad.json", r#"{"goal":1}"#),
+        ("gone.json", r#"{"goal":"нет.md"}"#),
+        ("out.json", r#"{"goal":"../x.md"}"#),
+        ("docs/knowledge/one.md", "---\nid: one\ntitle: Единица\nscope: [\"src/**\"]\nupdated: 2026-12-01\n---\nЗнание об устройстве.\n"),
+    ] {
+        bed.write(&format!("project/{name}"), text);
+    }
+    let pipeline = |body: &str| bed.write("project/burnex.yml", &format!("version: 1\nkind: pipeline\nname: shown\nbudget: {{ wallclock: 1h }}\ninputs:\n  who: {{ type: string, required: true }}\ncontext: [README.md, {{ text: Общее. }}]\njobs:\n  first:\n    output: {{ from: run }}\n    steps:\n      - {{ id: run, run: 'printf 1', output_schema: ./any.json }}\n  main:\n    needs: [first]\n{body}"));
+    bed.write("project/any.json", "{}");
+    pipeline(
+        "    context: [docs/a1.md, 'docs/*.md']\n    steps:\n      - id: ask\n        agent: careful\n        prompt: Привет, ${inputs.who}\n        context:\n          - 'docs/{a,b}[0-9].md'\n          - 'docs/[!a]*'\n          - 'secret/**'\n          - { path: README.md, mode: inline }\n          - { item_refs: item.json }\n          - { knowledge: index }\n        context_exclude: ['docs/b*']\n      - id: alone\n        agent: claude\n        prompt: Один\n        context_inherit: false\n        context: [{ text: Своё. }]\n      - id: shell\n        run: 'true'\n      - { id: tight, agent: claude, prompt: Тесно, context_max_tokens: 5 }\n      - { id: need, agent: claude, prompt: Нужно, context: [{ path: 'нет/*.md', required: true }] }\n      - { id: absent, agent: claude, prompt: Нет, context: [нет.md] }\n      - { id: bad, agent: claude, prompt: Пункт, context: [{ item_refs: bad.json }] }\n      - { id: gone, agent: claude, prompt: Пункт, context: [{ item_refs: gone.json }] }\n      - { id: out, agent: claude, prompt: Пункт, context: [{ item_refs: out.json }] }\n      - { id: broken, agent: claude, prompt: Пункт, context: [{ item_refs: README.md }] }\n",
+    );
+    let context = |step: &str| bed.same(&["context", "--job", "main", "--step", step, "--input", "who=мир"]);
+    for step in ["ask", "alone"] {
+        let (code, stdout, stderr) = context(step);
+        assert!(code == Some(0) && stdout.contains("неизвестно"), "{step}: {stderr}");
+    }
+    assert!(context("ask").1.contains("материалы пункта") && context("ask").1.contains("склеенные записи"));
+    for (step, said) in [("shell", "командный, контекст не собирается"), ("никакой", "не найден в работе main"), ("tight", "Крупнейшие записи"), ("need", "Обязательная запись"), ("absent", "Не удалось прочитать файл"), ("bad", "goal должен быть строкой"), ("gone", "не найден: нет.md"), ("out", "выходит за корень"), ("broken", "не прочитана или не разобрана")] {
+        bed.refused(&["context", "--job=main", "--step", step, "--input=who=мир"], said);
+    }
+    bed.refused(&["context", "--job", "main"], "требует --job и --step");
+    bed.refused(&["context", "--job", "нет", "--step", "ask", "--input", "who=мир"], "Работа нет не найдена");
+    bed.refused(&["context", "--job", "main", "--step", "ask"], "who");
+    bed.refused(&["context", "нет.yml", "--job", "main", "--step", "ask"], "Файл не найден");
+    bed.refused(&["context", "--help"], "Неизвестный флаг");
+
+    // Выходы последнего прогона входят в счёт, сам прогон не повторяется.
+    bed.write("project/short.yml", &fs::read_to_string(bed.project().join("burnex.yml")).unwrap().split("  main:").next().unwrap().replace("name: shown", "name: short"));
+    assert_eq!(bed.rust(&["run", "short.yml", "--input", "who=мир"]).0, Some(0));
+    let (code, stdout, _) = context("ask");
+    assert!(code == Some(0) && !stdout.contains("неизвестно"), "{stdout}");
+    assert_eq!(bed.runs().len(), 1);
+}

@@ -47,7 +47,7 @@ fn ported(home: &Path, node_bin: Option<&Path>, command: &str, args: &[String]) 
     let cwd = std::env::current_dir()?;
     match command {
         "status" | "usage" | "logs" => crate::runs::run(home, node_bin, command, args),
-        "lint" | "run" | "resume" | "config" | "schema" => crate::checks::run(home, node_bin, command, args),
+        "lint" | "run" | "resume" | "config" | "context" | "schema" => crate::checks::run(home, node_bin, command, args),
         "decide" | "diff" | "apply" | "gc" | "assert-clean" | "data" | "render" => burnex_runcmd::run(command, args, &cwd, home),
         "backlog" => burnex_backlog::run(args, &cwd, home),
         "knowledge" => burnex_knowledge::run_knowledge(args, &cwd, home),

@@ -1,0 +1,12 @@
+version: 1
+kind: pipeline
+name: context-globs
+jobs:
+  only:
+    steps:
+      - id: ask
+        prompt: Шаблоны со скобками
+        context:
+          - "docs/[ab][!2].md"
+          - "docs/{one,two}/*.md"
+          - "docs/{c1.md,t*/y.md}"

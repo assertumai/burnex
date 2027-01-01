@@ -8,7 +8,7 @@
 mod agent;
 mod anchor;
 mod backend;
-mod context;
+pub mod context;
 mod decision;
 mod discuss;
 mod job;
@@ -267,15 +267,12 @@ fn without_late(path: &str) -> String {
     out + rest
 }
 
-/// Запись контекста, которую исполнитель не собирает: знание и шаблон путей со скобками
-/// (перечисление `{a,b}` и класс `[…]`). `late` — уровень работы или шага, где подстановки раскрываются до сборки.
+/// Запись контекста, которую исполнитель не собирает: шаблон путей с диапазоном `{1..3}`. `late` — уровень работы или шага, где подстановки раскрываются до сборки.
 fn uncollectable(entries: &[burnex_document::model::ContextEntry], late: bool) -> Option<&'static str> {
     use burnex_document::model::ContextEntry;
     entries.iter().find_map(|entry| match entry {
-        ContextEntry::Text { .. } => None,
-        ContextEntry::Path { path, .. } if Some(if late { without_late(path) } else { path.clone() }).is_some_and(|path| context::is_pattern(&path) && path.contains(['[', '{'])) => Some("шаблон контекста со скобками"),
-        ContextEntry::Path { .. } => None,
-        ContextEntry::Knowledge { .. } | ContextEntry::ItemRefs { .. } => None,
+        ContextEntry::Path { path, .. } if context::has_range(&if late { without_late(path) } else { path.clone() }) => Some("диапазон в шаблоне контекста"),
+        _ => None,
     })
 }
 

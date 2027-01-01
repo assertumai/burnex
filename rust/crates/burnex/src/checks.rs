@@ -31,6 +31,7 @@ enum Call {
     Resume { run: Option<String>, inputs: Map<String, Value>, from: Option<String>, dry_run: bool },
     /// `pipeline` — раскрыть пайплайн и показать агента, модель и effort каждого шага.
     Config { flags: Vec<(String, Value)>, pipeline: Option<String> },
+    Context(crate::context::Wanted),
     Schema { out: Option<String> },
 }
 
@@ -76,6 +77,7 @@ fn parse(command: &str, args: &[String]) -> std::result::Result<Call, Fault> {
         }),
         "resume" => Call::Resume { run: first, inputs: inputs("set"), from: text("from"), dry_run: args.on("dry-run") },
         "config" => Call::Config { flags: ["model", "agent"].into_iter().filter_map(|flag| Some((format!("defaults.{flag}"), Value::String(text(flag)?)))).collect(), pipeline: text("pipeline") },
+        "context" => Call::Context(crate::context::Wanted { target: first, job: text("job"), step: text("step"), inputs: inputs("input") }),
         _ => Call::Schema { out: text("out") },
     })
 }
@@ -98,7 +100,8 @@ pub(crate) fn engine_root(node_bin: Option<&Path>) -> Option<PathBuf> {
     node_bin?.canonicalize().ok()?.ancestors().find(|dir| dir.join("package.json").is_file()).map(Path::to_path_buf)
 }
 
-fn default_target(cwd: &Path) -> String {
+/// Имя пайплайна, когда команда его не назвала.
+pub(crate) fn default_target(cwd: &Path) -> String {
     if !cwd.join("burnex.yml").exists() && cwd.join("stepcast.yml").exists() { "stepcast.yml" } else { "burnex.yml" }.to_string()
 }
 
@@ -107,11 +110,11 @@ fn print(diagnostic: &Diagnostic) {
 }
 
 /// Где исполняется команда: конфигурация, каталог вызова, дом пользователя, корень поставки.
-struct Place<'a> {
-    resolved: &'a Resolved,
-    cwd: &'a Path,
-    user_home: &'a Path,
-    engine: &'a Path,
+pub(crate) struct Place<'a> {
+    pub resolved: &'a Resolved,
+    pub cwd: &'a Path,
+    pub user_home: &'a Path,
+    pub engine: &'a Path,
 }
 
 /// Найти пайплайн, названный целью.
@@ -128,7 +131,7 @@ fn locate(place: &Place, target: &str) -> std::result::Result<PipelineTarget, Fa
 }
 
 /// Раскрыть пайплайн. `project_root` — от чего искать слои шагов и скриптов, когда файл лежит вне проекта.
-fn expand(place: &Place, path: &str, inputs: &Map<String, Value>, project_root: Option<&str>) -> std::result::Result<ExpandedPipeline, Fault> {
+pub(crate) fn expand(place: &Place, path: &str, inputs: &Map<String, Value>, project_root: Option<&str>) -> std::result::Result<ExpandedPipeline, Fault> {
     expand_pipeline(&ExpandOptions { pipeline_path: path, config: &place.resolved.config, inputs, engine_root: &place.engine.to_string_lossy(), home: &place.user_home.to_string_lossy(), project_root })
 }
 
@@ -293,7 +296,7 @@ fn check_env_overrides(overrides: &IndexMap<String, String>, declared: &IndexMap
     Ok(())
 }
 
-fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
+pub(crate) fn runs_root(resolved: &Resolved, burnex_home: &Path) -> Result<PathBuf> {
     if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Ok(burnex_home.join("runs")) } else { Ok(resolved.runs_root()?) }
 }
 
@@ -675,6 +678,7 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, command: &str, args: &[S
             outcome.or_else(|error| Ok(Some(refuse_at(error.downcast::<Fault>()?))))
         }
         Call::Config { flags, pipeline } => Ok(Some(config(&Place { resolved: &resolve_at(&cwd, burnex_home, flags)?, ..place }, node_bin, pipeline)?)),
+        Call::Context(wanted) => crate::context::run(&place, burnex_home, wanted).map(Some),
         Call::Schema { .. } => unreachable!("схема записана выше"),
     }
 }
