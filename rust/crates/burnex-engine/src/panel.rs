@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use burnex_base::units::Num;
-use burnex_document::config::typed::Config;
 use burnex_document::model::{Attempts, EscalationStep, Job, Participant, Permissions, Pipeline, Predicate, Step, StepBody};
 use burnex_journal::atomic_write;
 use indexmap::IndexMap;
@@ -579,37 +578,9 @@ pub(crate) fn members(step: &Step) -> Vec<(&str, &Participant)> {
 
 /// Чего исполнитель не умеет в шаге `review` или `discuss`: участник — вызов агента, и к нему
 /// те же требования, что к шагу агента.
-pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step, config: &Config) -> Option<String> {
-    let permissions = match &step.body {
-        StepBody::Review { permissions, .. } | StepBody::Discuss { permissions, .. } => permissions.as_deref(),
-        _ => return None,
-    };
+pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step) -> Option<String> {
     for (id, who) in members(step) {
         let at = |what: String| Some(format!("{what} (участник {id})"));
-        let agent = who.agent.as_str();
-        let Some(backend) = config.backends.get(agent).filter(|_| backend::known(agent)) else { return at(format!("бэкенд {agent}")) };
-        let caps = backend::capabilities(agent, backend);
-        if agent != "claude" {
-            if crate::untranslated_permissions(agent, permissions, backend) {
-                return at(format!("права (permissions) у бэкенда {agent}"));
-            }
-            if who.effort.is_some() && !caps.effort {
-                return at(format!("effort у бэкенда {agent}"));
-            }
-            if !backend.user_mcp {
-                return at(format!("изоляция от MCP пользователя (user_mcp) у бэкенда {agent}"));
-            }
-            if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
-                return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)".to_string());
-            }
-        }
-        if !backend.credentials.is_empty() {
-            return at("учётные данные бэкенда (credentials)".to_string());
-        }
-        // Каждый участник отвечает JSON по схеме.
-        if matches!((caps.schema, agent), (None, _) | (Some("native"), "antigravity")) {
-            return at(format!("ответ по схеме у бэкенда {agent}"));
-        }
         if who.profile_context.as_deref().and_then(|entries| crate::uncollectable(entries, false)).is_some() {
             return at("запись знания или шаблон со скобками в контексте профиля".to_string());
         }

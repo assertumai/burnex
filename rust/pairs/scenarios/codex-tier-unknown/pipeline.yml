@@ -1,0 +1,10 @@
+version: 1
+kind: pipeline
+name: codex-tier-unknown
+budget: { tokens: 1M }
+jobs:
+  only:
+    steps:
+      - id: ask
+        agent: codex
+        prompt: Неизвестный тариф

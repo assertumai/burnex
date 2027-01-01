@@ -193,6 +193,7 @@ impl Engine<'_> {
     fn call_judge(&self, trial: &Trial, name: &str, model: Option<&str>, claim: &str, hard: bool, others: &[&Value], call: u32) -> Result<(Value, Value, Option<Refusal>)> {
         let config = self.config.backends.get(name).with_context(|| format!("бэкенд судьи {name} не настроен"))?;
         let caps = backend::capabilities(name, config);
+        let tier = backend::service_tier(name, config)?;
         // Бэкенд без своей схемы, но с итоговым текстом: схему вердикта держит движок.
         // Судья не продолжает диалог, поэтому claude получает схему флагом, а не началом запроса, как шаг в сессии.
         let text_mode = !(config.structured_output && matches!(name, "claude" | "codex" | "antigravity"));
@@ -217,7 +218,7 @@ impl Engine<'_> {
         let slot = self.slots.take(name, config.concurrency.0);
         let clock = Instant::now();
         let mut on_line = |line: &str| -> bool {
-            stream.apply(backend::parse(name, line, true));
+            stream.apply(backend::parse(name, line, true, tier));
             // Непонятую строку судьи журнал не несёт.
             stream.unparsed.clear();
             false

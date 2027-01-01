@@ -398,6 +398,7 @@ impl Engine<'_> {
         let StepBody::Agent { agent, model, effort, session, prompt, permissions, output_schema_path, profile, profile_context, mcp, .. } = &step.body else { bail!("шаг не агентский") };
         let config = self.config.backends.get(agent).with_context(|| format!("бэкенд {agent} не настроен"))?;
         let caps = backend::capabilities(agent, config);
+        let tier = backend::service_tier(agent, config)?;
         let common = &step.common;
         // Схему ответа держит движок (в запросе и по итоговому тексту) либо сам бэкенд.
         let schema = output_schema_path.as_deref().map(Path::new);
@@ -500,14 +501,14 @@ impl Engine<'_> {
                 Some(schema) => format!("{text}\n\n{}", schema_section(schema)),
                 None => text,
             };
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref(), project: self.project_root };
+            let launch = backend::launch(agent, config, &invocation)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let prompt_file = step_dir.join(format!("prompt{suffix}.txt"));
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&prompt_file).with_context(|| format!("не создан {}", prompt_file.display()))?;
             // Агенту запрос уходит как есть, на диск — без значений секретов: их мог нести вставленный выход прошлой работы.
             std::io::Write::write_all(&mut file, self.vault.masker.mask(&text).as_bytes())?;
 
-            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref(), project: self.project_root };
-            let launch = backend::launch(agent, config, &invocation)?;
             let mut env = self.attempt_env(run, step, step_dir, number)?;
             env.extend(launch.env);
             // Учётные данные бэкенда накладываются последними.
@@ -537,7 +538,7 @@ impl Engine<'_> {
             // Непонятая строка уходит в журнал сразу: копить их до конца вызова — держать в памяти весь вывод.
             let mut unwritten = None;
             let mut on_line = |line: &str| -> bool {
-                let mut event = backend::parse(agent, line, !resume);
+                let mut event = backend::parse(agent, line, !resume, tier);
                 // Итог по ходу или диалогу: продолженный диалог сообщает сумму с начала, расход вызова — её прирост.
                 if let backend::Event::Usage(delta) = &mut event
                     && caps.sessions
@@ -595,14 +596,13 @@ impl Engine<'_> {
                 self.state().sessions.started.remove(&alias);
             }
             // Структура попытки: из итогового текста по схеме движка либо от бэкенда.
-            structured = None;
             let mut text_check = None;
             if let Some(schema) = text_schema {
                 let (value, result) = structured_from_text(schema, stream.text.as_deref());
                 structured = value;
                 text_check = Some(result);
-            } else if native_schema.is_some() {
-                structured = stream.structured.take().or_else(|| stream.text.as_deref().map(str::trim).filter(|text| agent == "codex" && text.starts_with(['{', '['])).and_then(|text| serde_json::from_str(text).ok()));
+            } else {
+                structured = stream.structured.take();
             }
             // Состав поднятых серверов сообщает запись `init`; несообщённый или непонятный состав сличения не запускает.
             let connected: Option<Vec<&str>> = stream.init.as_ref().and_then(|init| init["mcp_servers"].as_array()).and_then(|servers| {
@@ -694,6 +694,8 @@ impl Engine<'_> {
             self.event(json!({ "kind": "budget.exceeded", "scope": found.scope, "job": job_id, "step": step_id, "dimension": found.dimension, "used": Num(found.used), "limit": Num(found.limit) }))?;
         }
 
+        // Шаг, остановленный отказом бэкенда или ожиданием окна, записывается без наблюдений вызова — как у движка.
+        let bare = refused.is_some() || exceeded.as_ref().is_some_and(|found| found.wait);
         if let Some(refusal) = &refused {
             match self.backend_refused(run, step, number, refusal)? {
                 crate::wait::Refused::Retry => return Ok(None),
@@ -704,7 +706,11 @@ impl Engine<'_> {
             let waited = if run.canceled() {
                 crate::wait::Waited::Canceled
             } else {
-                self.state().usage.seal(job_id, step_id);
+                // Переисполняется один участник: записи его соседей, идущих одновременно, живые.
+                match participant {
+                    Some(participant) => self.state().usage.seal_step(job_id, step_id, participant),
+                    None => self.state().usage.seal(job_id, step_id),
+                }
                 self.await_window(run, found.resets_at, (job_id, step_id), &found.scope, Some(found.limit))?
             };
             match waited {
@@ -730,8 +736,7 @@ impl Engine<'_> {
         if let Some(id) = session_id {
             extra.push(("session", json!(id)));
         }
-        // Шаг, остановленный отказом бэкенда, записывается без наблюдений вызова — как у движка.
-        if refused.is_some() {
+        if bare {
             return Ok(Some(Performed { status, reason, cause, attempts, number, extra, exceeded, structured: None }));
         }
         if !last.observed.is_empty() {
@@ -752,7 +757,7 @@ mod tests {
     fn a_resumed_thread_total_is_counted_by_its_growth() {
         let usage = |input: i64, cached: i64, output: i64, fresh: bool| {
             let line = json!({ "type": "turn.completed", "usage": { "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": output } });
-            let backend::Event::Usage(delta) = backend::parse("codex", &line.to_string(), fresh) else { panic!("ждали расход") };
+            let backend::Event::Usage(delta) = backend::parse("codex", &line.to_string(), fresh, "standard") else { panic!("ждали расход") };
             delta.usage
         };
         // Счётчики записаны с codex-cli 0.177.4.
@@ -778,7 +783,7 @@ mod tests {
             "шум",
             r#"{"type":"result","result":"готово","total_cost_usd":0.5,"usage":{"input_tokens":900,"output_tokens":7}}"#,
         ] {
-            stream.apply(backend::parse("claude", line, true));
+            stream.apply(backend::parse("claude", line, true, "standard"));
         }
         assert_eq!(stream.usage.tokens, [Some(900.0), Some(7.0), Some(100.0), None]);
         assert_eq!(stream.usage.peak_prefix_tokens, Some(500.0));

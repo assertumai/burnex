@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "properties": { "verdict": { "type": "string" }, "notes": { "type": "string" } },
+  "required": ["verdict"],
+  "additionalProperties": false
+}

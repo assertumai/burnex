@@ -32,7 +32,7 @@ fn repo() -> PathBuf {
 struct Expected {
     /// Код возврата последнего захода.
     code: i32,
-    /// Статус прогона последнего захода; без него заход обязан отказать до создания прогона.
+    /// Статус прогона последнего захода (`none` — прогон создан, но состояния не записал); без него заход обязан отказать до создания прогона.
     status: Option<String>,
     /// Код возврата первого захода у сценария с возобновлением.
     first_code: Option<i32>,
@@ -112,18 +112,19 @@ impl Stage<'_> {
         fs::create_dir_all(home.join(".burnex")).unwrap();
         // Каждый бэкенд подменён подставным агентом; настройка бэкенда без его плагина ничего не меняет.
         let agents = repo().join("rust/pairs/agent");
-        // Сценарий может принести файлы каталога пользователя (`home/` → `~/.burnex`) и продолжение записи
-        // бэкенда claude в его конфигурации (`home/claude.yml`): учётные данные бэкенда объявляет только она.
-        let mut claude = String::new();
+        // Сценарий может принести файлы каталога пользователя (`home/` → `~/.burnex`) и продолжения записей
+        // бэкендов в его конфигурации (`home/<бэкенд>.yml`): учётные данные и тариф объявляет только она.
         if project.join("home").is_dir() {
             copy_dir(&project.join("home"), &home.join(".burnex"));
             fs::remove_dir_all(project.join("home")).unwrap();
-            if let Ok(text) = fs::read_to_string(home.join(".burnex/claude.yml")) {
-                claude = text;
-                fs::remove_file(home.join(".burnex/claude.yml")).unwrap();
-            }
         }
-        let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n{}", agents.join(name).display(), if *name == "claude" { &claude } else { "" })).collect();
+        let backend = |name: &str| {
+            let own = home.join(format!(".burnex/{name}.yml"));
+            let text = fs::read_to_string(&own).unwrap_or_default();
+            drop(fs::remove_file(own));
+            format!("  {name}:\n    command: {}\n{text}", agents.join(name).display())
+        };
+        let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].map(backend).concat();
         fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n{backends}")).unwrap();
         // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
         // Подкаталог с таким же файлом — вложенный репозиторий: он фиксируется раньше объемлющего. Время коммитов
@@ -269,7 +270,8 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
         (None, Some(_)) => remarks.push(format!("прогона нет:\n{printed}")),
         (Some(run), Some(status)) => {
             let read = |name: &str| -> Value { serde_json::from_str(&fs::read_to_string(run.join(name)).unwrap_or_default()).unwrap_or_default() };
-            if read("status.json")["status"] != status.as_str() {
+            // `none` — прогон брошен предстартовым отказом: состояния он не записал.
+            if read("status.json")["status"].as_str().unwrap_or("none") != status {
                 remarks.push(format!("статус прогона {}, ожидался {status}:\n{printed}", read("status.json")["status"]));
             }
             // Сценарий, который молча ушёл другому исполнителю, сравнивался бы сам с собой.

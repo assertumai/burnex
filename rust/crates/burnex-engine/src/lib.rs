@@ -24,6 +24,7 @@ mod scheduler;
 mod secrets;
 pub use secrets::Refusal as SecretRefusal;
 mod slots;
+mod startup;
 mod step;
 mod trees;
 mod usage;
@@ -67,6 +68,8 @@ pub struct RunOptions<'a> {
     pub resume: Option<&'a resume::Plan>,
     /// Встроенные плагины бэкендов, подключённые конфигурацией: записи манифеста прогона.
     pub plugins: Vec<Value>,
+    /// Бэкенды, у которых есть адаптер: встроенные, подключённые и агенты пакетов.
+    pub adapters: &'a [String],
     pub runs_root: &'a Path,
     /// Значение `BURNEX_BIN` для шагов: чем шаг зовёт движок.
     pub bin_path: &'a str,
@@ -111,8 +114,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
     if let Some(what) = burnex_document::uses::foreign_schema(pipeline) {
         return Some(what);
     }
-    // Ожидание сброса окна у участников шагов `review` и `discuss` исполнитель не ведёт.
-    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.on_exceed == "wait");
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents && let Some(what) = uncollectable(&pipeline.context, false) {
         return Some(format!("{what} (контекст пайплайна)"));
@@ -130,41 +131,9 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
         }
         for step in &job.steps {
             let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
-            // Судья — вызов агента: исполнитель зовёт его у бэкенда claude.
-            for predicate in &step.common.expect {
-                let Predicate::Judge { agent, .. } = predicate else { continue };
-                let name = agent.as_deref().unwrap_or(&config.defaults.agent);
-                let Some(backend) = config.backends.get(name).filter(|_| name == "claude") else { return at(&format!("судья на бэкенде {name}")) };
-                if backend.permissions.as_ref().is_some_and(|permissions| permissions["enforce"] == "strict") {
-                    return at(&format!("судья при строгих правах (enforce: strict) у бэкенда {name}"));
-                }
-            }
             match &step.body {
                 StepBody::Run { .. } => {}
-                StepBody::Agent { agent, output_schema_path, mcp, profile_context, permissions, effort, .. } => {
-                    let Some(backend) = config.backends.get(agent).filter(|_| backend::known(agent)) else { return at(&format!("бэкенд {agent}")) };
-                    // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
-                    if agent != "claude" {
-                        if untranslated_permissions(agent, permissions.as_deref(), backend) {
-                            return at(&format!("права (permissions) у бэкенда {agent}"));
-                        }
-                        if effort.is_some() && !backend::capabilities(agent, backend).effort {
-                            return at(&format!("effort у бэкенда {agent}"));
-                        }
-                        if !backend.user_mcp {
-                            return at(&format!("изоляция от MCP пользователя (user_mcp) у бэкенда {agent}"));
-                        }
-                        if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
-                            return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)");
-                        }
-                    }
-                    if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
-                        return at(&format!("output_schema у бэкенда {agent}"));
-                    }
-                    // Серверы шага переводят в свои флаги claude и codex; отказ бэкенда, не знающего MCP, печатает движок.
-                    if mcp.as_ref().is_some_and(|servers| !servers.is_empty() && !(backend.mcp && matches!(agent.as_str(), "claude" | "codex"))) {
-                        return at(&format!("серверы MCP шага агента у бэкенда {agent}"));
-                    }
+                StepBody::Agent { profile_context, .. } => {
                     if let Some(what) = profile_context.as_deref().and_then(|entries| uncollectable(entries, false)) {
                         return at(what);
                     }
@@ -183,14 +152,11 @@ pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<Strin
                 StepBody::Script { .. } => {}
                 // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
                 StepBody::Review { .. } | StepBody::Discuss { .. } => {
-                    if let Some(what) = panel::unsupported(pipeline, job, step, config) {
+                    if let Some(what) = panel::unsupported(pipeline, job, step) {
                         return at(&what);
                     }
                     if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
                         return at(what);
-                    }
-                    if limited(&pipeline.budget) || limited(&job.budget) || limited(&step.common.budget) {
-                        return at("ожидание сброса окна лимитов (on_exceed: wait)");
                     }
                 }
                 other => return at(&format!("шаг вида {}", other.kind())),
@@ -217,19 +183,6 @@ pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
     }
     slept += merged.map_or(Duration::ZERO, |(start, end)| end - start);
     since.elapsed().saturating_sub(slept).as_millis() as u64
-}
-
-/// Права, которые исполнитель не переводит бэкенду (не claude). Codex берёт из них режим песочницы,
-/// а allow, deny и enforce принимает и не применяет — как движок; незнакомое имя режима движок отклоняет сам.
-pub(crate) fn untranslated_permissions(agent: &str, declared: Option<&burnex_document::model::Permissions>, backend: &burnex_document::config::typed::BackendConfig) -> bool {
-    let Some(policy) = backend::effective_permissions(declared, backend.permissions.as_ref()) else { return false };
-    agent != "codex" || policy.mode.as_deref().is_some_and(|mode| !["read-only", "workspace-write", "danger-full-access"].contains(&mode))
-}
-
-/// Задействованный бэкенд, адаптера которого нет среди `adapters`: встроенный идёт всегда,
-/// остальные даёт подключённый плагин. Прогон с таким бэкендом отказывает до первой работы.
-pub fn missing_adapter(expanded: &ExpandedPipeline, config: &Config, adapters: &[String]) -> Option<String> {
-    secrets::backends_in_use(&expanded.pipeline, &config.defaults.agent).into_iter().find(|name| !adapters.contains(name))
 }
 
 /// Объявлен ли в бюджете денежный потолок.
@@ -761,68 +714,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         slots: slots::Slots::default(),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
-    // Бэкенд без сессий ведёт общий диалог работы как отдельные вызовы: об этом сказано один раз.
-    let mut degraded: Vec<&str> = Vec::new();
-    for job in pipeline.jobs.iter().filter(|job| job.session == "shared") {
-        for step in &job.steps {
-            let agents: Vec<&str> = match &step.body {
-                StepBody::Agent { agent, .. } => vec![agent],
-                _ => panel::members(step).into_iter().map(|(_, who)| who.agent.as_str()).collect(),
-            };
-            for agent in agents {
-                let sessions = options.config.backends.get(agent).is_some_and(|config| backend::capabilities(agent, config).sessions);
-                if !sessions && !degraded.contains(&agent) {
-                    degraded.push(agent);
-                    engine.event(json!({ "kind": "backend.degraded", "backend": agent, "capability": "sessions", "detail": "session: shared исполняется как per_step" }))?;
-                }
-            }
-        }
-    }
-    // Прогноз до первой траты: какие вызовы модели денежный потолок не увидит —
-    // бэкенд цены не сообщает, а модель не названа либо каталог её не знает.
-    if costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget))) {
-        let mut told: Vec<(String, String, bool, String, Option<String>)> = Vec::new();
-        let mut warn = |job: &Job, step: &burnex_document::model::Step, backend: &str, model: Option<&str>, judge: bool| -> Result<()> {
-            let key = (job.id.clone(), step.common.id.clone(), judge, backend.to_string(), model.map(str::to_string));
-            if backend == "claude" || model.is_some_and(|model| engine.prices.find(backend, model).is_some()) || told.contains(&key) {
-                return Ok(());
-            }
-            told.push(key);
-            let mut event = json!({ "kind": "budget.cost_unpriced", "job": job.id, "step": step.common.id, "backend": backend });
-            if let Some(model) = model {
-                event["model"] = json!(model);
-            }
-            if judge {
-                event["judge"] = json!(true);
-            }
-            engine.event(event)
-        };
-        for job in &pipeline.jobs {
-            for step in &job.steps {
-                match &step.body {
-                    StepBody::Agent { agent, model, .. } => {
-                        for attempt in 1..=step.common.attempts.max.0 as u32 {
-                            warn(job, step, agent, agent::plan_attempt(attempt, &step.common.attempts).1.or(model.as_deref()), false)?;
-                        }
-                    }
-                    _ => {
-                        for (_, who) in panel::members(step) {
-                            warn(job, step, &who.agent, who.model.as_deref(), false)?;
-                        }
-                    }
-                }
-            }
-        }
-        for job in &pipeline.jobs {
-            for step in &job.steps {
-                for predicate in &step.common.expect {
-                    if let Predicate::Judge { agent, model, .. } = predicate {
-                        warn(job, step, agent.as_deref().unwrap_or(&options.config.defaults.agent), model.as_deref(), true)?;
-                    }
-                }
-            }
-        }
-    }
+    engine.require_backends(options.adapters)?;
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;
     // Дерево возвращается к состоянию последнего перенесённого шага: только пути, которые произвели перенесённые шаги.

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Подставной агент на месте программы `codex`: поток записей `codex exec --json`.
-// Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429.
+// Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429;
+// ДАЙ-JSON — ответ одним JSON по схеме; ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ, ВЕРДИКТ-КРИВОЙ — вердикт судьи тем же видом.
 // Расход продолженного диалога — сумма с его начала, как у codex-cli 0.177: счёт ходов лежит в $HOME.
 // Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { panelAnswer } from './panel.js';
 
 const args = process.argv.slice(2);
 let prompt = '';
@@ -26,7 +28,10 @@ process.stdin.on('end', () => {
     out({ type: 'turn.failed', error: { message: 'модель недоступна' } });
     process.exit(1);
   }
-  out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=')).map((arg) => ` | ${arg}`).join('')}` } });
+  const json = prompt.includes('ВЕРДИКТ-ДА') ? { pass: true, reason: 'утверждение верно' } : prompt.includes('ВЕРДИКТ-НЕТ') ? { pass: false, reason: 'утверждение неверно' } : prompt.includes('ВЕРДИКТ-КРИВОЙ') ? { pass: 'да' } : prompt.includes('ДАЙ-JSON') ? { verdict: 'ok', score: 3 } : panelAnswer(prompt)?.answer;
+  const settings = args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=') || (arg.startsWith('service_tier=') && !arg.includes('default')));
+  if (json !== undefined) out({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(json) } });
+  else out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${settings.map((arg) => ` | ${arg}`).join('')}` } });
   const ledger = join(process.env.HOME, `.codex-turns-${thread}`);
   const turns = (resumed && existsSync(ledger) ? Number(readFileSync(ledger, 'utf8')) : 0) + 1;
   writeFileSync(ledger, String(turns));

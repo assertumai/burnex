@@ -167,14 +167,6 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, (inputs, env, agent): (&Map<String, Value>, IndexMap<String, String>, Option<String>), (strict, dry_run, quiet): (bool, bool, bool)) -> Result<Option<i32>> {
     let target = target.unwrap_or_else(|| default_target(place.cwd));
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
-    // Бэкенд без адаптера — отказ движка после записи прогона: такой прогон ведёт он; строгий режим отказывает сам.
-    // Пробный запуск адаптеров не требует — как у движка.
-    if !dry_run && let Some(name) = burnex_engine::missing_adapter(&expanded, &place.resolved.config, &adapters(place.resolved)) {
-        if !strict {
-            return Ok(None);
-        }
-        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
-    }
     // Схему, которую проверяет только движок, он проверяет и в пробном запуске.
     if !strict && burnex_document::uses::foreign_schema(&expanded.pipeline).is_some() {
         return Ok(None);
@@ -252,9 +244,6 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     if let Some(what) = unsupported(&expanded, &resolved.config) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
-    if let Some(name) = burnex_engine::missing_adapter(&expanded, &resolved.config, &adapters(resolved)) {
-        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
-    }
     let plan = match plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()) {
         Ok(plan) => plan,
         Err(error) => {
@@ -303,6 +292,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         cwd,
         engine_root: &place.engine.to_string_lossy(),
         plugins,
+        adapters: &adapters(resolved),
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use burnex_base::Fault;
 use burnex_document::config::typed::BackendConfig;
 use burnex_document::model::{McpServers, Permissions};
 use burnex_document::packages::is_package_address;
@@ -13,14 +14,6 @@ use burnex_manifest::split_address;
 use serde_json::{Map, Value, json};
 
 use crate::step::own_binary;
-
-/// Бэкенды, чей поток исполнитель умеет разбирать.
-pub(crate) const BACKENDS: &[&str] = &["claude", "codex", "cursor-agent", "copilot", "antigravity"];
-
-/// Есть ли у исполнителя адаптер бэкенда: встроенный либо агент из пакета, `<пакет>/<имя>`.
-pub(crate) fn known(name: &str) -> bool {
-    BACKENDS.contains(&name) || is_package_address(name)
-}
 
 /// Разрешение, без которого агент в строгом режиме не опубликует данные работы.
 const DATA_COMMAND_PERMISSION: &str = "Bash(burnex data *)";
@@ -34,6 +27,10 @@ pub(crate) struct Caps {
     /// Идентификатор диалога выдаёт бэкенд, а не движок.
     pub backend_ids: bool,
     pub effort: bool,
+    /// Применяет права при `enforce: strict`.
+    pub strict: bool,
+    /// Получает серверы MCP, объявленные шагом.
+    pub mcp: bool,
     /// Как вызов получает структуру по схеме: флагом бэкенда (`native`) либо из текста ответа (`text`).
     pub schema: Option<&'static str>,
 }
@@ -48,7 +45,44 @@ pub(crate) fn capabilities(name: &str, config: &BackendConfig) -> Caps {
         (false, "codex") => None,
         (false, _) => Some("text"),
     };
-    Caps { sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity") || is_package_address(name), schema }
+    Caps { sessions, backend_ids: name != "claude", effort: matches!(name, "claude" | "codex" | "antigravity") || is_package_address(name), strict: name == "claude" && config.strict_permissions, mcp: matches!(name, "claude" | "codex") && config.mcp, schema }
+}
+
+/// Подсказка отказа от строгих прав.
+pub(crate) const STRICT_HINT: &str = "Снимите enforce: strict либо переведите шаг на бэкенд, объявляющий эту возможность";
+
+/// Тариф, который codex просит у OpenAI: переменная `BURNEX_CODEX_SERVICE_TIER` записи бэкенда.
+pub(crate) fn service_tier<'c>(name: &str, config: &'c BackendConfig) -> Result<&'c str, Fault> {
+    let tier = config.env.get("BURNEX_CODEX_SERVICE_TIER").filter(|_| name == "codex").map_or("standard", String::as_str);
+    if !["standard", "fast", "flex"].contains(&tier) {
+        return Err(Fault::new(format!("BURNEX_CODEX_SERVICE_TIER: неизвестный тариф {tier}; допустимы standard, fast, flex")));
+    }
+    Ok(tier)
+}
+
+/// Режим доступа, который понимает бэкенд: `modes` — его словарь, пустой — режимов нет вовсе.
+/// Права, которых он не применяет, — отказ: молча их потерять значило бы объявить границу, которой нет.
+fn access_mode(name: &str, policy: Option<Permissions>, modes: &[&str]) -> Result<Option<String>, Fault> {
+    let Some(policy) = policy else { return Ok(None) };
+    let words = modes.join(", ");
+    if name != "codex" {
+        if policy.enforce.as_deref() == Some("strict") {
+            return Err(Fault::new(format!("Бэкенд {name} не умеет применять enforce: strict")).hint(STRICT_HINT));
+        }
+        if let Some(mode) = policy.mode.as_ref().filter(|_| modes.is_empty()) {
+            return Err(Fault::new(format!("Бэкенд {name} не применяет permissions.mode ({mode})")).hint(format!("{name} запускается с --allow-all и режимов доступа не знает; снимите mode")));
+        }
+        for (key, rules) in [("allow", &policy.allow), ("deny", &policy.deny)] {
+            if rules.as_ref().is_some_and(|rules| !rules.is_empty()) {
+                let why = if modes.is_empty() { format!("{name} запускается с --allow-all; снимите {key}") } else { format!("У {name} есть только permissions.mode ({words}); снимите {key}") };
+                return Err(Fault::new(format!("Бэкенд {name} не применяет permissions.{key}")).hint(why));
+            }
+        }
+    }
+    match policy.mode {
+        Some(mode) if !modes.contains(&mode.as_str()) => Err(Fault::new(format!("Бэкенд {name} не знает режима доступа {mode}")).hint(format!("Допустимые значения permissions.mode для {name}: {words}"))),
+        mode => Ok(mode),
+    }
 }
 
 /// Расход, пришедший записью потока: счётчики под именами журнала и, если есть, `pricing`.
@@ -98,7 +132,9 @@ pub(crate) struct Launch {
 pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation) -> Result<Launch> {
     let model = invocation.model.or(config.default_model.as_deref());
     // Агента пакета зовёт сам `burnex`: команду называет код в песочнице, ядро сверяет её с правами.
+    let policy = effective_permissions(invocation.permissions, config.permissions.as_ref());
     if let Some((package, agent)) = split_address(name) {
+        access_mode(name, policy, &[])?;
         let command = vec![own_binary(), AGENT_COMMAND.to_string(), package.to_string(), agent.to_string(), invocation.project.to_string_lossy().into_owned()];
         let call = json!({ "prompt": invocation.prompt, "model": model, "effort": invocation.effort, "session": invocation.session, "resume": invocation.resume, "scratch": invocation.scratch });
         return Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), stdin: call.to_string() });
@@ -117,7 +153,13 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
             if let Some(session) = session {
                 push(&["resume", session]);
             }
-            push(&["--json", "--skip-git-repo-check", "--ignore-user-config", "-c", "service_tier=\"default\""]);
+            let tier = service_tier(name, config)?;
+            // CLI может опустить запрошенный тариф, а фактический поток не сообщает.
+            push(&["--json", "--skip-git-repo-check", "--ignore-user-config", "-c", &format!("service_tier={}", json!(match tier { "fast" => "priority", "flex" => "flex", _ => "default" }))]);
+            // Priority для этой модели CLI отбрасывает, а GPT-6.2 не поддерживает Flex.
+            if let Some(model) = model.filter(|model| tier == "fast" && *model == "gpt-5.4-mini" || tier == "flex" && ["gpt-6.2-astra", "gpt-6.2-sol"].contains(model)) {
+                return Err(Fault::new(format!("BURNEX_CODEX_SERVICE_TIER: модель {model} не поддерживает тариф {tier} через Codex CLI")).into());
+            }
             if let Some(model) = model {
                 push(&["-m", model]);
             }
@@ -129,7 +171,7 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
             }
             push(&["-c", "approval_policy=\"never\""]);
             // Из прав codex переводит только режим песочницы; allow, deny и enforce он не исполняет.
-            if let Some(mode) = effective_permissions(invocation.permissions, config.permissions.as_ref()).and_then(|policy| policy.mode) {
+            if let Some(mode) = access_mode(name, policy, &["read-only", "workspace-write", "danger-full-access"])? {
                 push(&["-c", &format!("sandbox_mode={}", json!(mode))]);
             }
             // Серверы шага — переопределениями `mcp_servers.<имя>.*`: флага с файлом серверов у `codex exec` нет.
@@ -169,10 +211,14 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
             if let Some(session) = session {
                 push(&["--resume", session]);
             }
+            if let Some(mode) = access_mode(name, policy, &["enabled", "disabled"])? {
+                push(&["--sandbox", &mode]);
+            }
             push(&["--", invocation.prompt]);
         }
         "copilot" | "antigravity" => {
             if name == "copilot" {
+                access_mode(name, policy.clone(), &[])?;
                 push(&["--allow-all", "--no-color", "-s"]);
             } else {
                 push(&["--output-format", "stream-json"]);
@@ -184,14 +230,22 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
                 if let Some(effort) = invocation.effort {
                     push(&["--effort", effort]);
                 }
+                if let Some(schema) = invocation.schema {
+                    push(&["--json-schema", &schema.to_string_lossy()]);
+                }
                 if let Some(session) = session {
                     push(&["--conversation", session]);
                 }
-                push(&["--dangerously-skip-permissions"]);
+                // Без режима подтверждения пропускаются: иначе CLI мягко отклоняет каждую правку.
+                match access_mode(name, policy, &["accept-edits", "auto", "plan"])? {
+                    Some(mode) => push(&["--mode", &mode]),
+                    None => push(&["--dangerously-skip-permissions"]),
+                }
             }
             let argument = format!("--prompt={}", invocation.prompt);
             if argument.len() + 1 > MAX_ARG_BYTES {
-                bail!("Промпт шага не помещается в аргумент запуска {name}: предел {} KiB вместе с --prompt=", MAX_ARG_BYTES / 1024);
+                let limit = MAX_ARG_BYTES / 1024;
+                return Err(Fault::new(format!("Промпт шага не помещается в аргумент запуска {name}: предел {limit} KiB вместе с --prompt=")).hint(format!("Сократите контекст шага (context, выход прошлых работ): {name} получает промпт аргументом, не через stdin")).into());
             }
             push(&[&argument]);
         }
@@ -200,8 +254,8 @@ pub(crate) fn launch(name: &str, config: &BackendConfig, invocation: &Invocation
     Ok(Launch { command, env: config.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect(), stdin: if prompt_on_stdin { invocation.prompt.to_string() } else { String::new() } })
 }
 
-/// Разобрать строку потока. `fresh` — вызов начал диалог, а не продолжил его.
-pub(crate) fn parse(name: &str, line: &str, fresh: bool) -> Event {
+/// Разобрать строку потока. `fresh` — вызов начал диалог, а не продолжил его; `tier` — тариф, запрошенный у codex.
+pub(crate) fn parse(name: &str, line: &str, fresh: bool, tier: &str) -> Event {
     if name == "copilot" {
         return Event::Text(line.trim_end_matches('\r').to_string());
     }
@@ -212,7 +266,7 @@ pub(crate) fn parse(name: &str, line: &str, fresh: bool) -> Event {
     let Ok(record) = serde_json::from_str::<Value>(trimmed) else { return Event::Unparsed(trimmed.to_string()) };
     match name {
         "claude" => parse_claude(record),
-        "codex" => parse_codex(record, fresh),
+        "codex" => parse_codex(record, fresh, tier),
         "cursor-agent" => parse_cursor(record),
         "antigravity" => parse_antigravity(record),
         _ => parse_packaged(record),
@@ -284,7 +338,7 @@ fn failure(message: String, refusal: Option<Refusal>) -> Event {
     Event::Result(Outcome { text: Some(message), refusal, ..Outcome::default() })
 }
 
-fn parse_codex(record: Value, fresh: bool) -> Event {
+fn parse_codex(record: Value, fresh: bool, tier: &str) -> Event {
     let failed = |raw: &Value| {
         let message = raw.as_str().map_or_else(|| raw.to_string(), str::to_string);
         let refusal = codex_refusal(&message);
@@ -295,7 +349,12 @@ fn parse_codex(record: Value, fresh: bool) -> Event {
         Some("item.completed") => {
             let item = &record["item"];
             match item["type"].as_str() {
-                Some("agent_message") => Event::Result(Outcome { text: text_of(&item["text"]), ..Outcome::default() }),
+                Some("agent_message") => {
+                    let text = text_of(&item["text"]);
+                    // Отдельной записи со структурой нет: ответ по схеме codex пишет текстом сообщения.
+                    let structured = text.as_deref().map(str::trim).filter(|text| text.starts_with(['{', '['])).and_then(|text| serde_json::from_str(text).ok());
+                    Event::Result(Outcome { text, structured, ..Outcome::default() })
+                }
                 Some("mcp_tool_call") => Event::Tool { name: format!("mcp__{}__{}", item["server"].as_str().unwrap_or("?"), item["tool"].as_str().unwrap_or("?")), input: item["arguments"].clone(), usage: None },
                 Some(kind @ ("command_execution" | "file_change" | "web_search" | "collab_tool_call")) => Event::Tool { name: kind.to_string(), input: item.clone(), usage: None },
                 _ => Event::Ignored,
@@ -307,7 +366,7 @@ fn parse_codex(record: Value, fresh: bool) -> Event {
             let (cached, written) = (number("cached_input_tokens"), number("cache_write_input_tokens"));
             let input = number("input_tokens").map(|input| (input - cached.unwrap_or(0.0) - written.unwrap_or(0.0)).max(0.0));
             // Продолженный диалог сообщает вход за весь диалог либо за ход: прирост считает попытка (`turn_tokens`), без него цены нет.
-            let mut usage = Map::from_iter([("pricing".to_string(), json!({ "input_scope": if fresh { "turn" } else { "thread_or_turn" }, "requested_service_tier": "standard" }))]);
+            let mut usage = Map::from_iter([("pricing".to_string(), json!({ "input_scope": if fresh { "turn" } else { "thread_or_turn" }, "requested_service_tier": tier }))]);
             if raw.is_object() {
                 usage.extend(counters([("tokens_in", input), ("cache_read", cached), ("cache_write", written), ("tokens_out", number("output_tokens"))]).unwrap_or_default());
                 Event::Usage(Delta { usage, message: None })
@@ -414,7 +473,7 @@ fn parse_antigravity(record: Value) -> Event {
                 let refusal = if exhausted { Some(Refusal { class: "rate_limit", message: message.clone(), status_code: None, reset_at: None }) } else { refusal_by_text(&message, &["rate limit", "quota", "limit remaining"], &["authentication required", "unauthenticated", "not logged in"]) };
                 return Event::Result(Outcome { text: text.filter(|text| !text.is_empty()), usage, refusal, ..Outcome::default() });
             }
-            Event::Result(Outcome { text, usage, ..Outcome::default() })
+            Event::Result(Outcome { text, usage, structured: result.get("structured_output").cloned(), ..Outcome::default() })
         }
         _ => Event::Ignored,
     }
@@ -715,12 +774,34 @@ mod tests {
     }
 
     #[test]
+    fn rights_are_translated_or_refused_in_the_words_of_the_engine() {
+        let launched = |name: &str, permissions: Value, config: BackendConfig| {
+            let declared: Permissions = serde_json::from_value(permissions).unwrap();
+            let invocation = Invocation { prompt: "вопрос", model: Some("gpt-5.4-mini"), effort: None, session: None, resume: false, permissions: Some(&declared), scratch: Path::new("/scratch"), schema: None, mcp: None, project: Path::new("/project") };
+            launch(name, &config, &invocation).map(|launch| launch.command).map_err(|error| error.downcast::<Fault>().unwrap())
+        };
+        let config = || BackendConfig { command: "cli".into(), ..backend() };
+        assert_eq!(launched("cursor-agent", json!({ "mode": "disabled" }), config()).unwrap()[5..], ["--model", "gpt-5.4-mini", "--sandbox", "disabled", "--", "вопрос"]);
+        assert_eq!(launched("antigravity", json!({ "mode": "plan" }), config()).unwrap()[5..], ["--mode", "plan", "--prompt=вопрос"]);
+        let strict = BackendConfig { permissions: Some(json!({ "enforce": "strict" })), ..config() };
+        for name in ["cursor-agent", "copilot", "antigravity", "pack/agent"] {
+            let refused = launched(name, json!({ "allow": ["Read"] }), strict.clone()).unwrap_err();
+            assert_eq!((refused.message, refused.hint.as_deref()), (format!("Бэкенд {name} не умеет применять enforce: strict"), Some(STRICT_HINT)));
+        }
+        assert_eq!(launched("copilot", json!({ "allow": [], "deny": ["Write"] }), config()).unwrap_err().hint.unwrap(), "copilot запускается с --allow-all; снимите deny");
+        let tier = |tier: &str| BackendConfig { env: IndexMap::from([("BURNEX_CODEX_SERVICE_TIER".to_string(), tier.to_string())]), ..config() };
+        assert!(launched("codex", json!({}), tier("flex")).unwrap().contains(&"service_tier=\"flex\"".to_string()));
+        assert_eq!(launched("codex", json!({}), tier("fast")).unwrap_err().message, "BURNEX_CODEX_SERVICE_TIER: модель gpt-5.4-mini не поддерживает тариф fast через Codex CLI");
+        assert!(launched("codex", json!({}), tier("turbo")).unwrap_err().message.contains("неизвестный тариф turbo"));
+    }
+
+    #[test]
     fn codex_usage_excludes_cached_input_and_marks_a_continued_thread() {
         let line = r#"{"type":"turn.completed","usage":{"input_tokens":1500,"cached_input_tokens":300,"output_tokens":40}}"#;
-        let Event::Usage(delta) = parse("codex", line, false) else { panic!("ждали расход") };
+        let Event::Usage(delta) = parse("codex", line, false, "standard") else { panic!("ждали расход") };
         assert_eq!(Value::Object(delta.usage), json!({ "pricing": { "input_scope": "thread_or_turn", "requested_service_tier": "standard" }, "tokens_in": 1200.0, "cache_read": 300.0, "tokens_out": 40.0 }));
         let refused = r#"{"type":"error","message":"{\"status\":429,\"error\":{\"message\":\"usage limit reached\",\"resets_at\":1900000000}}"}"#;
-        let Event::Result(outcome) = parse("codex", refused, true) else { panic!("ждали итог") };
+        let Event::Result(outcome) = parse("codex", refused, true, "standard") else { panic!("ждали итог") };
         let refusal = outcome.refusal.expect("отказ");
         assert_eq!((refusal.class, refusal.status_code, refusal.reset_at), ("rate_limit", Some(429), Some(1_900_000_000_000)));
     }

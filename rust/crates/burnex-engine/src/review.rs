@@ -377,7 +377,7 @@ impl Engine<'_> {
         if let (StepBody::Agent { agent, .. }, Ok(output)) = (&declared.body, fs::read(&stdout)) {
             let (mut said, mut pieces) = (None, Vec::new());
             for line in String::from_utf8_lossy(&output).split('\n') {
-                match backend::parse(agent, line, true) {
+                match backend::parse(agent, line, true, "standard") {
                     backend::Event::Result(outcome) => said = outcome.text.or(said),
                     backend::Event::Text(piece) => pieces.push(piece),
                     _ => {}
