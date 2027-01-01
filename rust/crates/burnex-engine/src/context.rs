@@ -1,6 +1,7 @@
 //! Контекст шага агента: файлы и тексты, которые движок кладёт в запрос перед словами шага.
 //! Перенос `domain/context/assemble.ts`.
 
+use burnex_document::paths::{glob_files, has_wildcard};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -118,41 +119,12 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Есть ли в шаблоне знаки подстановки.
-pub(crate) fn is_pattern(path: &str) -> bool {
-    path.contains(['*', '?', '['])
-}
-
-/// Файлы рабочего дерева под шаблон. Имена с точки в начале шаблон не выбирает, как и у движка.
+/// Файлы рабочего дерева, названные путём или шаблоном, по возрастанию.
 fn expand(pattern: &str, workspace: &Path) -> Vec<PathBuf> {
-    if !is_pattern(pattern) {
+    if !has_wildcard(pattern) {
         return vec![normalize(&workspace.join(pattern))];
     }
-    // Обход идёт от постоянной части шаблона: она может лежать вне рабочего дерева и называть каталоги с точки.
-    let parts: Vec<&str> = pattern.split('/').collect();
-    let fixed = parts.iter().take_while(|part| !is_pattern(part)).count();
-    let base = normalize(&workspace.join(if pattern.starts_with('/') && fixed == 1 { "/".to_string() } else { parts[..fixed].join("/") }));
-    let Some(regex) = glob(&parts[fixed..].join("/")) else { return Vec::new() };
-    let mut found = Vec::new();
-    let mut pending = vec![base.clone()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let path = entry.path();
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_dir() && !entry.file_type().is_ok_and(|kind| kind.is_symlink()) => pending.push(path),
-                Ok(meta) if meta.is_file() => {
-                    let relative = path.strip_prefix(&base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                    if regex.find(&relative).is_some() {
-                        found.push(path);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let mut found: Vec<PathBuf> = glob_files(pattern, &workspace.to_string_lossy()).iter().map(|path| normalize(&workspace.join(path))).filter(|path| path.is_file()).collect();
     found.sort_by(|left, right| left.to_string_lossy().cmp(&right.to_string_lossy()));
     found
 }

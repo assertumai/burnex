@@ -84,7 +84,11 @@ impl Trail {
     }
 }
 
-/// Причины отказа, при которых повтор работы имеет смысл.
+/// Слова отказа для журнала: у диагностики — одно сообщение, место и подсказку печатает команда.
+fn worded(error: &anyhow::Error) -> String {
+    error.downcast_ref::<burnex_base::Fault>().map_or_else(|| format!("{error:#}"), |fault| fault.message.clone())
+}
+
 /// Паника внутри работы — такой же её отказ, как ошибка: планировщик ждёт исхода каждой нити.
 fn contained<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)).unwrap_or_else(|panic| {
@@ -93,6 +97,7 @@ fn contained<T>(action: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
+/// Причины отказа, при которых повтор работы имеет смысл.
 const RETRYABLE: &[&str] = &["expect_failed", "timeout", "spawn_failed", "until_not_met"];
 
 impl Engine<'_> {
@@ -139,12 +144,15 @@ impl Engine<'_> {
         drop(std::fs::remove_dir(self.job_dir(&job.id).join("scratch")));
         match outcome {
             Ok(outcome) => Ok(outcome),
-            Err(error) => {
-                let detail = format!("{error:#}");
-                self.event(json!({ "kind": "job.errored", "job": job.id, "detail": detail }))?;
-                Ok(Outcome::failed(format!("работа прервана ошибкой: {detail}"), "spawn_failed"))
-            }
+            Err(error) => self.errored(&job.id, &error),
         }
+    }
+
+    /// Ошибка внутри работы — её отказ, а не крушение прогона. Повторять её незачем: она повторилась бы.
+    fn errored(&self, job: &str, error: &anyhow::Error) -> Result<Outcome> {
+        let detail = worded(error);
+        self.event(json!({ "kind": "job.errored", "job": job, "detail": detail }))?;
+        Ok(Outcome { terminal: true, ..Outcome::failed(format!("работа прервана ошибкой: {detail}"), "spawn_failed") })
     }
 
     fn run_job(&self, declared: &Job, pass: Option<&Pass>, jobs: &Value) -> Result<Outcome> {
@@ -189,10 +197,9 @@ impl Engine<'_> {
         let mut trail = Trail { anchorer: self.bookkeep(&job.id, None, "создание якоря", || Anchorer::of(&cwd, &self.run_dir.join("anchors"), self.anchor_kind, &job.id, self.cwd, self.nested()))?, ..Trail::default() };
         // Живые файлы публикации кладутся поверх дерева работы и возвращаются в каталог запуска, если работа их сменила.
         let live = self.pipeline.publication.as_ref().map_or(&[][..], |publication| &publication.live_files[..]);
-        let worded = |error: anyhow::Error| error.downcast_ref::<burnex_base::Fault>().map_or_else(|| error.to_string(), |fault| fault.message.clone());
         let snapshot = match burnex_lanes::live::sync_live_files(self.cwd, &cwd, live) {
             Ok(snapshot) => snapshot,
-            Err(error) => return Ok(Outcome::failed(format!("живые файлы в рабочую директорию перенести не удалось: {}", worded(error)), "spawn_failed")),
+            Err(error) => return Ok(Outcome::failed(format!("живые файлы в рабочую директорию перенести не удалось: {}", worded(&error)), "spawn_failed")),
         };
         let outcome = self.run_attempts(job, declared, &job_dir, &cwd, pass, &mut trail);
         self.with_trees(|trees, context| {
@@ -201,7 +208,7 @@ impl Engine<'_> {
         })?;
         let outcome = outcome?;
         if let Err(error) = burnex_lanes::live::writeback_live_files(self.cwd, &cwd, &live.iter().collect::<Vec<_>>(), &snapshot) {
-            let detail = worded(error);
+            let detail = worded(&error);
             self.event(json!({ "kind": "job.errored", "job": job.id, "detail": detail }))?;
             return Ok(Outcome::failed(format!("живые файлы вернуть в исходное дерево не удалось: {detail}"), "spawn_failed"));
         }
@@ -238,8 +245,9 @@ impl Engine<'_> {
         let started = std::time::Instant::now();
         let cancel = if self.canceled() && self.graph.terminal.contains(&job.id) { &NEVER } else { self.cancel_flag() };
         let run = |attempt| JobRun { job, declared, job_dir: job_dir.to_path_buf(), cwd: cwd.to_path_buf(), iteration: None, previous_check: None, attempt, pass, started, cancel };
+        let perform = |attempt, trail: &mut Trail| contained(|| self.run_iterations(run(attempt), trail)).or_else(|error| self.errored(&job.id, &error));
         if limit <= 1 {
-            return self.run_iterations(run(None), trail);
+            return perform(None, trail);
         }
         let finish = |outcome: Outcome, used: u32| {
             self.update_record(&job.id, |record| record["attempts"] = json!(used));
@@ -257,7 +265,7 @@ impl Engine<'_> {
                 }
             }
             self.event(json!({ "kind": "job.attempt.started", "job": job.id, "attempt": attempt }))?;
-            let outcome = self.run_iterations(run(Some(attempt)), trail)?;
+            let outcome = perform(Some(attempt), trail)?;
             let mut event = json!({ "kind": "job.attempt.finished", "job": job.id, "attempt": attempt, "status": outcome.status });
             if let Some(reason) = &outcome.reason {
                 event["reason"] = json!(reason);

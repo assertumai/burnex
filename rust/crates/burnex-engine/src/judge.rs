@@ -61,6 +61,7 @@ pub(crate) fn describe_task(step: &Step) -> String {
             ScriptOutcome::Unresolved(_) => path.clone(),
         },
         StepBody::Run { command, .. } => command.as_str().map_or_else(|| command.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" "), str::to_string),
+        StepBody::Plugin { fields, .. } => format!("Решение: {fields}"),
         _ => String::new(),
     }
 }
@@ -193,6 +194,7 @@ impl Engine<'_> {
     fn call_judge(&self, trial: &Trial, name: &str, model: Option<&str>, claim: &str, hard: bool, others: &[&Value], call: u32) -> Result<(Value, Value, Option<Refusal>)> {
         let config = self.config.backends.get(name).with_context(|| format!("бэкенд судьи {name} не настроен"))?;
         let caps = backend::capabilities(name, config);
+        let tier = backend::service_tier(name, config)?;
         // Бэкенд без своей схемы, но с итоговым текстом: схему вердикта держит движок.
         // Судья не продолжает диалог, поэтому claude получает схему флагом, а не началом запроса, как шаг в сессии.
         let text_mode = !(config.structured_output && matches!(name, "claude" | "codex" | "antigravity"));
@@ -202,7 +204,7 @@ impl Engine<'_> {
         // Свежий разговор без продолжения: судья не попадает в сессию шага. Идентификатор заводится только там, где его принимает бэкенд.
         let session = (!caps.backend_ids).then(uuid);
         let scratch = trial.run.job_dir.join("scratch");
-        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None, project: self.project_root };
+        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, fork: None, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None, project: self.project_root };
         let launch = backend::launch(name, config, &invocation)?;
         let dir = trial.dir.join(format!("judge-{call}"));
         make_dir(&dir)?;
@@ -217,7 +219,7 @@ impl Engine<'_> {
         let slot = self.slots.take(name, config.concurrency.0);
         let clock = Instant::now();
         let mut on_line = |line: &str| -> bool {
-            stream.apply(backend::parse(name, line, true));
+            stream.apply(backend::parse(name, line, true, tier));
             // Непонятую строку судьи журнал не несёт.
             stream.unparsed.clear();
             false
@@ -226,7 +228,7 @@ impl Engine<'_> {
         drop(slot);
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());
-        let structured = if text_mode { structured_from_text(&schema, text.as_deref()).0 } else { stream.structured.take() };
+        let structured = if text_mode { structured_from_text(&schema, text.as_deref())?.0 } else { stream.structured.take() };
         // Судья всегда начинает новую сессию: до вызова она не стоила ничего.
         if let Some(total) = stream.usage.session_cost_usd {
             stream.usage.reported_cost_usd = Some(total.max(0.0));

@@ -1,0 +1,15 @@
+version: 1
+kind: step
+name: plant
+description: Посадить дерево
+file: ./plant.sh
+params:
+  type: object
+  properties:
+    tree: { $ref: '#/$defs/tree' }
+  $defs:
+    tree:
+      type: object
+      patternProperties:
+        '^leaf': { type: string }
+      unevaluatedProperties: false

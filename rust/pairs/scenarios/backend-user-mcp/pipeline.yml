@@ -1,0 +1,10 @@
+version: 1
+kind: pipeline
+name: backend-user-mcp
+budget: { tokens: 1M }
+jobs:
+  only:
+    steps:
+      - id: ask
+        agent: codex
+        prompt: Изоляции от серверов пользователя нет

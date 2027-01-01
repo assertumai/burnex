@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: codex-tier
+fail_fast: false
+agent: codex
+budget: { cost: $5 }
+jobs:
+  fast:
+    steps:
+      - id: ask
+        model: gpt-5.4
+        prompt: Ускоренный тариф
+      - id: again
+        model: gpt-5.4
+        prompt: Продолжение
+  refused:
+    attempts: { max: 2 }
+    steps:
+      - id: ask
+        model: gpt-5.4-mini
+        prompt: Модель без ускоренного тарифа
+      - id: never
+        run: [echo, не дойдёт]

@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: decision-expect
+fail_fast: false
+budget: { tokens: 1M }
+jobs:
+  # Решение сверяется проверками шага: оно — его структурированный выход.
+  fails:
+    steps:
+      - id: ask
+        decision: { prompt: Продолжать?, outcomes: { ok: continue }, deadline: 1s, on_expire: ok }
+        expect:
+          - schema: strict.json
+          - not_matches: чужое
+  judged:
+    steps:
+      - id: ask
+        decision: { prompt: 'ВЕРДИКТ-ДА?', outcomes: { ok: continue }, deadline: 1s, on_expire: ok }
+        expect:
+          - judge: ВЕРДИКТ-ДА. Решение разумно.
+            hard: true

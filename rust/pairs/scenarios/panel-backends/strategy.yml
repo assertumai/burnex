@@ -1,0 +1,11 @@
+version: 1
+kind: review-strategy
+name: strategy
+mode: defend
+defend: { rounds: 2 }
+reviewers:
+  - { id: cursor, agent: cursor-agent, focus: НАХОДКА-ПРИМИ и НАХОДКА-СПОР }
+  - { id: gravity, agent: antigravity, focus: НАХОДКА-СНИМИ }
+  - { id: pilot, agent: copilot, focus: НАХОДКА-ПОНИЗЬ }
+aggregator: { agent: codex }
+defender: { agent: claude }

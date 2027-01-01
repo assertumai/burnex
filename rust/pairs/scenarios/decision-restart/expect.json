@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "step.reused", "job": "ship", "step": "plan"},
+    {"kind": "step.finished", "job": "ship", "step": "build", "status": "success"},
+    {"kind": "decision.applied", "job": "ship", "step": "approve", "outcome": "ok"},
+    {"kind": "job.finished", "job": "report", "status": "success"}
+  ],
+  "absent": [{"kind": "decision.carried"}]
+}

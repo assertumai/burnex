@@ -1,0 +1,9 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "build", "status": "success"},
+    {"kind": "job.finished", "job": "talk", "status": "success"},
+    {"kind": "job.errored", "job": "rights", "detail": "Бэкенд cursor-agent не применяет permissions.allow"}
+  ]
+}

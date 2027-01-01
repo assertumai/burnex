@@ -1,0 +1,2 @@
+    credentials:
+      STUB_API_KEY: { provider: env-file, file: keys.env }

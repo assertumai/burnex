@@ -24,6 +24,7 @@ mod scheduler;
 mod secrets;
 pub use secrets::Refusal as SecretRefusal;
 mod slots;
+mod startup;
 mod step;
 mod trees;
 mod usage;
@@ -42,7 +43,7 @@ use anyhow::{Context, Result, bail};
 use burnex_document::config::typed::Config;
 use burnex_document::graph::{AllMarker, Graph, JobNode, Needs, build_graph, loop_entry_points, loop_exit};
 use burnex_document::lock::{pipeline_lock_hash, serialize_lock};
-use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, Predicate, StepBody};
+use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, StepBody};
 use burnex_journal::clock::{self, iso, now_ms};
 use burnex_journal::progress::render_line;
 use burnex_journal::{Event, RunManifest, RunStatus, RunWriter, UsageReport, atomic_write, short_run_id};
@@ -67,6 +68,8 @@ pub struct RunOptions<'a> {
     pub resume: Option<&'a resume::Plan>,
     /// Встроенные плагины бэкендов, подключённые конфигурацией: записи манифеста прогона.
     pub plugins: Vec<Value>,
+    /// Бэкенды, у которых есть адаптер: встроенные, подключённые и агенты пакетов.
+    pub adapters: &'a [String],
     pub runs_root: &'a Path,
     /// Значение `BURNEX_BIN` для шагов: чем шаг зовёт движок.
     pub bin_path: &'a str,
@@ -101,103 +104,10 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
     build_graph(&nodes).0
 }
 
-/// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
-    let pipeline = &expanded.pipeline;
-    // Секреты и учётные данные ведёт провайдер `env-file`; прочих провайдеров (связку ключей, плагины) — движок.
-    if let Some(what) = secrets::unsupported(pipeline, config) {
-        return Some(what);
-    }
-    if let Some(what) = burnex_document::uses::foreign_schema(pipeline) {
-        return Some(what);
-    }
-    // Ожидание сброса окна у участников шагов `review` и `discuss` исполнитель не ведёт.
-    let limited = |budget: &Option<Budget>| budget.as_ref().is_some_and(|budget| budget.on_exceed == "wait");
-    let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
-    if agents && let Some(what) = uncollectable(&pipeline.context, false) {
-        return Some(format!("{what} (контекст пайплайна)"));
-    }
-    for job in &pipeline.jobs {
-        let at = |what: &str| Some(format!("{what} (работа {})", job.id));
-        let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
-        if let Some(what) = uncollectable(&job.context, true).filter(|_| agentic) {
-            return at(what);
-        }
-        let checks = job.until.iter().flat_map(|until| &until.check).map(|predicate| (predicate, format!("работа {}", job.id)));
-        let expects = job.steps.iter().flat_map(|step| step.common.expect.iter().map(move |predicate| (predicate, format!("шаг {}/{}", job.id, step.common.id))));
-        if let Some((predicate, place)) = checks.chain(expects).find(|(predicate, _)| !step::supported_predicate(predicate)) {
-            return Some(format!("предикат {} ({place})", predicate_name(predicate)));
-        }
-        for step in &job.steps {
-            let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
-            // Судья — вызов агента: исполнитель зовёт его у бэкенда claude.
-            for predicate in &step.common.expect {
-                let Predicate::Judge { agent, .. } = predicate else { continue };
-                let name = agent.as_deref().unwrap_or(&config.defaults.agent);
-                let Some(backend) = config.backends.get(name).filter(|_| name == "claude") else { return at(&format!("судья на бэкенде {name}")) };
-                if backend.permissions.as_ref().is_some_and(|permissions| permissions["enforce"] == "strict") {
-                    return at(&format!("судья при строгих правах (enforce: strict) у бэкенда {name}"));
-                }
-            }
-            match &step.body {
-                StepBody::Run { .. } => {}
-                StepBody::Agent { agent, output_schema_path, mcp, profile_context, permissions, effort, .. } => {
-                    let Some(backend) = config.backends.get(agent).filter(|_| backend::known(agent)) else { return at(&format!("бэкенд {agent}")) };
-                    // Права, изоляцию и тарифы прочих бэкендов движок проверяет и переводит сам.
-                    if agent != "claude" {
-                        if untranslated_permissions(agent, permissions.as_deref(), backend) {
-                            return at(&format!("права (permissions) у бэкенда {agent}"));
-                        }
-                        if effort.is_some() && !backend::capabilities(agent, backend).effort {
-                            return at(&format!("effort у бэкенда {agent}"));
-                        }
-                        if !backend.user_mcp {
-                            return at(&format!("изоляция от MCP пользователя (user_mcp) у бэкенда {agent}"));
-                        }
-                        if backend.env.contains_key("BURNEX_CODEX_SERVICE_TIER") {
-                            return at("тариф codex (BURNEX_CODEX_SERVICE_TIER)");
-                        }
-                    }
-                    if output_schema_path.is_some() && matches!((backend::capabilities(agent, backend).schema, agent.as_str()), (None, _) | (Some("native"), "antigravity")) {
-                        return at(&format!("output_schema у бэкенда {agent}"));
-                    }
-                    // Серверы шага переводят в свои флаги claude и codex; отказ бэкенда, не знающего MCP, печатает движок.
-                    if mcp.as_ref().is_some_and(|servers| !servers.is_empty() && !(backend.mcp && matches!(agent.as_str(), "claude" | "codex"))) {
-                        return at(&format!("серверы MCP шага агента у бэкенда {agent}"));
-                    }
-                    if let Some(what) = profile_context.as_deref().and_then(|entries| uncollectable(entries, false)) {
-                        return at(what);
-                    }
-                    if let Some(what) = uncollectable(&step.common.context, true) {
-                        return at(what);
-                    }
-                }
-                StepBody::Plugin { name, fields } if name == "decision" => {
-                    if let Some(what) = decision::unsupported(fields) {
-                        return at(what);
-                    }
-                    if !step.common.expect.is_empty() || step.common.attempts.max.0 > 1.0 {
-                        return at("проверки и повторы у шага decision");
-                    }
-                }
-                StepBody::Script { .. } => {}
-                // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
-                StepBody::Review { .. } | StepBody::Discuss { .. } => {
-                    if let Some(what) = panel::unsupported(pipeline, job, step, config) {
-                        return at(&what);
-                    }
-                    if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
-                        return at(what);
-                    }
-                    if limited(&pipeline.budget) || limited(&job.budget) || limited(&step.common.budget) {
-                        return at("ожидание сброса окна лимитов (on_exceed: wait)");
-                    }
-                }
-                other => return at(&format!("шаг вида {}", other.kind())),
-            }
-        }
-    }
-    None
+/// Шаг, который вносит плагин на JS: его ведёт только движок Node — со всем прогоном.
+pub fn unsupported(expanded: &ExpandedPipeline) -> Option<String> {
+    let foreign = |step: &burnex_document::model::Step| matches!(&step.body, StepBody::Plugin { name, .. } if name != "decision");
+    expanded.pipeline.jobs.iter().flat_map(|job| job.steps.iter().map(move |step| (job, step))).find(|(_, step)| foreign(step)).map(|(job, step)| format!("шаг вида {} (шаг {}/{})", step.body.kind(), job.id, step.common.id))
 }
 
 /// Время с момента `since` за вычетом ожиданий решения: они могут перекрываться у параллельных работ.
@@ -219,19 +129,6 @@ pub(crate) fn active_ms(waits: &[(Instant, Instant)], since: Instant) -> u64 {
     since.elapsed().saturating_sub(slept).as_millis() as u64
 }
 
-/// Права, которые исполнитель не переводит бэкенду (не claude). Codex берёт из них режим песочницы,
-/// а allow, deny и enforce принимает и не применяет — как движок; незнакомое имя режима движок отклоняет сам.
-pub(crate) fn untranslated_permissions(agent: &str, declared: Option<&burnex_document::model::Permissions>, backend: &burnex_document::config::typed::BackendConfig) -> bool {
-    let Some(policy) = backend::effective_permissions(declared, backend.permissions.as_ref()) else { return false };
-    agent != "codex" || policy.mode.as_deref().is_some_and(|mode| !["read-only", "workspace-write", "danger-full-access"].contains(&mode))
-}
-
-/// Задействованный бэкенд, адаптера которого нет среди `adapters`: встроенный идёт всегда,
-/// остальные даёт подключённый плагин. Прогон с таким бэкендом отказывает до первой работы.
-pub fn missing_adapter(expanded: &ExpandedPipeline, config: &Config, adapters: &[String]) -> Option<String> {
-    secrets::backends_in_use(&expanded.pipeline, &config.defaults.agent).into_iter().find(|name| !adapters.contains(name))
-}
-
 /// Объявлен ли в бюджете денежный потолок.
 pub(crate) fn costly(budget: &Option<Budget>) -> bool {
     budget.as_ref().is_some_and(|budget| budget.cost_micro_usd.is_some())
@@ -247,33 +144,6 @@ impl Engine<'_> {
         }
         Ok(())
     }
-}
-
-/// Путь без отложенных подстановок `${…}`: к сборке контекста работы и шага они уже раскрыты.
-fn without_late(path: &str) -> String {
-    let mut out = String::new();
-    let mut rest = path;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        rest = rest[start..].find('}').map_or("", |end| &rest[start + end + 1..]);
-    }
-    out + rest
-}
-
-/// Запись контекста, которую исполнитель не собирает: знание и шаблон путей со скобками
-/// (перечисление `{a,b}` и класс `[…]`). `late` — уровень работы или шага, где подстановки раскрываются до сборки.
-fn uncollectable(entries: &[burnex_document::model::ContextEntry], late: bool) -> Option<&'static str> {
-    use burnex_document::model::ContextEntry;
-    entries.iter().find_map(|entry| match entry {
-        ContextEntry::Text { .. } => None,
-        ContextEntry::Path { path, .. } if Some(if late { without_late(path) } else { path.clone() }).is_some_and(|path| context::is_pattern(&path) && path.contains(['[', '{'])) => Some("шаблон контекста со скобками"),
-        ContextEntry::Path { .. } => None,
-        ContextEntry::Knowledge { .. } | ContextEntry::ItemRefs { .. } => None,
-    })
-}
-
-fn predicate_name(predicate: &Predicate) -> String {
-    serde_json::to_value(predicate).ok().and_then(|value| value.get("kind").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
 }
 
 pub(crate) fn make_dir(dir: &Path) -> Result<()> {
@@ -323,10 +193,14 @@ pub(crate) struct State<'a> {
     pub reported_denials: HashSet<String>,
     /// Диалоги, уже получившие контекст пайплайна и работы.
     pub context_sent: HashSet<String>,
+    /// Шаги, чей продолженный диалог ещё не знает, что его оборвали: «работа/шаг».
+    pub interrupted: HashSet<String>,
     /// Выходы завершившихся работ: работа, путь артефакта, значение.
     pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
+    /// Шаг, с которого решение велело перезапустить прогон.
+    pub restart_from: Option<String>,
     /// Решения, перенесённые из исходного прогона: «работа/шаг» → запись решения и прогон, которому она писалась.
     pub(crate) carried_decisions: HashMap<String, decision::Carried>,
     /// Отрезки ожидания решения и сна до сброса окна лимита: в бюджет времени они не входят.
@@ -544,12 +418,17 @@ impl<'a> Engine<'a> {
         });
         if let Some(blocked) = blocked {
             document["resume"] = json!({ "command": format!("burnex resume {} --from {}", short_run_id(&self.run_id), self.resume_target(&blocked)), "blocked_by": blocked });
+        } else if let Some(from) = &state.restart_from {
+            document["resume"] = json!({ "command": format!("burnex resume {} --from {from}", short_run_id(&self.run_id)) });
         }
         if let Some(earliest) = state.wake.iter().min() {
             document["wake_at"] = json!(earliest);
         }
         if !state.awaiting.is_empty() {
             document["awaiting"] = json!(state.awaiting);
+        }
+        if let Some(from) = &state.restart_from {
+            document["restart_from"] = json!(from);
         }
         document["updated_at"] = json!(iso(now_ms()));
         document
@@ -663,11 +542,19 @@ impl State<'_> {
     }
 }
 
-/// Провести прогон. Возвращает код выхода команды `run`.
-pub fn run_pipeline(options: RunOptions) -> Result<i32> {
+/// Чем кончился прогон для команды.
+pub struct Finished {
+    /// Код выхода команды `run`.
+    pub exit_code: i32,
+    /// Решение велело перезапустить прогон: его каталог и шаг, с которого возобновить.
+    pub restart: Option<(PathBuf, String)>,
+}
+
+/// Провести прогон.
+pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
     let expanded = options.expanded;
     let pipeline = &expanded.pipeline;
-    if let Some(what) = unsupported(expanded, options.config) {
+    if let Some(what) = unsupported(expanded) {
         bail!("исполнитель на Rust пока не умеет: {what}. Запустите прогон без BURNEX_EXECUTOR=rust");
     }
     let graph = graph_of(pipeline);
@@ -677,13 +564,14 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         return Err(workspace::preflight("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git".to_string(), "workspace.mode", &pipeline.file).into());
     }
     workspace::check_nested(pipeline, options.cwd, nested)?;
+    workspace::check_runs_root(options.runs_root, options.cwd, &pipeline.file)?;
     // Репозиторий без первого коммита записи не даёт.
     let source_commits: IndexMap<String, String> = match anchor_kind {
         Kind::Manifest => IndexMap::new(),
         Kind::Git | Kind::Composite => std::iter::once(".").chain(nested.iter().map(String::as_str)).filter_map(|relative| Some((relative.to_string(), anchor::git_in(&options.cwd.join(relative), &["rev-parse", "--verify", "HEAD"], &[]).ok()?.trim().to_string()))).collect(),
     };
     // Секреты разрешаются до каталога прогона: прогон без секрета не начинается и следа не оставляет.
-    let vault = secrets::resolve(pipeline, options.config, options.project_root)?;
+    let vault = secrets::resolve(pipeline, options.config, options.project_root, options.cancel)?;
     let writer = RunWriter::create(options.runs_root, options.project_root)?;
     let run_dir = writer.paths.dir.clone();
     let run_id = run_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -756,73 +644,12 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
+        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), interrupted: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), restart_from: None, window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
         trees: Mutex::new(RunTrees::default()),
         slots: slots::Slots::default(),
     };
     engine.event(json!({ "kind": "run.started", "pipeline": pipeline.name, "run_id": run_id }))?;
-    // Бэкенд без сессий ведёт общий диалог работы как отдельные вызовы: об этом сказано один раз.
-    let mut degraded: Vec<&str> = Vec::new();
-    for job in pipeline.jobs.iter().filter(|job| job.session == "shared") {
-        for step in &job.steps {
-            let agents: Vec<&str> = match &step.body {
-                StepBody::Agent { agent, .. } => vec![agent],
-                _ => panel::members(step).into_iter().map(|(_, who)| who.agent.as_str()).collect(),
-            };
-            for agent in agents {
-                let sessions = options.config.backends.get(agent).is_some_and(|config| backend::capabilities(agent, config).sessions);
-                if !sessions && !degraded.contains(&agent) {
-                    degraded.push(agent);
-                    engine.event(json!({ "kind": "backend.degraded", "backend": agent, "capability": "sessions", "detail": "session: shared исполняется как per_step" }))?;
-                }
-            }
-        }
-    }
-    // Прогноз до первой траты: какие вызовы модели денежный потолок не увидит —
-    // бэкенд цены не сообщает, а модель не названа либо каталог её не знает.
-    if costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget))) {
-        let mut told: Vec<(String, String, bool, String, Option<String>)> = Vec::new();
-        let mut warn = |job: &Job, step: &burnex_document::model::Step, backend: &str, model: Option<&str>, judge: bool| -> Result<()> {
-            let key = (job.id.clone(), step.common.id.clone(), judge, backend.to_string(), model.map(str::to_string));
-            if backend == "claude" || model.is_some_and(|model| engine.prices.find(backend, model).is_some()) || told.contains(&key) {
-                return Ok(());
-            }
-            told.push(key);
-            let mut event = json!({ "kind": "budget.cost_unpriced", "job": job.id, "step": step.common.id, "backend": backend });
-            if let Some(model) = model {
-                event["model"] = json!(model);
-            }
-            if judge {
-                event["judge"] = json!(true);
-            }
-            engine.event(event)
-        };
-        for job in &pipeline.jobs {
-            for step in &job.steps {
-                match &step.body {
-                    StepBody::Agent { agent, model, .. } => {
-                        for attempt in 1..=step.common.attempts.max.0 as u32 {
-                            warn(job, step, agent, agent::plan_attempt(attempt, &step.common.attempts).1.or(model.as_deref()), false)?;
-                        }
-                    }
-                    _ => {
-                        for (_, who) in panel::members(step) {
-                            warn(job, step, &who.agent, who.model.as_deref(), false)?;
-                        }
-                    }
-                }
-            }
-        }
-        for job in &pipeline.jobs {
-            for step in &job.steps {
-                for predicate in &step.common.expect {
-                    if let Predicate::Judge { agent, model, .. } = predicate {
-                        warn(job, step, agent.as_deref().unwrap_or(&options.config.defaults.agent), model.as_deref(), true)?;
-                    }
-                }
-            }
-        }
-    }
+    engine.require_backends(options.adapters)?;
     engine.refresh("running")?;
     engine.with_trees(|trees, context| trees.open_default(context))?;
     // Дерево возвращается к состоянию последнего перенесённого шага: только пути, которые произвели перенесённые шаги.
@@ -908,9 +735,10 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));
+    let finished = Finished { exit_code, restart: state.restart_from.take().map(|from| (engine.run_dir.clone(), from)) };
     // Итог `resume` короче: только исход и журнал.
     if options.resume.is_some() {
-        return Ok(exit_code);
+        return Ok(finished);
     }
     if (costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)))) && state.usage.cost_never_reported() {
         (state.progress)("предупреждение: денежный потолок объявлен, но ни одна попытка не сообщила цены — потолок не применялся");
@@ -930,5 +758,5 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         }
         (state.progress)(&format!("наложить результат на текущее дерево: burnex apply {short}"));
     }
-    Ok(exit_code)
+    Ok(finished)
 }

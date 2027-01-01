@@ -1,9 +1,18 @@
 #!/usr/bin/env node
 // Подставной агент на месте программы `antigravity`: поток `--output-format stream-json`.
-// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — итог со статусом ошибки и код 1.
+// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — итог со статусом ошибки и код 1;
+// ДАЙ-JSON, ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ — структура: полем итога при `--json-schema`, иначе блоком json в тексте.
+// Режим работы повторяется в ответе.
+import { panelAnswer } from './panel.js';
+
 const args = process.argv.slice(2);
 const prompt = (args.find((arg) => arg.startsWith('--prompt=')) ?? '').slice('--prompt='.length);
 const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
+// Вердикт судьи и ответ по схеме: блок json в конце текста.
+const json = prompt.includes('ВЕРДИКТ-ДА') ? { pass: true, reason: 'утверждение верно' } : prompt.includes('ВЕРДИКТ-НЕТ') ? { pass: false, reason: 'утверждение неверно' } : prompt.includes('ДАЙ-JSON') ? { verdict: 'ok', score: 3 } : panelAnswer(prompt)?.answer;
+const tail = json === undefined ? '' : `\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
+const native = args.includes('--json-schema');
+const mode = args.includes('--mode') ? ` | режим ${args[args.indexOf('--mode') + 1]}` : '';
 const at = args.indexOf('--conversation');
 const conversation = at === -1 ? `conv-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}` : args[at + 1];
 const out = (record) => console.log(JSON.stringify(record));
@@ -15,4 +24,4 @@ if (prompt.includes('ОТКАЗ')) {
   out({ event: 'result', result: { status: 'ERROR', error: 'внутренняя ошибка', usage } });
   process.exit(1);
 }
-out({ event: 'result', result: { status: 'SUCCESS', response: `антигравити: ${first}${at === -1 ? '' : ' (продолжение)'}`, usage } });
+out({ event: 'result', result: { status: 'SUCCESS', response: `антигравити: ${first}${at === -1 ? '' : ' (продолжение)'}${mode}${native ? '' : tail}`, ...(native && json !== undefined ? { structured_output: json } : {}), usage } });

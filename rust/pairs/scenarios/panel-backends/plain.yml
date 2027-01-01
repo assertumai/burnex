@@ -1,0 +1,7 @@
+version: 1
+kind: review-strategy
+name: plain
+reviewers:
+  - { id: first, agent: claude }
+  - { id: cursor, agent: cursor-agent }
+aggregator: { agent: claude }

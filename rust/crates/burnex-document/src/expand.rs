@@ -701,7 +701,7 @@ fn profile_context_fingerprint(entries: &[ContextEntry]) -> Option<String> {
         if !is_absolute(path) {
             continue;
         }
-        for path in if has_wildcard(path) { glob_files(path) } else { vec![path.clone()] } {
+        for path in if has_wildcard(path) { glob_files(path, "/") } else { vec![path.clone()] } {
             any = true;
             hash.update(path.as_bytes());
             hash.update([0]);

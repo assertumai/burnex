@@ -32,11 +32,15 @@
 //   ВСТРЕЧА-ИМЯ-N — агент отвечает, только когда в доме отметились N агентов с этим именем встречи:
 //            идущие по одному не дождутся и отказывают;
 //   БЕЗ-СОСЕДЕЙ — агент отказывает, если застал другого такого же: вызовы обязаны идти по одному;
-//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить.
-// Продолженная сессия (`--resume`) сообщает цену с начала диалога.
-import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить; после возобновления не ждёт;
+//            со словом ПОТОК ждёт, выдав записи потока: у оборванной попытки есть расход;
+//   ПИШИ-файл — агент дописывает строку в файл рабочего каталога; НЕ-ПОМНЮ — продолжить сессию нельзя: код 1 без записей.
+// Продолженная сессия (`--resume`) сообщает цену с начала диалога; форк (`--fork-session`) назван в ответе.
+// Переменная STUB_FORK=раз — первый форк в каталоге шага не удаётся: код 1 без записей.
+import { appendFileSync, existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { panelAnswer } from './panel.js';
 
 if (process.argv.includes('--version')) {
   console.log('0.0.0 (подставной агент парных прогонов)');
@@ -48,6 +52,7 @@ process.stdin.on('data', (chunk) => (prompt += chunk));
 process.stdin.on('end', async () => {
   const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
   const resumed = process.argv.includes('--resume');
+  const forked = process.argv.includes('--fork-session');
   const lines = [];
   const meeting = /ВСТРЕЧА-([А-Я]+)-(\d)/.exec(prompt);
   if (meeting !== null) {
@@ -66,10 +71,15 @@ process.stdin.on('end', async () => {
     await sleep(200);
     unlinkSync(busy);
   }
-  if (prompt.includes('ГОТОВ-ЖДИ')) {
+  if (prompt.includes('НЕ-ПОМНЮ') && resumed) process.exit(1);
+  const written = /ПИШИ-(\S+)/.exec(prompt)?.[1];
+  if (written !== undefined) appendFileSync(written, 'строка агента\n');
+  const wait = async () => {
+    if (!prompt.includes('ГОТОВ-ЖДИ') || existsSync(join(process.env.HOME, 'second'))) return;
     writeFileSync(join(process.env.HOME, 'ready'), '');
     await sleep(30_000);
-  }
+  };
+  if (!prompt.includes('ПОТОК')) await wait();
   if (prompt.includes('ПОТОК')) {
     const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
     const file = /ЧИТАЙ-(\S+)/.exec(prompt)?.[1];
@@ -90,7 +100,7 @@ process.stdin.on('end', async () => {
   let text = `принято: ${first.trim()}${mcpConfig === undefined ? '' : ` | серверы ${mcpConfig}`}`;
   // Роль участника review и discuss: ответ её формы.
   const role = panelAnswer(prompt);
-  if (role !== undefined) text = role.fail ? text : `Ответ участника.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
+  if (role !== undefined) text = role.fail ? text : `Ответ участника${forked ? ' (форк)' : ''}.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
   if (prompt.includes('КЛЮЧ')) {
     text += ` | ключ ${process.env.STUB_API_KEY ?? 'нет'}`;
     process.stderr.write(`ключ ${process.env.STUB_API_KEY ?? 'нет'}\n`);
@@ -125,6 +135,7 @@ process.stdin.on('end', async () => {
     writeFileSync(file, '');
     return true;
   };
+  if (forked && process.env.STUB_FORK === 'раз' && once('stub-fork-once')) process.exit(1);
   const limited = (ms) => Object.assign(result, { is_error: true, api_error_status: 429, result: `usage limit reached; resets ${new Date(Date.now() + ms).toISOString()}` });
   if (prompt.includes('ЛИМИТ-РАЗ') && once('stub-limit-once')) limited(2000);
   if (prompt.includes('ЛИМИТ-ВСЕГДА')) limited(5000);
@@ -136,99 +147,8 @@ process.stdin.on('end', async () => {
   const finish = () => process.stdout.write(`${JSON.stringify(result)}\n`, () => (prompt.includes('ПОСЛЕ') ? setTimeout(exit, 3000) : exit()));
   lines.pop();
   if (lines.length === 0) return finish();
-  process.stdout.write(`${lines.join('\n')}\n`, () => (prompt.includes('ДОЛГО') ? setTimeout(finish, 3000) : finish()));
+  await new Promise((done) => process.stdout.write(`${lines.join('\n')}\n`, done));
+  if (prompt.includes('ГОТОВ-ЖДИ')) await sleep(300).then(wait);
+  if (prompt.includes('ДОЛГО')) await sleep(3000);
+  finish();
 });
-
-// Ответ участника шага review или discuss по тексту запроса; `undefined` — запрос не от такого шага.
-function panelAnswer(prompt) {
-  const words = (text, prefix) => text.match(new RegExp(`${prefix}-[А-ЯЁA-Z0-9-]+`, 'g')) ?? [];
-  const analysed = prompt.includes('Прошлая попытка не прошла');
-  // Открытые пункты хода: заголовок с id и слова его блока — до следующего заголовка или подписи.
-  const items = (section) => {
-    const at = prompt.lastIndexOf(section);
-    const found = [];
-    for (const line of (at === -1 ? '' : prompt.slice(at + section.length)).split('\n')) {
-      const head = /^#{3,4} ([A-Za-z0-9_-]+\.\d+)( |$)/.exec(line);
-      if (head !== null) found.push({ id: head[1], text: line });
-      else if (line.startsWith('## ') || line.startsWith('— ')) {
-        if (line.startsWith('## ')) break;
-        found.push(undefined);
-      } else if (found.length > 0 && found.at(-1) !== undefined) found.at(-1).text += `\n${line}`;
-    }
-    return found.filter((item) => item !== undefined);
-  };
-  const round = Number(/ — раунд (\d+)/.exec(prompt)?.[1] ?? 1);
-  const marks = (text) => (text.match(/[А-ЯЁ]{2,}(?:-[А-ЯЁ]{2,})*/g) ?? []).join(' ');
-  const accepts = (text) => (text.includes('ПОТОМ-ПРИМИ') ? round >= 2 : text.includes('ПРИМИ'));
-
-  if (prompt.includes('Ты — агрегатор ревью')) {
-    if (prompt.includes('АГРЕГАТОР-ЕЩЁ') && !analysed) return { answer: { verdict: 5 } };
-    return { answer: { verdict: prompt.includes('contested — спор не разрешён') ? 'request_changes' : 'approve', notes: `находок ${words(prompt, 'НАХОДКА').length}` } };
-  }
-  if (prompt.includes('## Защита на ревью — раунд')) {
-    if (prompt.includes('СЛОМАЙ-ЗАЩИТУ')) return { fail: true };
-    const open = items(round === 1 ? '## Находки ревьюеров' : '## Ответы ревьюеров');
-    return { answer: { text: `довод защиты, раунд ${round}`, responses: open.map((item) => ({ finding: item.id, stance: accepts(item.text) ? 'accept' : 'dispute', text: `довод по ${item.id}`, evidence: null })) } };
-  }
-  if (prompt.includes('## Защита находок — раунд')) {
-    const open = items('## Открытые находки и ответ защитника').filter((item) => !item.text.includes('МОЛЧИ'));
-    return {
-      answer: {
-        text: `ответ ревьюера, раунд ${round}`,
-        responses: open.map((item) => {
-          const stance = item.text.includes('СНИМИ') ? 'withdraw' : item.text.includes('ПОНИЗЬ') ? 'revise' : 'maintain';
-          return { finding: item.id, stance, text: `ответ по ${item.id}: ${marks(item.text.split('\n')[0])}`, severity: stance === 'revise' ? 'minor' : null };
-        }),
-      },
-    };
-  }
-  if (prompt.includes('Ты — один из независимых ревьюеров')) {
-    if (prompt.includes('СОРВИСЬ')) return { fail: true };
-    if (prompt.includes('РАЗ-КРИВО') && !analysed) return { answer: { summary: 5 } };
-    return { answer: { summary: 'итог ревью', findings: words(prompt, 'НАХОДКА').map((title) => ({ severity: 'major', title, location: null, detail: 'подробность', suggestion: null })) } };
-  }
-
-  if (prompt.includes('Ты — агрегатор. Собери итоговый документ')) {
-    const agreed = !prompt.includes('contested — спор не разрешён');
-    return { answer: { title: 'итог обсуждения', agreed, unresolved: agreed ? [] : [{ decision: 'd1', reason: 'спор не разрешён' }], changed_by_aggregator: [] } };
-  }
-  if (prompt.includes('## Защита черновика — раунд')) {
-    if (prompt.includes('Автор ответил на твои возражения')) {
-      const open = items('## Твои возражения и ответ автора').filter((item) => !item.text.includes('МОЛЧИ'));
-      return { answer: { text: `ответ участника, раунд ${round}`, responses: open.map((item) => ({ finding: item.id, stance: item.text.includes('СНИМИ') ? 'withdraw' : 'maintain', text: `ответ по ${item.id}: ${marks(item.text.split('\n')[0])}` })) } };
-    }
-    const open = items(round === 1 ? '## Возражения участников' : '## Ответы участников');
-    return {
-      answer: {
-        text: `довод автора, раунд ${round}`,
-        responses: open.map((item) => {
-          const accept = accepts(item.text);
-          return { finding: item.id, stance: accept ? 'accept' : 'dispute', text: `довод по ${item.id}`, evidence: null, change: accept ? { choice: 'новый выбор', rationale: 'возражение верно' } : null };
-        }),
-      },
-    };
-  }
-  if (prompt.includes('Возражай против черновика по точкам')) {
-    const draft = prompt.slice(prompt.lastIndexOf('## Черновик автора'));
-    return {
-      answer: {
-        summary: 'итог возражений',
-        objections: [
-          ...words(draft, 'ВОЗРАЖЕНИЕ').map((title) => ({ target: 'd1', weight: 'blocking', title, breaks: 'сломается сборка', alternative: 'выбрать иначе' })),
-          ...words(draft, 'ПОЖЕЛАНИЕ').map((title) => ({ target: 'd1', weight: 'preference', title, breaks: null, alternative: null })),
-        ],
-      },
-    };
-  }
-  if (prompt.includes('Ты — автор. Своих предложений ты не подавал') || prompt.includes('## Прошлый черновик не прошёл проверку')) {
-    const fixed = prompt.includes('## Прошлый черновик не прошёл проверку');
-    const carried = [...new Set([...words(prompt, 'ВОЗРАЖЕНИЕ'), ...words(prompt, 'ПОЖЕЛАНИЕ')])].join(' ');
-    const id = prompt.includes('ЧЕРНОВИК-КРИВО') && !fixed ? 'd2' : 'd1';
-    return { answer: { summary: `черновик: ${fixed ? 'исправлен' : carried}`, decisions: [{ id, question: 'как делать', options: [{ by: 'author', summary: 'вариант автора' }], choice: 'выбор автора', rationale: 'так проще' }], diagrams: [], risks: [] } };
-  }
-  if (prompt.includes('Ты — один из участников, независимо предлагающих подход')) {
-    if (prompt.includes('СОРВИСЬ')) return { fail: true };
-    return { answer: { summary: 'суть предложения', approach: 'подход участника', decisions: [{ question: 'как делать', choice: 'просто', rationale: 'меньше сущностей' }], risks: ['риск'], diagrams: [] } };
-  }
-  return undefined;
-}

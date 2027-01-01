@@ -1,0 +1,4 @@
+{
+  "code": 2,
+  "printed": ["Секрет api-token не разрешён: провайдер keychain завершился ошибкой: секрет api-token: в связке ключей нет записи service=pairs-нет, account=учётка"]
+}

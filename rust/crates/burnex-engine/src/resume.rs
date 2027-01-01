@@ -1,10 +1,7 @@
 //! Возобновление прогона: какие шаги прошлого прогона переносятся в новый,
 //! какие исполняются заново и к какому состоянию возвращается дерево.
 //!
-//! Умеет пайплайны, где все работы идут в рабочем каталоге проекта (режим `cwd`),
-//! в репозитории git и вне его, с шагами агента, циклами и `until` у работы с общей сессией: остальное называет
-//! [`unsupported`], а продолжение оборванной сессии агента — сам план; возобновление
-//! до начала отказывает.
+//! Шаг агента, оборванный отменой, продолжает свой диалог, если дерево его работы с тех пор не тронуто.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -70,6 +67,8 @@ fn refuse<T>(message: String, hint: String) -> Result<T> {
 pub(crate) enum Decision {
     /// Шаг переносится: его запись из прошлого прогона.
     Reuse(Value),
+    /// Шаг агента, оборванный отменой, продолжает свою сессию: его запись из прошлого прогона.
+    Continue(Value),
     Rerun(String),
     Skip(String),
 }
@@ -115,6 +114,11 @@ impl Plan {
         self.steps.iter().find(|plan| plan.job == job && plan.step == step).map(|plan| &plan.decision)
     }
 
+    /// Продолжает ли работа оборванную сессию: её дерево остаётся таким, каким его оставил диалог.
+    pub(crate) fn continues(&self, job: &str) -> bool {
+        self.steps.iter().any(|plan| plan.job == job && matches!(plan.decision, Decision::Continue(_)))
+    }
+
     /// План строками, как его печатает команда.
     pub fn describe(&self) -> Vec<String> {
         let short = short_run_id(&self.source_run_id);
@@ -136,6 +140,8 @@ impl Plan {
                 format!("{job}  переиспользуется из {short}")
             } else if steps.iter().all(|plan| matches!(plan.decision, Decision::Skip(_))) {
                 format!("{job}  пропускается условием, как в прогоне {short}")
+            } else if let Some(plan) = steps.iter().find(|plan| matches!(plan.decision, Decision::Continue(_))) {
+                format!("{job}  продолжает сессию с шага {} — прогон {short}", plan.step)
             } else if steps.iter().all(|plan| matches!(plan.decision, Decision::Rerun(_))) {
                 format!("{job}  переисполняется — {}", first_rerun.map(|(_, reason)| reason.as_str()).unwrap_or_default())
             } else {
@@ -147,6 +153,7 @@ impl Plan {
                 let address = format!("{address}{}", " ".repeat(width.saturating_sub(address.chars().count())));
                 lines.push(match &plan.decision {
                     Decision::Reuse(_) => format!("  {address}  переиспользуется из {short}"),
+                    Decision::Continue(_) => format!("  {address}  продолжает сессию оборванного прогона {short}"),
                     Decision::Skip(reason) => format!("  {address}  пропускается — {reason}"),
                     Decision::Rerun(reason) => format!("  {address}  переисполняется — {reason}"),
                 });
@@ -162,53 +169,10 @@ impl Plan {
     }
 }
 
-/// Чего возобновление на Rust ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
-    let pipeline = &expanded.pipeline;
-    if let Some(what) = crate::unsupported(expanded, config) {
-        return Some(what);
-    }
-    let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));
-    for item in &pipeline.jobs {
-        // Работа с общей сессией повторяется целиком, и её until идёт с первой итерации; пошаговый перенос внутри until исполнитель не ведёт.
-        if item.until.is_some() && item.session != "shared" {
-            return job("работа объявляет until без общей сессии", item);
-        }
-    }
-    None
-}
-
-/// Оборванный шаг агента в работе с общей сессией движок продолжает в том же диалоге;
-/// исполнитель этого не умеет и такой прогон не возобновляет.
-fn interrupted_session(expanded: &ExpandedPipeline, source: &Source) -> Option<String> {
-    let records = source.status["jobs"].as_array()?;
-    expanded.pipeline.jobs.iter().filter(|job| job.session == "shared" && job.until.is_none()).find_map(|job| {
-        let record = records.iter().find(|record| record["id"].as_str() == Some(&job.id))?;
-        let interrupted = |step: &&Value| step["kind"] == "agent" && step["session"].is_string() && step["attempts"].as_array().and_then(|attempts| attempts.last()).is_some_and(|attempt| attempt["status"] == "canceled");
-        steps_of(record).iter().find(interrupted).map(|_| format!("продолжение оборванной сессии агента (работа {})", job.id))
-    })
-}
-
-/// Шаг `review` режима `defend` переисполняется, а его имплементатор перенесён из исходного
-/// прогона: защитником движок берёт форк сессии имплементатора; исполнитель форк не ведёт.
-/// Бэкенд без форка даёт свежего защитника — такой прогон возобновляется.
-fn forked_defender(expanded: &ExpandedPipeline, plan: &Plan) -> Option<String> {
-    let decision = |job: &str, step: &str| plan.steps.iter().find(|entry| entry.job == job && entry.step == step).map(|entry| &entry.decision);
-    expanded.pipeline.jobs.iter().find_map(|job| {
-        job.steps.iter().find_map(|step| {
-            let StepBody::Review { mode, implementer: Some(implementer), .. } = &step.body else { return None };
-            let author = expanded.pipeline.jobs.iter().find(|other| other.id == implementer.job)?.steps.iter().find(|candidate| candidate.common.id == implementer.step)?;
-            let forks = matches!(&author.body, StepBody::Agent { agent, .. } if matches!(agent.as_str(), "claude" | "codex"));
-            let reruns = matches!(decision(&job.id, &step.common.id), Some(Decision::Rerun(_)));
-            let reused = matches!(decision(&implementer.job, &implementer.step), Some(Decision::Reuse(_)));
-            (mode == "defend" && forks && reruns && reused).then(|| format!("защитник режима defend — форк сессии имплементатора {}.{} из исходного прогона (работа {}, шаг {})", implementer.job, implementer.step, job.id, step.common.id))
-        })
-    })
-}
-
 /// Заметка о том, на чём оборвался прошлый прогон: её получит первый переисполняемый шаг агента.
-fn previous_failure(source: &Source) -> Option<String> {
-    let job = source.status["jobs"].as_array()?.iter().find(|job| matches!(job["status"].as_str(), Some("failed" | "canceled")))?;
+/// Работа, продолжающая оборванную сессию, не упала: ей достаётся запись о прерывании.
+fn previous_failure(source: &Source, continuing: &HashSet<String>) -> Option<String> {
+    let job = source.status["jobs"].as_array()?.iter().find(|job| matches!(job["status"].as_str(), Some("failed" | "canceled")) && !job["id"].as_str().is_some_and(|id| continuing.contains(id)))?;
     let step = steps_of(job).iter().find(|step| !matches!(step["status"].as_str(), Some("success" | "skipped")))?;
     let (job_id, step_id) = (job["id"].as_str().unwrap_or_default(), step["id"].as_str().unwrap_or_default());
     let cause = step["cause"].as_str().map_or_else(String::new, |cause| format!(" ({cause})"));
@@ -217,7 +181,7 @@ fn previous_failure(source: &Source) -> Option<String> {
         lines.extend([String::new(), format!("Причина: {reason}")]);
     }
     // Проверки последней попытки: отчёт шага — одна запись либо их перечень.
-    let report = fs::read(source.dir.join("jobs").join(job_id).join("steps").join(format!("{:02}-{step_id}", step["index"].as_u64().unwrap_or(0))).join("expect.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let report = crate::review::find_step_dir(&source.dir.join("jobs").join(job_id), step_id).and_then(|dir| fs::read(dir.join("expect.json")).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let last = report.as_ref().map(|report| report.as_array().and_then(|reports| reports.last()).unwrap_or(report));
     let failed: Vec<&Value> = last.and_then(|report| report["results"].as_array()).into_iter().flatten().filter(|result| result["passed"] == false && result["hard"] == true).collect();
     if !failed.is_empty() {
@@ -442,9 +406,6 @@ impl Tree<'_> {
 pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: &Path, from: Option<&str>, engine_root: &str) -> Result<Plan> {
     let pipeline = &expanded.pipeline;
     let from = from.map(|text| From::parse(text, expanded)).transpose()?;
-    if let Some(what) = interrupted_session(expanded, source) {
-        return Err(Refusal { message: format!("Исполнитель на Rust пока не умеет: {what}"), hint: Some("Запустите пайплайн заново командой burnex run".to_string()) }.into());
-    }
     let state = std::env::temp_dir().join(format!("burnex-plan-{}", std::process::id()));
     // Вне git состояния прошлого прогона читаются из его хранилища манифестов.
     let nested = config.project.nested_repos.as_deref().unwrap_or(&[]);
@@ -460,9 +421,6 @@ pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: 
     let built = build(expanded, config, source, &tree, from.as_ref(), engine_root);
     drop(anchorer);
     let _ = fs::remove_dir_all(&state);
-    if let Some(what) = forked_defender(expanded, &built) {
-        return Err(Refusal { message: format!("Исполнитель на Rust пока не умеет: {what}"), hint: Some("Запустите пайплайн заново командой burnex run".to_string()) }.into());
-    }
     Ok(built)
 }
 
@@ -548,12 +506,13 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
                     }
                     Decision::Reuse(previous.clone())
                 }
-                // Оборванный шаг продолжил бы сессию агента; шагов агента здесь нет, поэтому он исполняется заново.
+                // Отмена — единственная причина пересчёта: диалог шага ещё можно продолжить.
+                (None, Some(previous)) if question.continues(record, tree, source) => Decision::Continue(previous.clone()),
                 (None, Some(_)) => Decision::Rerun("в прошлом прогоне шаг завершился: canceled".to_string()),
                 (reason, _) => Decision::Rerun(reason.unwrap_or_default()),
             };
             if !matches!(decision, Decision::Reuse(_)) && poisoned.is_none() {
-                poisoned = Some(format!("пересчитан {address}"));
+                poisoned = Some(format!("{} {address}", if matches!(decision, Decision::Continue(_)) { "продолжается" } else { "пересчитан" }));
             }
             steps.push(StepPlan { job: job.id.clone(), step: step.common.id.clone(), decision });
         }
@@ -569,13 +528,19 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
         if job.session != "shared" && job.attempts.max.0 <= 1.0 {
             continue;
         }
-        if !steps.iter().any(|plan| plan.job == job.id && matches!(plan.decision, Decision::Rerun(_))) {
+        let own: Vec<&Decision> = steps.iter().filter(|plan| plan.job == job.id).map(|plan| &plan.decision).collect();
+        // Продолженный диалог несёт и перенесённые шаги перед собой: такая работа остаётся как есть.
+        let whole = match own.iter().position(|decision| matches!(decision, Decision::Continue(_))) {
+            Some(at) => own[..at].iter().all(|decision| matches!(decision, Decision::Reuse(_))),
+            None => !own.iter().any(|decision| matches!(decision, Decision::Rerun(_))),
+        };
+        if whole {
             continue;
         }
         let reason = if job.session == "shared" {
             "работа объявляет session: shared — единицей повтора является работа целиком"
         } else {
-            "работа объявляет attempts.max > 1 — шаги попытки опираются на дерево предыдущих шагов этой же попытки"
+            "работа объявляет attempts.max > 1 — шаги попытки опираются на дерево предыдущих шагов этой же попытки, единицей повтора является работа целиком"
         };
         for plan in steps.iter_mut().filter(|plan| plan.job == job.id && !matches!(plan.decision, Decision::Rerun(_))) {
             plan.decision = Decision::Rerun(reason.to_string());
@@ -589,7 +554,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
             continue;
         }
         let record = source.status["loops"].as_array().and_then(|loops| loops.iter().find(|item| item["id"].as_str() == Some(&def.id)));
-        let reusable = steps.iter().filter(|plan| def.jobs.contains(&plan.job)).all(|plan| !matches!(plan.decision, Decision::Rerun(_)));
+        let reusable = steps.iter().filter(|plan| def.jobs.contains(&plan.job)).all(|plan| matches!(plan.decision, Decision::Reuse(_) | Decision::Skip(_)));
         let cause = match record {
             Some(record) if record["verdict"] == "done" && reusable => {
                 reused_loops.insert(def.id.clone(), record["iterations"].as_u64().and_then(|count| u32::try_from(count).ok()).unwrap_or(1));
@@ -605,10 +570,15 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
         }
     }
 
-    let any_reuse = steps.iter().any(|plan| matches!(plan.decision, Decision::Reuse(_)));
+    let any_reuse = steps.iter().any(|plan| matches!(plan.decision, Decision::Reuse(_) | Decision::Continue(_)));
+    // Дерево продолжаемой работы не откатывается: оно — то, что оставил диалог, и якорь перенесённого
+    // шага стёр бы написанное оборванной попыткой.
+    let continuing: HashSet<String> = steps.iter().filter(|plan| matches!(plan.decision, Decision::Continue(_))).map(|plan| plan.job.clone()).collect();
+    let kept: HashSet<String> = produced_by_job.iter().filter(|(job, _)| continuing.contains(**job)).flat_map(|(_, paths)| paths.iter().cloned()).collect();
+    let restorable_path = |path: &String| !ignored.contains(path) && !kept.contains(path);
     // Каталогу запуска — только произведённое работами, которые в нём и шли: остальное лежит в своих деревьях.
     let in_cwd = |id: &str| pipeline.jobs.iter().find(|job| job.id == id).is_none_or(|job| job.workspace.mode == "cwd");
-    let mut restorable: Vec<String> = produced.into_iter().filter(|path| !ignored.contains(path) && produced_by_job.iter().any(|(job, paths)| paths.contains(path) && in_cwd(job))).collect();
+    let mut restorable: Vec<String> = produced.into_iter().filter(|path| restorable_path(path) && produced_by_job.iter().any(|(job, paths)| paths.contains(path) && in_cwd(job))).collect();
     restorable.sort();
     let mut restore_workspace: Vec<(String, Anchor, Vec<String>)> = Vec::new();
     for job in order.iter().filter(|job| any_reuse && job.workspace.mode != "cwd") {
@@ -616,7 +586,7 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
             continue;
         }
         let Some(anchor) = last_reused_by_job.get(job.id.as_str()).and_then(|step| anchor_of(step, "tree_id")) else { continue };
-        let mut paths: Vec<String> = produced_by_job.get(job.id.as_str()).into_iter().flatten().filter(|path| !ignored.contains(*path)).cloned().collect();
+        let mut paths: Vec<String> = produced_by_job.get(job.id.as_str()).into_iter().flatten().filter(|path| restorable_path(path)).cloned().collect();
         paths.sort();
         if !paths.is_empty() {
             restore_workspace.push((job.id.clone(), anchor, paths));
@@ -627,8 +597,8 @@ fn build(expanded: &ExpandedPipeline, config: &Config, source: &Source, tree: &T
     let mut ignored_edits: Vec<String> = ignored.into_iter().collect();
     ignored_edits.sort();
     let agentic = |plan: &StepPlan| pipeline.jobs.iter().filter(|job| job.id == plan.job).flat_map(|job| &job.steps).any(|step| step.common.id == plan.step && matches!(step.body, StepBody::Agent { .. }));
-    let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan)).map(|plan| plan.job.clone());
-    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, restore_workspace, source_workspaces, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source), failure_note_job, observed, reused_loops }
+    let failure_note_job = steps.iter().find(|plan| matches!(plan.decision, Decision::Rerun(_)) && agentic(plan) && !continuing.contains(&plan.job)).map(|plan| plan.job.clone());
+    Plan { source_run_id: source.run_id.clone(), source_dir: source.dir.clone(), outputs, steps, restore, restore_workspace, source_workspaces, ignored_edits, from_scratch: !any_reuse, failure_note: previous_failure(source, &continuing), failure_note_job, observed, reused_loops }
 }
 
 /// Вопрос о шаге: переносится ли его прошлый результат.
@@ -652,6 +622,25 @@ struct Question<'a> {
 }
 
 impl Question<'_> {
+    /// Годен ли оборванный шаг к продолжению своей сессии. Работа с общей сессией, без `until`; `--from` на шаг
+    /// или выше — просьба о чистом разговоре; последнюю попытку оборвала сама отмена; каталог работы цел
+    /// и стоит на том же состоянии, на котором диалог оборвался.
+    fn continues(&self, record: Option<&Value>, tree: &Tree, source: &Source) -> bool {
+        let (StepBody::Agent { agent, .. }, Some(previous)) = (&self.step.body, self.previous) else { return false };
+        let wanted = self.from.is_none() || self.is_above;
+        let shared = self.job.session == "shared" && self.job.until.is_none();
+        let interrupted = previous["session"].is_string() && previous["attempts"].as_array().and_then(|attempts| attempts.last()).is_some_and(|attempt| attempt["status"] == "canceled");
+        if !(wanted && shared && interrupted && self.config.backends.get(agent).is_some_and(|backend| backend.sessions)) {
+            return false;
+        }
+        let Some(dir) = record.and_then(|record| record["workspace"]["path"].as_str()).map(Path::new).filter(|dir| dir.exists()) else { return false };
+        let state = std::env::temp_dir().join(format!("burnex-adopt-{}", std::process::id()));
+        let nested = self.config.project.nested_repos.as_deref().unwrap_or(&[]);
+        let current = Anchorer::of(dir, &state, Kind::parse(previous["anchor_kind"].as_str()), "adopt", tree.cwd, nested).and_then(|anchorer| anchorer.reading(&source.dir.join("anchors")).capture());
+        drop(fs::remove_dir_all(&state));
+        current.is_ok_and(|anchor| previous["tree_id"].as_str() == Some(&anchor.id))
+    }
+
     /// Причина пересчёта шага, если она есть, и чужие правки, которые `--from` оставляет без внимания.
     fn invalidation(&self, expanded: &ExpandedPipeline, tree: &Tree) -> (Option<String>, Vec<String>) {
         let reason = |text: String| (Some(text), Vec::new());

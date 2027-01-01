@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use axum::http::StatusCode;
 use burnex_document::config::resolve::has_foreign_plugins;
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
-use burnex_engine::resume::{Refusal, Source, plan, unsupported};
+use burnex_engine::resume::{Refusal, Source, plan};
+use burnex_engine::unsupported;
 use burnex_views::reader::{Paths, is_run_alive, parse_run_address};
 use serde_json::{Map, Value};
 
@@ -84,7 +85,7 @@ pub fn accept(place: &Place, runs_root: &Path, body: &[u8]) -> Result<Accepted, 
         project_root: None,
     })
     .map_err(|fault| (StatusCode::BAD_REQUEST, fault.message))?;
-    if let Some(what) = unsupported(&expanded, &resolved.config) {
+    if let Some(what) = unsupported(&expanded) {
         return Err((StatusCode::BAD_REQUEST, format!("Исполнитель на Rust пока не умеет: {what}")));
     }
     let planned = {

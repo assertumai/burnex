@@ -1,0 +1,46 @@
+version: 1
+kind: pipeline
+name: predicates-regex
+fail_fast: false
+concurrency: 1
+jobs:
+  sticky:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '/готов/y' }]
+  sticky-inside:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '/тов/y' }]
+  indices:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '/ГОТОВ/di' }]
+  sets:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ not_matches: '/[\p{L}--[а-я]]/v' }]
+  broken:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '(' }]
+  broken-flags:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ not_matches: '/a[/u' }]
+  strange:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '/a/q' }]
+  twice:
+    steps:
+      - id: say
+        run: echo готов
+        expect: [{ matches: '/a/ii' }]

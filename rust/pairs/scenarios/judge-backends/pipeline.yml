@@ -1,0 +1,53 @@
+version: 1
+kind: pipeline
+name: judge-backends
+fail_fast: false
+budget: { tokens: 1M }
+jobs:
+  each:
+    steps:
+      - id: ask
+        prompt: Судьи на всех бэкендах
+        expect:
+          - judge: ВЕРДИКТ-ДА. Codex.
+            agent: codex
+            hard: true
+          - judge: ВЕРДИКТ-НЕТ. Мягкий отказ codex.
+            agent: codex
+          - judge: ВЕРДИКТ-ДА. Cursor.
+            agent: cursor-agent
+            hard: true
+          - judge: ВЕРДИКТ-ДА. Copilot.
+            agent: copilot
+            hard: true
+          - judge: ВЕРДИКТ-ДА. Antigravity.
+            agent: antigravity
+            hard: true
+          - judge: ВЕРДИКТ-ДА. Claude при строгих правах.
+            agent: claude
+            hard: true
+  crooked:
+    steps:
+      - id: shape
+        run: [echo, вывод]
+        expect:
+          - judge: ВЕРДИКТ-КРИВОЙ. Вердикт не по схеме.
+            agent: codex
+            hard: true
+  silent:
+    steps:
+      - id: words
+        run: [echo, вывод]
+        expect:
+          - judge: Судья без блока json.
+            agent: cursor-agent
+            hard: true
+  window:
+    needs: [each, crooked, silent]
+    on: always
+    steps:
+      - id: ask
+        run: [echo, вывод]
+        expect:
+          - judge: ОКНО. Отказ бэкенда у судьи.
+            agent: codex

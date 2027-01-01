@@ -1,0 +1,7 @@
+{
+  "code": 2,
+  "status": "none",
+  "printed": ["Бэкенд cursor-agent не умеет применять effort, объявленный у шага only/ask"],
+  "events": [{"kind": "run.started"}],
+  "absent": [{"kind": "job.started"}]
+}

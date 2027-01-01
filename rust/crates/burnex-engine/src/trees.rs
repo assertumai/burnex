@@ -104,6 +104,8 @@ struct Slot {
 struct Restore {
     run_id: String,
     adopt: Option<(PathBuf, Vec<Part>)>,
+    /// Работа продолжает оборванную сессию: перенятый каталог остаётся таким, каким его оставил диалог.
+    kept: bool,
     anchor: Option<(Anchor, Vec<String>)>,
 }
 
@@ -304,7 +306,9 @@ impl RunTrees {
         // Возобновление перенимает каталог дерева у исходного прогона: в нём и установленные зависимости, и сборка.
         if let Some((run_id, (dir, parts))) = restore.as_ref().and_then(|restore| Some((&restore.run_id, restore.adopt.as_ref().filter(|(dir, parts)| adoptable(context, &job.workspace.mode, dir, parts))?))) {
             self.slots.insert(key.clone(), Slot { mode: job.workspace.mode.clone(), dir: dir.clone(), opener, seed: None, failed: None, parts: parts.clone(), adopted_from: Some(run_id.clone()) });
-            self.restore(context, &key, restore.as_ref().and_then(|restore| restore.anchor.as_ref()));
+            if !restore.as_ref().is_some_and(|restore| restore.kept) {
+                self.restore(context, &key, restore.as_ref().and_then(|restore| restore.anchor.as_ref()));
+            }
             return;
         }
         let dir = tree_dir_path(context.run_dir, job.workspace.path.as_deref(), shared, &job.id);
@@ -352,11 +356,12 @@ impl RunTrees {
             return None;
         }
         let members: Vec<&str> = context.pipeline.jobs.iter().filter(|job| tree_key(job) == key).map(|job| job.id.as_str()).collect();
-        let restores: Vec<&(String, Anchor, Vec<String>)> = plan.restore_workspace.iter().filter(|(job, ..)| members.contains(&job.as_str())).collect();
+        let continuing = members.iter().copied().find(|id| plan.continues(id));
+        let restores: Vec<&(String, Anchor, Vec<String>)> = plan.restore_workspace.iter().filter(|(job, ..)| continuing.is_none() && members.contains(&job.as_str())).collect();
         let last = restores.last();
         // Каталог берётся из записи работы, чьё состояние возобновление продолжает, а без перенесённых
         // шагов — любой работы дерева: он перенимается тоже, но приводится к исходному состоянию целиком.
-        let owner = last.map(|(job, ..)| job.as_str()).or_else(|| members.iter().copied().find(|id| plan.source_workspaces.contains_key(*id)));
+        let owner = continuing.or(last.map(|(job, ..)| job.as_str())).or_else(|| members.iter().copied().find(|id| plan.source_workspaces.contains_key(*id)));
         let adopt = owner.and_then(|id| plan.source_workspaces.get(id)).filter(|previous| previous["mode"] == context.pipeline.jobs.iter().find(|job| tree_key(job) == key).map_or("cwd", |job| &job.workspace.mode)).and_then(|previous| {
             let parts = previous["nested"].as_array().into_iter().flatten().filter_map(|part| Some((part["dir"].as_str()?.to_string(), PathBuf::from(part["repo"].as_str()?)))).collect();
             Some((PathBuf::from(previous["path"].as_str()?), parts))
@@ -370,7 +375,7 @@ impl RunTrees {
             paths.dedup();
             (anchor.clone(), paths)
         });
-        Some(Restore { run_id: plan.source_run_id.clone(), adopt, anchor })
+        Some(Restore { run_id: plan.source_run_id.clone(), adopt, kept: continuing.is_some(), anchor })
     }
 
     /// Привести каталог дерева к состоянию перед первым переисполнением: перенятый — сначала к исходному

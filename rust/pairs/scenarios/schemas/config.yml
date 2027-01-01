@@ -1,0 +1,7 @@
+version: 1
+plugins:
+  - burnex/backends/codex
+  - burnex/backends/cursor
+  - burnex/backends/copilot
+  - burnex/backends/antigravity
+defaults: { effort: low }

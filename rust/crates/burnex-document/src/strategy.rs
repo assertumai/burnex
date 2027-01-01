@@ -209,7 +209,7 @@ impl Reader<'_> {
                 };
                 let Some(path) = path else { continue };
                 if has_wildcard(path) {
-                    self.referenced.extend(glob_files(path));
+                    self.referenced.extend(glob_files(path, "/"));
                 } else {
                     self.referenced.insert(path.to_string());
                 }

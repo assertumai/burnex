@@ -32,7 +32,7 @@ fn repo() -> PathBuf {
 struct Expected {
     /// Код возврата последнего захода.
     code: i32,
-    /// Статус прогона последнего захода; без него заход обязан отказать до создания прогона.
+    /// Статус прогона последнего захода (`none` — прогон создан, но состояния не записал); без него заход обязан отказать до создания прогона.
     status: Option<String>,
     /// Код возврата первого захода у сценария с возобновлением.
     first_code: Option<i32>,
@@ -99,7 +99,7 @@ impl Stage<'_> {
         }
         copy_dir(scenario, &project);
         // Настройки средства проекту не видны.
-        for own in ["expect.json", "between.sh"] {
+        for own in ["expect.json", "between.sh", "person.sh"] {
             drop(fs::remove_file(project.join(own)));
         }
         fs::create_dir_all(project.join(".burnex")).unwrap();
@@ -112,18 +112,19 @@ impl Stage<'_> {
         fs::create_dir_all(home.join(".burnex")).unwrap();
         // Каждый бэкенд подменён подставным агентом; настройка бэкенда без его плагина ничего не меняет.
         let agents = repo().join("rust/pairs/agent");
-        // Сценарий может принести файлы каталога пользователя (`home/` → `~/.burnex`) и продолжение записи
-        // бэкенда claude в его конфигурации (`home/claude.yml`): учётные данные бэкенда объявляет только она.
-        let mut claude = String::new();
+        // Сценарий может принести файлы каталога пользователя (`home/` → `~/.burnex`) и продолжения записей
+        // бэкендов в его конфигурации (`home/<бэкенд>.yml`): учётные данные и тариф объявляет только она.
         if project.join("home").is_dir() {
             copy_dir(&project.join("home"), &home.join(".burnex"));
             fs::remove_dir_all(project.join("home")).unwrap();
-            if let Ok(text) = fs::read_to_string(home.join(".burnex/claude.yml")) {
-                claude = text;
-                fs::remove_file(home.join(".burnex/claude.yml")).unwrap();
-            }
         }
-        let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].iter().map(|name| format!("  {name}:\n    command: {}\n{}", agents.join(name).display(), if *name == "claude" { &claude } else { "" })).collect();
+        let backend = |name: &str| {
+            let own = home.join(format!(".burnex/{name}.yml"));
+            let text = fs::read_to_string(&own).unwrap_or_default();
+            drop(fs::remove_file(own));
+            format!("  {name}:\n    command: {}\n{text}", agents.join(name).display())
+        };
+        let backends: String = ["claude", "codex", "cursor-agent", "copilot", "antigravity"].map(backend).concat();
         fs::write(home.join(".burnex/config.yml"), format!("version: 1\nbackends:\n{backends}")).unwrap();
         // Сценарий с файлом `git` идёт в репозитории: проект фиксируется первым коммитом.
         // Подкаталог с таким же файлом — вложенный репозиторий: он фиксируется раньше объемлющего. Время коммитов
@@ -147,8 +148,10 @@ impl Stage<'_> {
     }
 
     /// Окружение пустое и одинаковое: события журнала зависят от переменных процесса.
+    /// Первым в PATH стоит каталог подставных программ: настоящую связку ключей сценарии не трогают.
     fn clean(&self, command: &mut Command) {
-        command.current_dir(&self.project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", &self.home).env("LANG", "C.UTF-8");
+        let path = std::env::join_paths(std::iter::once(repo().join("rust/pairs/bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+        command.current_dir(&self.project).env_clear().env("PATH", path).env("HOME", &self.home).env("LANG", "C.UTF-8");
     }
 
     /// Позвать исполнителя. `cancel_on` — чего дождаться, прежде чем послать SIGTERM.
@@ -157,6 +160,19 @@ impl Stage<'_> {
         command.args(&self.executor.argv[1..]).args(args);
         self.clean(&mut command);
         command.envs(self.executor.env.iter().map(|(name, value)| (*name, value)));
+        // Человек, отвечающий идущему прогону: скрипт идёт рядом с командой, каталог прогонов — в RUNS.
+        let mut person = self.scenario.join("person.sh").exists().then(|| {
+            let mut script = Command::new("/bin/sh");
+            script.arg("-e").arg(self.scenario.join("person.sh"));
+            self.clean(&mut script);
+            script.env("RUNS", self.home.join(".burnex/runs")).stdout(Stdio::null()).spawn().unwrap()
+        });
+        if let Some(person) = &mut person {
+            let output = command.output().unwrap();
+            drop(person.kill());
+            drop(person.wait());
+            return output;
+        }
         let Some(trigger) = cancel_on else { return command.output().unwrap() };
         let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let started = Instant::now();
@@ -211,8 +227,15 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
     let mut words = vec!["run".to_string(), "pipeline.yml".to_string()];
     words.extend(lines(stage.setting("args")));
     let mut output = stage.call(&words, stage.setting("cancel-on").as_deref());
-    let mut run = stage.runs().into_iter().next();
+    // Решение `restart` заводит второй прогон той же командой: последний — тот, что возобновил другой.
+    let mut run = stage.runs().into_iter().max_by_key(|dir| fs::read_to_string(dir.join("run.json")).is_ok_and(|text| text.contains("\"resumed_from\"")));
     let mut source = None;
+    if let Some(chained) = stage.runs().into_iter().find(|dir| run.as_ref() != Some(dir)) {
+        let norm = Normalizer::new(&stage, run.as_deref(), Some(&chained));
+        collect(&chained, &chained, "first/", &norm, &mut snapshot);
+        ungroup(scenario, "first/", &mut snapshot);
+        source = Some(chained);
+    }
     // Сценарий с файлом `resume` возобновляется (строки файла — аргументы команды). Перед возобновлением
     // в доме появляется файл `second`: по нему шаг сценария отличает второй заход от первого.
     if let Some(resume) = stage.setting("resume") {
@@ -269,7 +292,8 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
         (None, Some(_)) => remarks.push(format!("прогона нет:\n{printed}")),
         (Some(run), Some(status)) => {
             let read = |name: &str| -> Value { serde_json::from_str(&fs::read_to_string(run.join(name)).unwrap_or_default()).unwrap_or_default() };
-            if read("status.json")["status"] != status.as_str() {
+            // `none` — прогон брошен предстартовым отказом: состояния он не записал.
+            if read("status.json")["status"].as_str().unwrap_or("none") != status {
                 remarks.push(format!("статус прогона {}, ожидался {status}:\n{printed}", read("status.json")["status"]));
             }
             // Сценарий, который молча ушёл другому исполнителю, сравнивался бы сам с собой.
@@ -578,6 +602,8 @@ fn collect(run_dir: &Path, dir: &Path, prefix: &str, norm: &Normalizer, snapshot
         let content = fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&content);
         let journal = !is_user_data(&relative);
+        // Имя файла решения — хеш от момента вопроса: сверяется содержимое.
+        let relative = if relative.contains("decisions/") { format!("{prefix}decisions/<wait>.json") } else { relative };
         let value = if name.ends_with(".json") {
             // Файл выхода пишет скрипт сценария: негодный JSON сверяется как текст.
             serde_json::from_str(&text).map_or_else(

@@ -1,0 +1,25 @@
+version: 1
+kind: pipeline
+name: resume-continue
+jobs:
+  prepare:
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > made.txt']
+  chat:
+    needs: [prepare]
+    context: [{ text: Контекст работы }]
+    steps:
+      - id: one
+        prompt: Вопрос один ПИШИ-one.txt
+      - id: two
+        prompt: Вопрос два ПОТОК ПИШИ-two.txt ГОТОВ-ЖДИ
+        attempts: { max: 2 }
+        expect: [{ cmd: 'test -f "$HOME/second"' }]
+      - id: three
+        prompt: Вопрос три
+  after:
+    needs: [chat]
+    steps:
+      - id: last
+        prompt: Вопрос после
