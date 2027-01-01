@@ -8,7 +8,10 @@
  * длинного значения к более короткому: значение, содержащее другое, иначе
  * оставляло бы хвост.
  *
- * Не маскируются производные формы значения (base64, URL-кодирование, части)
+ * Значение с кавычкой или обратной чертой узнаётся и в том виде, в каком его
+ * печатает JSON: потоки агентов — это строки JSON.
+ *
+ * Не маскируются прочие производные формы значения (base64, URL-кодирование, части)
  * — это граница метода, она названа в `docs/pipeline-format.md`.
  */
 
@@ -23,14 +26,20 @@ export interface Masker {
   mask(text: string): string;
   /** То же во всех строках произвольного JSON-значения, включая ключи объектов. */
   maskValue<T>(value: T): T;
+  /**
+   * То же, но лишь в тексте причин и подробностей (`reason`, `detail`): остальное
+   * в документе — данные прогона, их правка исказила бы возобновление.
+   */
+  maskReasons<T>(value: T): T;
 }
 
 export function createMasker(values: Iterable<string>): Masker {
-  const ordered = [...new Set(values)].filter((value) => value !== '').sort((a, b) => b.length - a.length);
+  const forms = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
+  const ordered = [...new Set(forms)].filter((value) => value !== '').sort((a, b) => b.length - a.length);
   const maxLength = ordered[0]?.length ?? 0;
 
   if (ordered.length === 0) {
-    return { active: false, maxLength: 0, mask: (text) => text, maskValue: (value) => value };
+    return { active: false, maxLength: 0, mask: (text) => text, maskValue: (value) => value, maskReasons: (value) => value };
   }
 
   const mask = (text: string): string => {
@@ -52,7 +61,18 @@ export function createMasker(values: Iterable<string>): Masker {
     return value;
   };
 
-  return { active: true, maxLength, mask, maskValue };
+  const maskReasons = <T>(value: T): T => {
+    if (Array.isArray(value)) return value.map((item) => maskReasons(item)) as T;
+    if (typeof value !== 'object' || value === null) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        (key === 'reason' || key === 'detail') && typeof item === 'string' ? mask(item) : maskReasons(item),
+      ]),
+    ) as T;
+  };
+
+  return { active: true, maxLength, mask, maskValue, maskReasons };
 }
 
 /** Маскировщик без значений: журнал, созданный без секретов, пишет всё как есть. */

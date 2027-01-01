@@ -1,0 +1,16 @@
+version: 2
+kind: package
+name: helper
+description: Проверки, агент, источник секретов и подписка на события — для тестов
+package_version: 0.1.0
+kernel: ^0.2
+wasm: helper.wasm
+permissions:
+  events: [probe/done]
+  programs: [sh]
+commands:
+  heard: Что пришло последним событием
+parts:
+  checks: { short: Вывод шага не длиннее params.max знаков }
+  agents: { echo: Повторить запрос }
+  secrets: { vault: Значение из имени записи }

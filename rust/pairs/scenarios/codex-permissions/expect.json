@@ -1,0 +1,7 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "job.finished", "job": "only", "status": "success"}
+  ]
+}

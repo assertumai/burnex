@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { isBurnexError, BurnexError } from '../../kernel/errors.js';
 import { findPackageRoot } from '../pipeline/domain/package-schema.js';
 import { describeSchemaFailure } from '../../kernel/schema-failure.js';
+import { screenWorks } from '../packages/composition.js';
 import { buildPackageIndex, resourceLayers, type PackageResourcePath } from '../packages/index.js';
 import {
   isReservedPath,
@@ -77,6 +78,7 @@ const RouteTargetSchema = z.union([
   z.object({ screen: z.string().min(1) }).strict(),
   z.object({ widget: z.string().min(1) }).strict(),
   z.object({ dashboard: z.string().min(1) }).strict(),
+  z.object({ package_screen: z.string().min(1) }).strict(),
 ]);
 
 export const RouteRowSchema = z
@@ -244,6 +246,7 @@ function mergeRows(layers: readonly LayerFile[]): readonly MergedRow[] {
 function toRouteTarget(raw: NonNullable<RouteRowDocument['target']>): RouteTarget {
   if ('screen' in raw) return { kind: 'screen', id: raw.screen };
   if ('widget' in raw) return { kind: 'widget', id: raw.widget };
+  if ('package_screen' in raw) return { kind: 'package_screen', id: raw.package_screen };
   return { kind: 'dashboard', id: raw.dashboard };
 }
 
@@ -482,6 +485,10 @@ export function buildRouteTable(options: RouteBuildOptions): RouteBuildResult {
   const disabled: DisabledRouteEntry[] = [];
 
   for (const row of merged) {
+    // Экран отключённого пакета: ни адреса, ни пункта меню, даже если слой пользователя их правил.
+    const target = row.fields.target?.value;
+    if (target !== undefined && 'screen' in target && !screenWorks(target.screen, homeBurnexDir)) continue;
+
     const enabledField = row.fields.enabled;
     if (enabledField !== undefined && !enabledField.value) {
       // Отключённая строка не проверяется на путь, цель и конфликты: её нет в

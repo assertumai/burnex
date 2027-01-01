@@ -293,6 +293,17 @@ export function widgetModuleHref(projectKey: string, id: string, version: string
   return `/widgets/${encodeURIComponent(projectKey)}/${encodeURIComponent(id)}.js?v=${encodeURIComponent(version)}`;
 }
 
+/** Модуль экрана пакета — под тем же префиксом, с именем пакета в адресе. */
+export function packageScreenHref(projectKey: string, name: string, id: string, version: string): string {
+  const path = [projectKey, name, id].map(encodeURIComponent).join('/');
+  return `/widgets/${path}.js?v=${encodeURIComponent(version)}`;
+}
+
+/** Страница изолированной рамки для модуля: тот же адрес с `.html`. */
+export function widgetFrameHref(moduleHref: string): string {
+  return moduleHref.replace('.js?v=', '.html?v=');
+}
+
 /**
  * Адрес под `/plugins/` — браузерная половина плагина домашнего слоя
  * (design.md изменения `hot-swap-preserves-data`, Решение 8, 13), тем же

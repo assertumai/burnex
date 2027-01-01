@@ -1,0 +1,11 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {"kind": "expect.failed", "job": "sleeps", "step": "ask", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "sleeps", "step": "ask", "class": "rate_limit"},
+    {"kind": "budget.waiting", "job": "sleeps", "step": "ask", "dimension": "rate_limit"},
+    {"kind": "job.finished", "job": "sleeps", "status": "canceled"},
+    {"kind": "job.finished", "job": "never", "status": "canceled"}
+  ]
+}

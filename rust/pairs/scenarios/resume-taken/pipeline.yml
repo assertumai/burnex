@@ -1,0 +1,15 @@
+version: 1
+kind: pipeline
+name: resume-taken
+workspace: { mode: worktree }
+jobs:
+  prep:
+    steps:
+      - id: hello
+        run: [echo, начало]
+  build:
+    needs: [prep]
+    steps:
+      # Каталог первого прогона занят другим идущим продолжением: его незаконченная правка обязана уцелеть.
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second" && cat "$HOME/taken/foreign.txt" && test ! -e foreign.txt']

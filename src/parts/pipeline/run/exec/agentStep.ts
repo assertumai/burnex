@@ -14,7 +14,9 @@ import {
   messagePrefix,
   sumUsage,
   withCallCost,
+  withTurnTokens,
   type McpServerStatus,
+  type TokenCounters,
 } from '../../backend/types.js';
 import { structuredFromText, withSchemaSection } from '../../backend/textSchema.js';
 import type { AgentStep, McpServers } from '../../document/model.js';
@@ -66,11 +68,16 @@ export interface SessionRegistry {
   noteCost(sessionId: string, totalUsd: number): void;
   /** Последняя известная нарастающая цена сессии, если она известна. */
   costOf(sessionId: string): number | undefined;
+  /** Запомнить счётчики токенов сессии на конец вызова, как их сообщил бэкенд с итогом по ходу или нити. */
+  noteTokens(sessionId: string, total: TokenCounters): void;
+  /** Последние известные счётчики токенов сессии, если они известны. */
+  tokensOf(sessionId: string): TokenCounters | undefined;
 }
 
 export function createSessionRegistry(): SessionRegistry {
   const started = new Map<string, string>();
   const costs = new Map<string, number>();
+  const tokens = new Map<string, TokenCounters>();
   return {
     acquire(alias) {
       const existing = started.get(alias);
@@ -93,6 +100,12 @@ export function createSessionRegistry(): SessionRegistry {
     },
     costOf(sessionId) {
       return costs.get(sessionId);
+    },
+    noteTokens(sessionId, total) {
+      tokens.set(sessionId, total);
+    },
+    tokensOf(sessionId) {
+      return tokens.get(sessionId);
     },
   };
 }
@@ -163,6 +176,8 @@ export interface AgentStepOptions {
     plan: AttemptPlan,
   ) => readonly PredicateResult[] | Promise<readonly PredicateResult[]>;
   readonly canContinue?: (attempt: number) => boolean;
+  /** Отменён ли прогон: отказ, пришедший на отмену, говорит о ней, а не о шаге. */
+  readonly canceled?: () => boolean;
 }
 
 export interface AgentAttemptOutcome {
@@ -387,8 +402,25 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
         return withCallCost(patch, before);
       };
 
-      const recordUsageDelta = (delta: Partial<Usage> | undefined, messageId: string | undefined): void => {
-        if (delta === undefined || (messageId !== undefined && seenUsageMessageIds.has(messageId))) return;
+      // Бэкенд с итогом по ходу или нити (Codex): продолженная нить сообщает
+      // сумму с начала диалога, и расход вызова — её прирост (`withTurnTokens`).
+      const turnTokens = (patch: Partial<Usage>): Partial<Usage> => {
+        const scope = patch.pricing?.input_scope;
+        const owner = sessionId ?? session.id;
+        if ((scope !== 'turn' && scope !== 'thread_or_turn') || !adapter.capabilities.sessions || owner === undefined) return patch;
+        const before = options.sessions.tokensOf(owner);
+        options.sessions.noteTokens(owner, {
+          tokens_in: patch.tokens_in ?? null,
+          tokens_out: patch.tokens_out ?? null,
+          cache_read: patch.cache_read ?? null,
+          cache_write: patch.cache_write ?? null,
+        });
+        return withTurnTokens(patch, before);
+      };
+
+      const recordUsageDelta = (raw: Partial<Usage> | undefined, messageId: string | undefined): void => {
+        if (raw === undefined || (messageId !== undefined && seenUsageMessageIds.has(messageId))) return;
+        const delta = turnTokens(raw);
         if (messageId !== undefined) seenUsageMessageIds.add(messageId);
         // Пик — величина этого одного сообщения, а не накопленного расхода:
         // считается до слияния с пустой базой, иначе sumUsage увидел бы его
@@ -527,7 +559,7 @@ export async function executeAgentStep(options: AgentStepOptions): Promise<Agent
       previousFailure = passed ? undefined : describeFailure(results, process_);
 
       const status: StatusValue =
-        process_.outcome === 'canceled' ? 'canceled' : passed ? 'success' : 'failed';
+        passed ? 'success' : process_.outcome === 'canceled' || options.canceled?.() === true ? 'canceled' : 'failed';
 
       const record: AttemptRecord = {
         attempt: plan.attempt,

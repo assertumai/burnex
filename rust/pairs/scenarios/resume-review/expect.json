@@ -1,0 +1,18 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "review.participant.finished", "job": "check", "step": "look", "status": "success"},
+    {"kind": "discuss.phase", "job": "check", "step": "talk"},
+    {"kind": "discuss.participant.finished", "job": "check", "step": "talk", "status": "success"},
+    {"kind": "discuss.message", "job": "check", "step": "talk"},
+    {"kind": "discuss.settled", "job": "check", "step": "talk", "status": "contested"},
+    {"kind": "discuss.finished", "job": "check", "step": "talk"},
+    {"kind": "review.defender", "job": "check", "step": "again"},
+    {"kind": "review.message", "job": "check", "step": "again"},
+    {"kind": "review.settled", "job": "check", "step": "again", "status": "contested"},
+    {"kind": "review.defense.finished", "job": "check", "step": "again"},
+    {"kind": "job.finished", "job": "check", "status": "success"}
+  ]
+}

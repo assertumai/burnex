@@ -53,6 +53,14 @@ const MERGE_KINDS: ReadonlySet<string> = new Set<LaneMergeKind>([
 
 const MERGE_FILE = /^merge-(.+)\.json$/;
 
+/**
+ * Дорожка сведена этим или прежним обходом. `already_merged` писали прежние
+ * версии поверх записи `merged`, поэтому и он закрывает повторное наложение.
+ */
+export function isMergedRecord(record: LaneMergeRecord | undefined): record is LaneMergeRecord {
+  return record?.kind === 'merged' || record?.kind === 'already_merged';
+}
+
 function mergePath(runDir: string, lane: string): string {
   return join(runDir, `merge-${lane}.json`);
 }

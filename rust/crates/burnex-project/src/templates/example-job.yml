@@ -1,0 +1,8 @@
+version: 1
+kind: job
+
+steps:
+  - id: hello
+    run: [echo, "привет из отдельного файла работы"]
+    expect:
+      - exit_code: 0

@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: parallel
+concurrency: 3
+fail_fast: false
+jobs:
+  a:
+    steps:
+      - id: work
+        run: [sh, -c, 'sleep 0.6; echo a > a.txt']
+  b:
+    steps:
+      - id: work
+        run: [sh, -c, 'sleep 0.2; echo b > b.txt']
+  c:
+    steps:
+      - id: work
+        run: [sh, -c, 'sleep 0.4; exit 1']
+  join:
+    needs: [a, b]
+    steps:
+      - id: see
+        run: [sh, -c, 'ls *.txt | sort | tr "\n" " "']

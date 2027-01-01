@@ -4,7 +4,8 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findPackageRoot } from '../../kernel/packageRoot.js';
-import { buildPackageIndex, lookupInPackages, resourceLayers, type PackageResourcePath } from '../packages/index.js';
+import { isInstalledPackage } from '../packages/composition.js';
+import { buildPackageIndex, lookupInPackages, resourceLayers, type PackageResourcePath, type ResourceKind } from '../packages/index.js';
 
 import { shownProjects } from './projects.js';
 import { isSafeSegment } from './routes.js';
@@ -62,6 +63,13 @@ export interface WidgetSourceOptions {
 export interface WidgetSource {
   readonly layer: 'project' | 'home';
   readonly package?: string;
+  /** Пакет из внешнего источника: его код страница не исполняет, а показывает в изолированной рамке. */
+  readonly foreign?: true;
+}
+
+/** Чей файл: `resourceDir` — каталог `widgets/` или `screens/` пакета. */
+function packageSource(layer: 'project' | 'home', name: string, resourceDir: string): WidgetSource {
+  return { layer, package: name, ...(isInstalledPackage(dirname(resourceDir)) ? { foreign: true as const } : {}) };
 }
 
 interface WidgetPackageLayer {
@@ -70,11 +78,11 @@ interface WidgetPackageLayer {
 }
 
 /** Слои пакетов виджетов в порядке поиска: пакеты проекта, затем пакеты home. Свободный каталог home у виджетов не читается. */
-function widgetLayers(projectPath: string, options: WidgetSourceOptions): readonly WidgetPackageLayer[] {
+function widgetLayers(projectPath: string, options: WidgetSourceOptions, kind: ResourceKind = 'widgets'): readonly WidgetPackageLayer[] {
   const homeBurnexDir = homeRoot(options.home ?? homedir());
   const index = buildPackageIndex({ projectRoot: projectPath, globalPath: join(homeBurnexDir, 'config.yml') });
   const layers: WidgetPackageLayer[] = [];
-  for (const layer of resourceLayers(index, 'widgets', { projectRoot: projectPath, homeBurnexDir })) {
+  for (const layer of resourceLayers(index, kind, { projectRoot: projectPath, homeBurnexDir })) {
     if (layer.source === 'project-packages') layers.push({ layer: 'project', packages: layer.packages });
     if (layer.source === 'home-packages') layers.push({ layer: 'home', packages: layer.packages });
   }
@@ -160,9 +168,21 @@ export function locateWidget(projectPath: string, id: string, options: WidgetSou
     }
     const widgetsDir = layer.packages.find((entry) => entry.package === found.package)?.path;
     const real = widgetsDir === undefined ? undefined : contained(widgetsDir, found.path);
-    return real === undefined
+    return real === undefined || widgetsDir === undefined
       ? { kind: 'missing' }
-      : { kind: 'found', file: real, source: { layer: layer.layer, package: found.package } };
+      : { kind: 'found', file: real, source: packageSource(layer.layer, found.package, widgetsDir) };
+  }
+  return { kind: 'missing' };
+}
+
+/** Экран пакета `<пакет>/screens/<id>.tsx`. Имя пакета стоит в адресе, поэтому конфликта имён у экранов нет. */
+export function locatePackageScreen(projectPath: string, name: string, id: string, options: WidgetSourceOptions = {}): WidgetLocation {
+  if (!isSafeSegment(id)) return { kind: 'missing' };
+  for (const layer of widgetLayers(projectPath, options, 'screens')) {
+    const found = layer.packages.find((entry) => entry.package === name);
+    if (found === undefined) continue;
+    const real = contained(found.path, join(found.path, `${id}${WIDGET_EXTENSION}`));
+    return real === undefined ? { kind: 'missing' } : { kind: 'found', file: real, source: packageSource(layer.layer, name, found.path) };
   }
   return { kind: 'missing' };
 }
@@ -210,9 +230,18 @@ export interface WidgetView {
   readonly deprecated?: WidgetDeprecation;
 }
 
+/** Экран пакета: страница целиком, открывается маршрутом с целью `package_screen: <пакет>/<id>`. */
+export interface PackageScreenView {
+  readonly id: string;
+  readonly version: string;
+  readonly source: WidgetSource & { readonly package: string };
+}
+
 export interface ProjectWidgetsView {
   readonly projectKey: string;
   readonly widgets: readonly WidgetView[];
+  /** Экраны пакетов; поля нет, когда их нет. */
+  readonly screens?: readonly PackageScreenView[];
 }
 
 export interface WidgetsOverview {
@@ -273,6 +302,20 @@ export function projectWidgetVersions(
   return locatedWidgets(projectPath, options).map(({ view }) => view);
 }
 
+/** Экраны действующих пакетов проекта и дома, той же дешёвой ценой: один `stat` на файл. */
+export function packageScreens(projectPath: string, options: WidgetSourceOptions = {}): readonly PackageScreenView[] {
+  return widgetLayers(projectPath, options, 'screens').flatMap((layer) =>
+    layer.packages.flatMap((entry) =>
+      listWidgetIdsIn(entry.path).flatMap((id) => {
+        const located = locatePackageScreen(projectPath, entry.package, id, options);
+        const fingerprint = located.kind === 'found' ? widgetFingerprint(located.file) : undefined;
+        if (located.kind !== 'found' || fingerprint === undefined) return [];
+        return [{ id, version: fingerprintVersion(fingerprint), source: { ...located.source, package: entry.package } }];
+      }),
+    ),
+  );
+}
+
 /** Виджеты слоёв с найденным файлом: версия и источник каждого, плюс записи конфликтов. */
 function locatedWidgets(
   projectPath: string,
@@ -318,7 +361,12 @@ export function buildWidgets(runsRoot: string, options: WidgetSourceOptions = {}
   const projects: ProjectWidgetsView[] = [];
   for (const project of shownProjects(runsRoot)) {
     if (project.path === undefined || !existsSync(project.path)) continue;
-    projects.push({ projectKey: project.key, widgets: buildProjectWidgets(project.path, options) });
+    const screens = packageScreens(project.path, options);
+    projects.push({
+      projectKey: project.key,
+      widgets: buildProjectWidgets(project.path, options),
+      ...(screens.length === 0 ? {} : { screens }),
+    });
   }
   return { projects, generatedAt: new Date().toISOString() };
 }

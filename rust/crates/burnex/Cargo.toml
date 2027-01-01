@@ -1,0 +1,38 @@
+[package]
+name = "burnex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+burnex-backlog = { path = "../burnex-backlog" }
+burnex-base = { path = "../burnex-base" }
+burnex-canvas = { path = "../burnex-canvas" }
+burnex-document = { path = "../burnex-document" }
+burnex-engine = { path = "../burnex-engine" }
+burnex-journal = { path = "../burnex-journal" }
+burnex-kernel = { path = "../burnex-kernel" }
+burnex-lanes = { path = "../burnex-lanes" }
+burnex-knowledge = { path = "../burnex-knowledge" }
+burnex-manifest = { path = "../burnex-manifest" }
+burnex-marketplace = { path = "../burnex-marketplace" }
+burnex-project = { path = "../burnex-project" }
+burnex-runcmd = { path = "../burnex-runcmd" }
+burnex-sandbox = { path = "../burnex-sandbox" }
+burnex-server = { path = "../burnex-server" }
+burnex-shellviews = { path = "../burnex-shellviews" }
+burnex-views = { path = "../burnex-views" }
+libc = "0.2"
+regress = "0.12.0"
+rpassword.workspace = true
+serde.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+yaml_serde.workspace = true

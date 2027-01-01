@@ -1,0 +1,82 @@
+version: 1
+kind: pipeline
+name: scripts
+fail_fast: false
+jobs:
+  plan:
+    output: {}
+    steps:
+      - id: pick
+        run: 'echo "{\"slug\": \"alpha\", \"count\": 2, \"item\": {\"name\": \"первый\"}}"'
+        output_schema: ./schemas/pick.json
+  build:
+    needs: [plan]
+    output:
+      from: make
+    steps:
+      - id: make
+        script: make.sh
+        args: ['--slug', '${jobs.plan.output.slug}']
+        input:
+          item: '${jobs.plan.output.item}'
+          note: 'чинить ${jobs.plan.output.slug}'
+          count: '${jobs.plan.output.count}'
+        output_schema: ./schemas/made.json
+      - id: quiet
+        script: quiet.sh
+      - id: where
+        run: 'echo "${run.workspace}" > /dev/null; echo "черновики: $(basename ${run.scratch})"'
+  reuse:
+    needs: [build]
+    steps:
+      - id: hello
+        uses: greet
+        with:
+          who: '${jobs.build.output.slug}'
+  broken:
+    steps:
+      - id: no-file
+        script: writes-nothing.sh
+        output_schema: ./schemas/made.json
+        attempts: { max: 2 }
+      - id: never
+        run: echo never
+  bad-json:
+    steps:
+      - id: garbage
+        script: garbage.sh
+  wrong-shape:
+    steps:
+      - id: shape
+        script: shape.sh
+        output_schema: ./schemas/made.json
+  not-json:
+    steps:
+      - id: text
+        run: echo hello
+        output_schema: ./schemas/pick.json
+  wrong-pattern:
+    steps:
+      - id: verdict
+        run: 'echo "{\"verdict\": \"rejected\", \"why\": null}"'
+        output_schema: ./schemas/verdict.json
+        expect: [{ schema: ./schemas/verdict.json }]
+  late-missing:
+    needs: [broken]
+    on: always
+    steps:
+      - id: asks
+        run: [echo, '${jobs.broken.output.slug}']
+  report:
+    needs: [plan, build]
+    steps:
+      - id: tell
+        agent: claude
+        prompt: 'Опиши ${jobs.plan.output.slug} и ${jobs.build.output.made}'
+  report-one:
+    needs: [plan, build]
+    context_upstream: [build]
+    steps:
+      - id: tell
+        agent: claude
+        prompt: 'Только сборка'

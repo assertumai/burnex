@@ -1,0 +1,2 @@
+    credentials:
+      ANTHROPIC_API_KEY: { provider: keychain, service: pairs-ключ, account: учётка }

@@ -1,0 +1,54 @@
+version: 1
+kind: pipeline
+name: shadow
+secrets:
+  token: { provider: env-file, file: vault.env }
+env:
+  WHO: все
+  MODE: обычный
+jobs:
+  build:
+    steps:
+      - id: make
+        run: 'echo собрано > built.txt'
+        external: false
+  deploy:
+    needs: [build]
+    outputs: [address]
+    env:
+      JOB_LEVEL: работа
+    steps:
+      # Исполнившись, шаг уронил бы прогон: проверка его выхода насухо не идёт.
+      - id: push
+        run: 'echo отправлено > pushed.txt; exit 3'
+        external: true
+        secrets: [token]
+        env: { STEP_LEVEL: шаг }
+        expect:
+          - matches: никогда
+      - id: words
+        run: [sh, -c, 'echo слова > words.txt']
+        external: true
+      - id: shelled
+        run: 'echo оболочка > shelled.txt'
+        shell: [bash, -c]
+        external: true
+      - id: script
+        script: ./send.sh
+        external: true
+        input: { to: мир, secret: "значение выдуманный-токен-сценария" }
+      - id: notify
+        uses: notify
+        with: { who: "${env.JOB_LEVEL}" }
+        external: true
+      - id: ask
+        agent: claude
+        model: haiku
+        prompt: "Сообщи ${env.JOB_LEVEL}: выдуманный-токен-сценария"
+        external: true
+  after:
+    needs: [deploy]
+    steps:
+      - id: check
+        run: 'test -f built.txt && ! ls pushed.txt words.txt shelled.txt sent.txt'
+        external: false

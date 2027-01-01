@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "step.reused", "job": "claude", "step": "write"},
+    {"kind": "job.finished", "job": "look-claude", "status": "success"},
+    {"kind": "step.reused", "job": "codex", "step": "write"},
+    {"kind": "job.finished", "job": "look-codex", "status": "success"},
+    {"kind": "step.reused", "job": "cursor", "step": "write"},
+    {"kind": "job.finished", "job": "look-cursor", "status": "success"}
+  ]
+}

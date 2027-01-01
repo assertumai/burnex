@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "review.participant.finished", "job": "check", "step": "look", "status": "success"},
+    {"kind": "expect.failed", "job": "check", "step": "look", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "check", "step": "look", "predicate": "schema"},
+    {"kind": "job.finished", "job": "check", "status": "success"},
+    {"kind": "job.finished", "job": "report", "status": "success"}
+  ]
+}

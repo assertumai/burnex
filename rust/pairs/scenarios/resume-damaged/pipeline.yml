@@ -1,0 +1,18 @@
+version: 1
+kind: pipeline
+name: resume-damaged
+jobs:
+  # Человек переписал произведённый файл между заходами: его правка не теряется молча.
+  kept:
+    session: per_step
+    steps:
+      - id: make
+        run: [sh, -c, 'echo kept > kept.txt']
+  changed:
+    needs: [kept]
+    session: per_step
+    steps:
+      - id: say
+        run: [echo, до правки]
+      - id: gate
+        run: [sh, -c, 'cat note.txt; test -f "$HOME/second"']

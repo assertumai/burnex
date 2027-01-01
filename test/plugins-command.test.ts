@@ -123,7 +123,7 @@ describe('plugin-tree: burnex plugins печатает дерево со сло�
     assert.equal(lines[6], '    сервисы запрошены: predicates (разрешён)');
     assert.equal(
       lines[7],
-      '    вклады: predicates: exit_code, file_exists, schema, matches, not_matches, changed_only, knowledge_valid, cmd, script, judge',
+      '    вклады: predicates: exit_code, file_exists, schema, matches, not_matches, changed_only, knowledge_valid, cmd, script, check, judge',
     );
     assert.match(lines[8] ?? '', /^4\s+step-run\s+встроенный\s+burnex:step-run\s+действует$/);
     assert.equal(lines[9], '    сервисы запрошены: steps (разрешён)');
@@ -526,7 +526,7 @@ describe('plugin-introspection: --json печатает ту же модель �
       | { contributions: Record<string, readonly string[]> }
       | undefined;
     assert.ok(predicatesRow !== undefined, 'строка predicates видна в машинном выводе');
-    assert.ok((predicatesRow?.contributions.predicates?.length ?? 0) === 10);
+    assert.ok((predicatesRow?.contributions.predicates?.length ?? 0) === 11);
     assert.deepEqual(payload.own.attribution, { available: true });
 
     const providerRow = payload.own.rows.find((row) => row.use === './plugins/provider.mjs') as

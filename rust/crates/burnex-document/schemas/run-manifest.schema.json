@@ -1,0 +1,290 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "properties": {
+  "run_id": {
+   "type": "string"
+  },
+  "pipeline": {
+   "type": "string"
+  },
+  "pipeline_file": {
+   "type": "string"
+  },
+  "pipeline_address": {
+   "type": "string"
+  },
+  "lock_hash": {
+   "type": "string"
+  },
+  "project_root": {
+   "type": "string"
+  },
+  "workspace": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "scope": {
+     "type": "string",
+     "enum": [
+      "run",
+      "job"
+     ]
+    },
+    "trees": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "additionalProperties": false
+  },
+  "anchor_kind": {
+   "type": "string",
+   "enum": [
+    "git",
+    "manifest",
+    "composite"
+   ]
+  },
+  "nested_repos": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "source_commits": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "plugins": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "package": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "source"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "resumed_from": {
+   "type": "string"
+  },
+  "inputs": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "number"
+     },
+     {
+      "type": "boolean"
+     }
+    ]
+   }
+  },
+  "env_overrides": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "mode": {
+   "type": "string",
+   "const": "shadow"
+  },
+  "agent_override": {
+   "type": "string"
+  },
+  "trigger": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "const": "schedule"
+    },
+    "entry": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "cron": {
+     "type": "string"
+    },
+    "timezone": {
+     "type": "string"
+    },
+    "moment": {
+     "type": "string"
+    },
+    "catchup": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "kind",
+    "entry",
+    "cron",
+    "moment",
+    "catchup"
+   ],
+   "additionalProperties": false
+  },
+  "git": {
+   "type": "object",
+   "properties": {
+    "head": {
+     "type": "string"
+    },
+    "dirty_hash": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "backends": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "command"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "started_at": {
+   "type": "string"
+  },
+  "finished_at": {
+   "type": "string"
+  },
+  "status": {
+   "type": "string",
+   "enum": [
+    "pending",
+    "running",
+    "success",
+    "failed",
+    "skipped",
+    "canceled",
+    "budget_exceeded"
+   ]
+  },
+  "exit_code": {
+   "type": "number"
+  },
+  "pid": {
+   "type": "number"
+  },
+  "format": {
+   "type": "integer",
+   "exclusiveMinimum": 0,
+   "maximum": 9007199254740991
+  },
+  "engine": {
+   "type": "object",
+   "properties": {
+    "root": {
+     "type": "string"
+    },
+    "entry": {
+     "type": "string"
+    },
+    "pinned": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "root",
+    "entry",
+    "pinned"
+   ],
+   "additionalProperties": false
+  },
+  "executor": {
+   "type": "string",
+   "enum": [
+    "node",
+    "rust"
+   ]
+  },
+  "owner": {
+   "type": "object",
+   "properties": {
+    "instance": {
+     "type": "string"
+    },
+    "expires_at": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "instance",
+    "expires_at"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "required": [
+  "run_id",
+  "pipeline",
+  "pipeline_file",
+  "lock_hash",
+  "project_root",
+  "workspace",
+  "inputs",
+  "git",
+  "backends",
+  "started_at"
+ ],
+ "additionalProperties": false
+}

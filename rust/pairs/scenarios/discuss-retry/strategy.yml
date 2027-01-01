@@ -1,0 +1,11 @@
+version: 1
+kind: discussion-strategy
+name: strategy
+participants:
+  - id: alpha
+    agent: claude
+author:
+  agent: claude
+  prompt: ЧЕРНОВИК-КРИВО
+aggregator:
+  agent: claude

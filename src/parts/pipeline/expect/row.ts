@@ -1,5 +1,6 @@
 import {
   CHANGED_ONLY_PREDICATE,
+  CHECK_PREDICATE,
   CMD_PREDICATE,
   EXIT_CODE_PREDICATE,
   FILE_EXISTS_PREDICATE,
@@ -13,12 +14,12 @@ import {
 import { partRow } from '../services.js';
 
 /**
- * Строка встроенного слоя: все десять встроенных предикатов
+ * Строка встроенного слоя: все одиннадцать встроенных предикатов
  * (`builtin-predicates-as-row`, design.md, Решение 1) — одна строка на весь
  * набор, а не по строке на предикат: отдельная строка имела бы смысл только
  * вместе с отдельным вкладом, а модель `Predicate` и `switch` вычисления
- * (`expect/evaluate.ts`) остаются размеченным объединением на десять
- * типизированных ветвей, не на десять приведений `unknown`. Внутренняя форма
+ * (`expect/evaluate.ts`) остаются размеченным объединением
+ * типизированных ветвей, не приведений `unknown`. Внутренняя форма
  * разбора (`native.test`/`native.parse`) остаётся в `src/parts/pipeline/document/expand.ts` —
  * её физический переезд в этот каталог ничем не обусловлен этим пунктом
  * (design.md, Non-Goals).
@@ -46,6 +47,7 @@ export const row = partRow('predicates', ['predicates'], (ctx) => {
     KNOWLEDGE_VALID_PREDICATE,
     CMD_PREDICATE,
     SCRIPT_PREDICATE,
+    CHECK_PREDICATE,
     JUDGE_PREDICATE,
   ]) {
     ctx.predicates.register(form.name, form);

@@ -1,0 +1,31 @@
+version: 1
+kind: pipeline
+name: live-files
+fail_fast: false
+workspace:
+  mode: worktree
+  source: commit
+  preserve_local_changes: true
+  live_files:
+    - { path: ledger.json, writeback: always, commit_on_success: false }
+    - { path: notes.txt, writeback: always, commit_on_success: false }
+    - { path: fresh/made.txt, writeback: always, commit_on_success: false }
+jobs:
+  measure:
+    steps:
+      - id: read
+        run: [sh, -c, 'cat ledger.json notes.txt']
+      - id: write
+        run: [sh, -c, 'printf "{\"rows\": 2}\n" > ledger.json; mkdir -p fresh; echo новое > fresh/made.txt']
+  later:
+    needs: [measure]
+    workspace: { tree: own }
+    steps:
+      - id: see
+        run: [sh, -c, 'cat ledger.json; cat fresh/made.txt']
+  clash:
+    needs: [later]
+    workspace: { tree: own }
+    steps:
+      - id: both
+        run: [sh, -c, 'echo из-работы > notes.txt; echo со-стороны > "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/notes.txt"']

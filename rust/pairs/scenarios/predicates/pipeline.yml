@@ -1,0 +1,59 @@
+version: 1
+kind: pipeline
+name: predicates
+fail_fast: false
+skip_exit_code: 78
+jobs:
+  checks:
+    steps:
+      - id: declared-code
+        run: [sh, -c, 'exit 3']
+        expect:
+          - exit_code: 3
+      - id: command-passes
+        run: echo data > made.txt
+        expect:
+          - cmd: test -f made.txt
+      - id: command-fails
+        run: echo ready
+        expect:
+          - cmd: 'echo "нет файла"; echo "подробность" >&2; exit 4'
+          - cmd: 'true'
+      - id: unreachable
+        run: echo never
+  skips:
+    steps:
+      - id: skipped-by-code
+        run: [sh, -c, 'echo "нечего делать"; exit 78']
+      - id: not-run
+        run: echo never
+  own-code:
+    steps:
+      - id: own-skip-code
+        run: [sh, -c, 'exit 5']
+        skip_exit_code: 5
+  wrong-code:
+    steps:
+      - id: expected-three
+        run: 'true'
+        expect:
+          - exit_code: 3
+  long-output:
+    steps:
+      - id: end-out-of-sight
+        run: "head -c 1000100 /dev/zero | tr '\\0' x; echo; echo конец"
+        expect:
+          - not_matches: конец
+          - matches: вывод обрезан
+          - matches: конец
+  after-skip:
+    needs: [skips]
+    steps:
+      - id: never
+        run: echo never
+  after:
+    needs: [checks]
+    on: always
+    steps:
+      - id: missing-program
+        run: [burnex-no-such-program-here]

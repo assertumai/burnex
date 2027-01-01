@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: resume-agent
+jobs:
+  talk:
+    session: per_step
+    steps:
+      - id: ask
+        prompt: Первый вопрос
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']
+      - id: again
+        prompt: Второй вопрос
+  chat:
+    needs: [talk]
+    steps:
+      - id: one
+        prompt: Вопрос один
+      - id: two
+        prompt: Вопрос два

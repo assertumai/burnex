@@ -1,0 +1,14 @@
+version: 1
+kind: pipeline
+name: resume-observed-search
+jobs:
+  notes:
+    steps:
+      # Поиск по всему дереву областью входов не служит: любая правка заставляет искать заново.
+      - id: ask
+        prompt: ПОТОК ОБРАЗЕЦ
+  gate:
+    needs: [notes]
+    steps:
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']

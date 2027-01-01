@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: review-retry
+fail_fast: false
+jobs:
+  check:
+    output: { from: look }
+    steps:
+      - id: look
+        review: ./strategy.yml
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+        attempts:
+          max: 2
+          escalation:
+            - include_failure: true
+  once:
+    needs: [check]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        prompt: Проведи ревью без повтора.
+        output_schema: ./schemas/verdict.json

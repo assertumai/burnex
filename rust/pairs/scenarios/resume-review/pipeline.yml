@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: resume-review
+jobs:
+  check:
+    steps:
+      - id: look
+        review: ./strategy.yml
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']
+      - id: talk
+        discuss: ./discussion.yml
+        prompt: Обсудите подход. ВОЗРАЖЕНИЕ-СПОР.
+        output_schema: ./schemas/plan.json
+      - id: again
+        review: ./defend.yml
+        prompt: Проведи ревью ещё раз.
+        output_schema: ./schemas/verdict.json

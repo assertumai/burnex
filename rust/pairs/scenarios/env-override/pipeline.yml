@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: env-override
+env:
+  WHO: все
+  MODE: обычный
+  KEPT: как объявлено
+jobs:
+  greet:
+    env:
+      MODE: работа главнее
+    steps:
+      - id: say
+        run: [sh, -c, 'echo "$WHO / $MODE / $KEPT"']
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']
+  after:
+    needs: [greet]
+    steps:
+      - id: say
+        run: [sh, -c, 'echo "$WHO / $MODE / $KEPT"']

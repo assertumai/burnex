@@ -5,7 +5,9 @@ import { enginePackageRoot } from '../../pipeline/document/packagePaths.js';
 import { daemonEntryPath, readManifestQuietly } from '../../install/entry.js';
 import { installManifestPath } from '../../install/manifest.js';
 import { resolveConfig } from '../../pipeline/config/resolve.js';
-import { ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
+import { BurnexError, ExitCode, type ExitCodeValue } from '../../../kernel/errors.js';
+import { homeRoot } from '../../../kernel/dirs.js';
+import { shippedInactive } from '../../packages/composition.js';
 import {
   daemonPaths,
   describeDaemon,
@@ -44,11 +46,21 @@ export async function runUpCommand(
 ): Promise<ExitCodeValue> {
   // Отказ вне macOS раньше чтения конфигурации: причина не зависит от неё.
   if (args.flags.install === true) requireMacos(host, '--install');
+  if (args.flags.port !== undefined && args.flags.foreground !== true) {
+    throw new Error('--port работает только вместе с --foreground: порт демона задаёт ui.port конфигурации');
+  }
 
   // Перенос ~/.stepcast → ~/.burnex делают команды, трогающие домашний каталог
   // намеренно (`up`, `update`, install.sh), а не каждое чтение путей.
   const migrated = migrateHomeRoot(host.home);
   if (migrated !== undefined) write(`домашний каталог ${migrated.from} переименован в ${migrated.to}; на прежнем месте оставлена ссылка для установленного релиза`);
+
+  // Отдельный процесс сервера (`--foreground`) не отказывает: его держит автозапуск
+  // или передний сервер, а на запросы отключённых пакетов он отвечает отказом сам.
+  if (args.flags.foreground !== true) {
+    const inactive = shippedInactive('interface', homeRoot(host.home)) ?? shippedInactive('pipelines', homeRoot(host.home));
+    if (inactive !== undefined) throw new BurnexError(`Витрина не поднята: ${inactive}`);
+  }
 
   const { config } = resolveConfig({ cwd });
   if (hasLegacyCabinet(cwd)) {
@@ -62,7 +74,12 @@ export async function runUpCommand(
     manifest: readManifestQuietly(installManifestPath(process.env, host.home)),
     fallback: binPath(),
   });
-  const port = config.ui.port;
+  // Передний сервер на Rust держит порт витрины сам и поднимает этот сервер
+  // позади себя на свободном порту (docs/rust-decisions.md, этап П5).
+  const port = args.flags.port === undefined ? config.ui.port : Number(args.flags.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`--port: нужен номер порта от 0 до 65535, получено «${String(args.flags.port)}»`);
+  }
 
   if (args.flags.foreground === true) {
     let server;
@@ -134,6 +151,10 @@ export const row = commandRow({
       install: {
         kind: 'boolean',
         description: 'поставить демон на автозапуск через launchd (только macOS)',
+      },
+      port: {
+        kind: 'string',
+        description: 'порт вместо ui.port конфигурации; только вместе с --foreground',
       },
     },
   },

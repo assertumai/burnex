@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+getrandom = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+rpassword = "7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+signal-hook = { version = "0.3", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "sync", "time", "io-util", "signal"] }
+wasmtime = "52"
+wasmtime-wasi = "52"
+yaml_serde = "0.10.7"
+
+[profile.release]
+strip = true

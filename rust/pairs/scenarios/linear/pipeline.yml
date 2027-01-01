@@ -1,0 +1,15 @@
+version: 1
+kind: pipeline
+name: linear
+jobs:
+  build:
+    steps:
+      - id: compile
+        run: echo compiled
+      - id: pack
+        run: echo packed > artifact.txt
+  check:
+    needs: [build]
+    steps:
+      - id: verify
+        run: test -f artifact.txt

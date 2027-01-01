@@ -147,6 +147,7 @@ describe('published-schema: печать встроенного дерева', (
       'judge',
       'exit_code',
       'script',
+      'check',
       'cmd',
       'matches',
       'knowledge_valid',

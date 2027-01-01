@@ -1,0 +1,13 @@
+version: 1
+kind: pipeline
+name: knowledge-none
+jobs:
+  loop:
+    until:
+      check:
+        - knowledge_valid: true
+        - file_exists: done.txt
+      max_iterations: 2
+    steps:
+      - id: write
+        run: "if [ -f half ]; then touch done.txt; else touch half; fi"

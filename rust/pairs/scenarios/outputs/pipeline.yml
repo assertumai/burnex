@@ -1,0 +1,14 @@
+version: 1
+kind: pipeline
+name: outputs
+jobs:
+  build:
+    outputs: [rev, label]
+    steps:
+      - id: publish
+        run: [sh, -c, 'printf "rev=abc123\nlabel=первый выпуск\n" >> "$BURNEX_JOB_OUTPUTS"']
+  deploy:
+    needs: [build]
+    steps:
+      - id: ship
+        run: [sh, -c, 'echo "rev=$NEEDS_BUILD_rev label=$NEEDS_BUILD_label"']

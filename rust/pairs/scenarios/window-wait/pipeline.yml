@@ -1,0 +1,44 @@
+version: 1
+kind: pipeline
+name: window-wait
+fail_fast: false
+budget:
+  tokens: 1M
+  on_exceed: wait
+jobs:
+  # Бэкенд отказал упором в окно и назвал момент сброса: шаг пережидает и исполняется заново.
+  refused-once:
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ЛИМИТ-РАЗ. Ответь после сброса окна.
+      - id: after
+        run: [echo, после ожидания]
+  # Прогон сам измерил перейдённую долю окна: сон до сброса и переисполнение шага.
+  share-once:
+    needs: [refused-once]
+    budget:
+      rate_limit_pct: 10
+      on_exceed: wait
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ДОЛЯ-РАЗ ПОСЛЕ. Доля окна перейдена один раз.
+        expect:
+          - matches: принято
+  # В окно упёрся судья командного шага: шаг целиком исполняется заново.
+  judge-once:
+    needs: [share-once]
+    steps:
+      - id: run
+        run: [echo, вывод]
+        expect:
+          - judge: ВЕРДИКТ-ДА. ЛИМИТ-РАЗ. Вывод говорит «вывод».
+            hard: true
+  # Предел ожидания на прогон исчерпан: новый сон в него не укладывается, ожидание вырождается в остановку.
+  exhausted:
+    needs: [judge-once]
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ЛИМИТ-ВСЕГДА. Окно не откроется.

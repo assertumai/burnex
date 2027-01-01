@@ -1,0 +1,9342 @@
+[
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "unknown": 1
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ unknown",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected record, received undefined",
+    "at": "jobs",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {}
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {}
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": []
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected record, received array",
+    "at": "jobs",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 2,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected 1",
+    "at": "version",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": "1",
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected 1",
+    "at": "version",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected \"pipeline\"",
+    "at": "kind",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": 5,
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received number",
+    "at": "name",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "Имя с пробелом",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "Имя с пробелом",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "text",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid option: expected one of \"string\"|\"bool\"|\"int\"",
+    "at": "inputs.change.type",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true,
+     "extra": 1
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ extra",
+    "at": "inputs.change",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "x": {
+     "type": "bool",
+     "default": false
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     },
+     "x": {
+      "type": "bool",
+      "default": false
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "x": {
+     "type": "number",
+     "default": 3
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid option: expected one of \"string\"|\"bool\"|\"int\"",
+    "at": "inputs.x.type",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": []
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Too small: expected array to have >=1 items",
+    "at": "jobs.build.steps",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {},
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received undefined",
+    "at": "jobs.build.uses",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received undefined",
+    "at": "jobs.build.steps.0.id",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "Плохой id",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "Плохой id",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}",
+       "run": "echo"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ run",
+    "at": "jobs.build.steps.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received undefined",
+    "at": "jobs.build.steps.0.prompt",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}",
+       "unknown": true
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ unknown",
+    "at": "jobs.build.steps.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": "zero"
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": "zero"
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "nothing": 1
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ nothing",
+    "at": "jobs.build.steps.1.expect.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "changed_only": [
+          "src/**"
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "changed_only": [
+           "src/**"
+          ]
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": [],
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": []
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": [
+        ""
+       ],
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": [
+         ""
+        ]
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": 5,
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received number",
+    "at": "jobs.build.steps.1.run",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "timeout": "5m"
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "timeout": "5m",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "timeout": 300
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "timeout": 300,
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "attempts": 0
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received number",
+    "at": "jobs.build.steps.1.attempts",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "attempts": 3
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received number",
+    "at": "jobs.build.steps.1.attempts",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": "build",
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected \"all\"",
+    "at": "jobs.ship.needs",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": "all",
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": "all",
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      1
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received number",
+    "at": "jobs.ship.needs.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": true,
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received boolean",
+    "at": "jobs.ship.if",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ],
+     "outputs": [
+      "sha",
+      "branch"
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "outputs": [
+       "sha",
+       "branch"
+      ],
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ],
+     "outputs": [
+      "1bad"
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "outputs": [
+       "1bad"
+      ],
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ],
+     "lane": "a"
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "lane": "a",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    },
+    "Bad Name": {
+     "steps": [
+      {
+       "id": "x",
+       "run": "true"
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     },
+     "Bad Name": {
+      "steps": [
+       {
+        "id": "x",
+        "run": "true"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    },
+    "reuse": {
+     "uses": "./jobs/review.yml",
+     "with": {
+      "change": "${inputs.change}"
+     }
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     },
+     "reuse": {
+      "uses": "./jobs/review.yml",
+      "with": {
+       "change": "${inputs.change}"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    },
+    "reuse": {
+     "uses": "./jobs/review.yml",
+     "steps": [
+      {
+       "id": "x",
+       "run": "true"
+      }
+     ]
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ steps",
+    "at": "jobs.reuse",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "workspace": {
+    "mode": "worktree"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "workspace": {
+     "mode": "worktree"
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "workspace": {
+    "mode": "somewhere"
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid option: expected one of \"cwd\"|\"worktree\"|\"copy\"",
+    "at": "workspace.mode",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "env": {
+    "NODE_ENV": "test"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "env": {
+     "NODE_ENV": "test"
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "env": {
+    "BURNEX_X": "1"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "env": {
+     "BURNEX_X": "1"
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "env": {
+    "bad-name": "1"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "env": {
+     "bad-name": "1"
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "env_deny": [
+    "AWS_*"
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "env_deny": [
+     "AWS_*"
+    ],
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "env_deny": "AWS_*"
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected array, received string",
+    "at": "env_deny",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "budget": {
+    "tokens": "2M",
+    "cost": 5
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "budget": {
+     "tokens": "2M",
+     "cost": 5
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "budget": {
+    "tokens": -1
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "budget": {
+     "tokens": -1
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "budget": {
+    "unknown": 1
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ unknown",
+    "at": "budget",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "concurrency": 2
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "concurrency": 2,
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "concurrency": 0
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "concurrency": 0,
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "concurrency": 1.5
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "concurrency": 1.5,
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "fail_fast": false
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "fail_fast": false,
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "fail_fast": "no"
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected boolean, received string",
+    "at": "fail_fast",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "triggers": {
+    "schedule": [
+     {
+      "cron": "0 9 * * 1-5",
+      "timezone": "Europe/Berlin"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "triggers": {
+     "schedule": [
+      {
+       "cron": "0 9 * * 1-5",
+       "timezone": "Europe/Berlin"
+      }
+     ]
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "triggers": {
+    "schedule": []
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "triggers": {
+     "schedule": []
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "triggers": {
+    "schedule": [
+     {
+      "timezone": "UTC"
+     }
+    ]
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "triggers": {
+     "schedule": [
+      {
+       "timezone": "UTC"
+      }
+     ]
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "loops": {
+    "fix": {
+     "jobs": [
+      "build",
+      "ship"
+     ],
+     "max_iterations": 3
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    },
+    "loops": {
+     "fix": {
+      "jobs": [
+       "build",
+       "ship"
+      ],
+      "max_iterations": 3
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "loops": {
+    "fix": {
+     "jobs": [
+      "build"
+     ]
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    },
+    "loops": {
+     "fix": {
+      "jobs": [
+       "build"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "agent": "codex"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "agent": "codex",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "model_tier": "deep"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "model_tier": "deep",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "model_tier": "Deep"
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores",
+    "at": "model_tier",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "model_tier": "${inputs.tier}"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "model_tier": "${inputs.tier}",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "effort": "high"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "effort": "high",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "effort": " "
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Too small: expected string to have >=1 characters",
+    "at": "effort",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "context": [
+    {
+     "path": "docs/a.md"
+    }
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "context": [
+     {
+      "path": "docs/a.md"
+     }
+    ],
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "context": [
+    {
+     "text": "заметка"
+    }
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "context": [
+     {
+      "text": "заметка"
+     }
+    ],
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "context": [
+    {}
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected string, received undefined",
+    "at": "context.0.path",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "token": {
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Секрет token не называет провайдера",
+    "at": "secrets.token.provider",
+    "hint": "Например, provider: env-file; доступные провайдеры показывает burnex plugins",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "shell": "bash"
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected array, received string",
+    "at": "shell",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "skip_exit_code": 78
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "skip_exit_code": 78,
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "skip_exit_code": "x"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "skip_exit_code": "x",
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "mcp": {
+    "servers": {}
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected array, received undefined",
+    "at": "mcp.servers.command",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "project": {
+    "check": "npm run check"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "project": {
+     "check": "npm run check"
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": null,
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received null",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": "строка",
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received string",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": [],
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received array",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": 5,
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received number",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "secrets": {
+     "api": {
+      "provider": "env-file",
+      "env": "API_TOKEN"
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "secrets": [
+         "api"
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   },
+   "project": {
+    "proposals": "queue"
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Режим доставки правки кабинета объявляет только конфигурация репозитория",
+    "at": "project.proposals",
+    "hint": "Перенесите значение в .burnex/config.yml — документ пайплайна его не принимает",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   },
+   "project": {
+    "check": "npm test",
+    "proposals": "direct"
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Режим доставки правки кабинета объявляет только конфигурация репозитория",
+    "at": "project.proposals",
+    "hint": "Перенесите значение в .burnex/config.yml — документ пайплайна его не принимает",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": []
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ secrets — словарь секретов по имени",
+    "at": "secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": "api"
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ secrets — словарь секретов по имени",
+    "at": "secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "Bad Name": {
+     "provider": "env-file"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Имя секрета Bad Name не соответствует шаблону ^[a-z][a-z0-9_-]{0,63}$",
+    "at": "secrets.Bad Name",
+    "hint": "Имя секрета — строчные латинские буквы, цифры, дефис и подчёркивание, начиная с буквы",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {}
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Секрет api не называет провайдера",
+    "at": "secrets.api.provider",
+    "hint": "Например, provider: env-file; доступные провайдеры показывает burnex plugins",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": ""
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Секрет api не называет провайдера",
+    "at": "secrets.api.provider",
+    "hint": "Например, provider: env-file; доступные провайдеры показывает burnex plugins",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": "env-file"
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Секрет api не называет провайдера",
+    "at": "secrets.api.provider",
+    "hint": "Например, provider: env-file; доступные провайдеры показывает burnex plugins",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "bad-name"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "env секрета api — не имя переменной окружения",
+    "at": "secrets.api.env",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": 5
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "env секрета api — не имя переменной окружения",
+    "at": "secrets.api.env",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "BURNEX_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "env секрета api начинается с BURNEX_ или STEPCAST_: префикс принадлежит движку",
+    "at": "secrets.api.env",
+    "hint": "Выберите другое имя переменной: движок не даёт переопределять свои BURNEX_* и их прежние имена STEPCAST_*",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "STEPCAST_X"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "env секрета api начинается с BURNEX_ или STEPCAST_: префикс принадлежит движку",
+    "at": "secrets.api.env",
+    "hint": "Выберите другое имя переменной: движок не даёт переопределять свои BURNEX_* и их прежние имена STEPCAST_*",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "vault",
+     "path": "kv/api",
+     "extra": {
+      "any": 1
+     }
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "secrets": {
+     "api": {
+      "provider": "vault",
+      "path": "kv/api",
+      "extra": {
+       "any": 1
+      }
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "secrets": [
+         "api"
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}",
+       "secrets": [
+        "api"
+       ]
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "jobs.build.steps.0.secrets",
+    "hint": "Секрет нужен командному шагу: вынесите обращение к сервису в шаг run или script",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "judge": "Всё ли хорошо?",
+         "secrets": [
+          "api"
+         ]
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "jobs.build.steps.1.expect.0.secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0,
+         "secrets": [
+          "api"
+         ]
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ secrets",
+    "at": "jobs.build.steps.1.expect.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ],
+     "secrets": {
+      "api": {
+       "provider": "env-file"
+      }
+     }
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ secrets недопустим на уровне работы: секреты объявляются только пайплайном",
+    "at": "jobs.build.secrets",
+    "hint": "Объявите секрет верхним ключом secrets: в документе пайплайна, а в шаге назовите его списком secrets: [имя]",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ],
+     "until": {
+      "check": [
+       {
+        "judge": "Готово?",
+        "secrets": [
+         "api"
+        ]
+       }
+      ]
+     }
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "jobs.build.until.check.0.secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "missing"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "secrets": {
+     "api": {
+      "provider": "env-file",
+      "env": "API_TOKEN"
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "secrets": [
+         "missing"
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": "api"
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected array, received string",
+    "at": "jobs.build.steps.1.secrets",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "Bad"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: имя секрета должно соответствовать ^[a-z][a-z0-9_-]{0,63}$",
+    "at": "jobs.build.steps.1.secrets.0",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "  npm test  ",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "secrets": {
+     "api": {
+      "provider": "env-file",
+      "env": "API_TOKEN"
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "secrets": [
+         "api"
+        ],
+        "run": "  npm test  "
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "push",
+        "run": [
+         "git",
+         "push"
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ],
+       "uses": "my-step"
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "push",
+       "run": [
+        "git",
+        "push"
+       ]
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ uses",
+    "at": "jobs.build.steps.1",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "reuse",
+       "uses": "my-step",
+       "with": {
+        "a": 1
+       }
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "pipeline",
+    "name": "demo",
+    "inputs": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "secrets": {
+     "api": {
+      "provider": "env-file",
+      "env": "API_TOKEN"
+     }
+    },
+    "jobs": {
+     "build": {
+      "steps": [
+       {
+        "id": "code",
+        "prompt": "Сделай ${inputs.change}"
+       },
+       {
+        "id": "test",
+        "expect": [
+         {
+          "exit_code": 0
+         }
+        ],
+        "secrets": [
+         "api"
+        ],
+        "run": "npm test"
+       }
+      ]
+     },
+     "ship": {
+      "needs": [
+       "build"
+      ],
+      "if": "not inputs.skip",
+      "steps": [
+       {
+        "id": "reuse",
+        "uses": "my-step",
+        "with": {
+         "a": 1
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "reuse",
+       "uses": "./my-step"
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: uses называет переиспользуемый шаг по имени, а не путь к файлу — для файла по пути есть шаг script",
+    "at": "jobs.ship.steps.0.uses",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "reuse",
+       "uses": "author/my-step"
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: uses пока не поддерживает форму автор/имя — назовите один сегмент имени шага",
+    "at": "jobs.ship.steps.0.uses",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "pipeline",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "name": "demo",
+   "inputs": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "jobs": {
+    "build": {
+     "steps": [
+      {
+       "id": "code",
+       "prompt": "Сделай ${inputs.change}"
+      },
+      {
+       "id": "test",
+       "run": "npm test",
+       "expect": [
+        {
+         "exit_code": 0
+        }
+       ],
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    },
+    "ship": {
+     "needs": [
+      "build"
+     ],
+     "if": "not inputs.skip",
+     "steps": [
+      {
+       "id": "reuse",
+       "uses": "My_Step"
+      }
+     ]
+    }
+   },
+   "secrets": {
+    "api": {
+     "provider": "env-file",
+     "env": "API_TOKEN"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: uses: имя шага — один сегмент из строчных латинских букв, цифр и дефисов",
+    "at": "jobs.ship.steps.0.uses",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "needs": [
+    "build"
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ needs недопустим внутри файла работы",
+    "at": "needs",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "if": "true"
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ if недопустим внутри файла работы",
+    "at": "if",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "with": {}
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ with недопустим внутри файла работы",
+    "at": "with",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "triggers": {}
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ triggers недопустим внутри файла работы",
+    "at": "triggers",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "lane": "a"
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ lane недопустим внутри файла работы",
+    "at": "lane",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "display": {}
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ display недопустим внутри файла работы",
+    "at": "display",
+    "hint": "Зависимости и условия описываются на месте подключения работы в пайплайне",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "secrets": {
+    "api": {
+     "provider": "env-file"
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Ключ secrets недопустим на уровне работы: секреты объявляются только пайплайном",
+    "at": "secrets",
+    "hint": "Объявите секрет верхним ключом secrets: в документе пайплайна, а в шаге назовите его списком secrets: [имя]",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}",
+     "secrets": [
+      "api"
+     ]
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "steps.0.secrets",
+    "hint": "Секрет нужен командному шагу: вынесите обращение к сервису в шаг run или script",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test",
+     "secrets": [
+      "api"
+     ]
+    }
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "secrets": [
+       "api"
+      ],
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test",
+     "expect": [
+      {
+       "judge": "Ок?",
+       "secrets": [
+        "api"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "steps.1.expect.0.secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "until": {
+    "check": [
+     {
+      "judge": "Готово?",
+      "secrets": [
+       "api"
+      ]
+     }
+    ]
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Агенту секрет не передаётся: ключ secrets есть только у командных шагов и шагов плагинных видов",
+    "at": "until.check.0.secrets",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "pipeline",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected \"job\"",
+    "at": "kind",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": []
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Too small: expected array to have >=1 items",
+    "at": "steps",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected array, received undefined",
+    "at": "steps",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "text",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ]
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid option: expected one of \"string\"|\"bool\"|\"int\"",
+    "at": "params.change.type",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "unknown": 1
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ unknown",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "jobs": {}
+  },
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: неизвестный ключ jobs",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "name": "job-name"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "name": "job-name",
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "description": "Что делает работа"
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "description": "Что делает работа",
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "outputs": [
+    "sha"
+   ]
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "outputs": [
+     "sha"
+    ],
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "workspace": {
+    "mode": "worktree"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "workspace": {
+     "mode": "worktree"
+    },
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": {
+   "version": 1,
+   "kind": "job",
+   "params": {
+    "change": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "steps": [
+    {
+     "id": "code",
+     "prompt": "Сделай ${params.change}"
+    },
+    {
+     "id": "test",
+     "run": "npm test"
+    }
+   ],
+   "env": {
+    "A": "b"
+   }
+  },
+  "expected": {
+   "ok": {
+    "version": 1,
+    "kind": "job",
+    "params": {
+     "change": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "env": {
+     "A": "b"
+    },
+    "steps": [
+     {
+      "id": "code",
+      "prompt": "Сделай ${params.change}"
+     },
+     {
+      "id": "test",
+      "run": "npm test"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": null,
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received null",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ },
+ {
+  "kind": "job",
+  "document": "x",
+  "expected": {
+   "error": {
+    "message": "Документ не соответствует схеме: Invalid input: expected object, received string",
+    "hint": "Сверьтесь с docs/pipeline-format.md",
+    "file": "/work/file.yml"
+   }
+  }
+ }
+]

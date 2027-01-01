@@ -1,0 +1,11 @@
+version: 1
+kind: pipeline
+name: job-retries-plain
+fail_fast: false
+jobs:
+  # Вне git состояние дерева не восстановить: повтор работы не начинается.
+  flaky:
+    attempts: { max: 3 }
+    steps:
+      - id: once
+        run: [sh, -c, 'test -f "$BURNEX_RUN_DIR/seen" || { touch "$BURNEX_RUN_DIR/seen"; exit 1; }']

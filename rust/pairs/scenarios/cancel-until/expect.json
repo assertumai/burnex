@@ -1,0 +1,9 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {"kind": "iteration.finished", "job": "loop", "iteration": 1, "passed": false},
+    {"kind": "job.finished", "job": "loop", "status": "canceled"}
+  ],
+  "absent": [{"kind": "iteration.started", "iteration": 2}]
+}

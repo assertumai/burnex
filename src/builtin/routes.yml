@@ -55,6 +55,19 @@ routes:
     target: { screen: screen-scrum }
     nav: { order: 50, group: work, icon: square-kanban }
 
+  # Холст: бесконечная доска человека и агентов (docs/canvas.md). Экран пакета
+  # `canvas`: отключён пакет — нет ни адресов, ни пункта меню.
+  # Адрес доски стоит первым: ссылка берёт первый маршрут, принимающий параметры,
+  # а список принимает любые.
+  - id: screen-canvas-board
+    path: /canvas/:projectKey/:board
+    target: { screen: screen-canvas }
+
+  - id: screen-canvas
+    path: /canvas
+    target: { screen: screen-canvas }
+    nav: { order: 60, group: work, icon: shapes }
+
   - id: screen-usage
     path: /usage/:period?
     target: { screen: screen-usage }
@@ -103,6 +116,13 @@ routes:
     path: /secrets
     target: { screen: screen-secrets }
     nav: { order: 30, group: workspace, icon: key-round }
+
+  # Подключения пакетов к внешним сервисам. Данные отдаёт ядро на Rust через
+  # передний сервер (docs/rust-decisions.md, этап П5).
+  - id: screen-connections
+    path: /connections
+    target: { screen: screen-connections }
+    nav: { order: 40, group: workspace, icon: link }
 
   # Реестр проектов витрины: остальные экраны показывают только добавленные
   # сюда проекты (`src/parts/ui/projects.ts`).

@@ -1,0 +1,11 @@
+version: 1
+kind: step
+name: comment
+description: Оставить комментарий к задаче Jira. Код шага лежит в компоненте пакета и работает в песочнице.
+wasm: true
+params:
+  type: object
+  properties:
+    key: { type: string, description: Ключ задачи }
+    text: { type: string, description: Текст комментария }
+  required: [key, text]

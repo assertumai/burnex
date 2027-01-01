@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "workspace.seeded", "job": "left"},
+    {"kind": "workspace.seeded", "job": "right"},
+    {"kind": "job.finished", "job": "base", "status": "success"},
+    {"kind": "workspace.seeded", "job": "merge"},
+    {"kind": "job.finished", "job": "left", "status": "success"},
+    {"kind": "job.finished", "job": "right", "status": "success"},
+    {"kind": "job.finished", "job": "merge", "status": "success"},
+    {"kind": "job.finished", "job": "alone", "status": "success"},
+    {"kind": "job.finished", "job": "inplace", "status": "success"}
+  ]
+}

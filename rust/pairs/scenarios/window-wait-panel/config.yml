@@ -1,0 +1,4 @@
+version: 1
+defaults:
+  max_wait: 10s
+limits: { concurrency: 1 }

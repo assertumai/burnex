@@ -1,0 +1,11 @@
+version: 1
+kind: review-strategy
+name: strategy
+reviewers:
+  - id: alpha
+    agent: claude
+    focus: НАХОДКА-ПЕРВАЯ
+  - id: beta
+    agent: claude
+aggregator:
+  agent: claude

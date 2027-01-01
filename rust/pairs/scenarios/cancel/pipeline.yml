@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: cancel
+jobs:
+  first:
+    steps:
+      - id: quick
+        run: echo started
+      - id: slow
+        run: [sh, -c, 'echo waiting; touch "$HOME/ready"; sleep 30; echo late']
+      - id: after
+        run: echo never
+  second:
+    needs: [first]
+    steps:
+      - id: never
+        run: echo never
+  cleanup:
+    needs: all
+    on: always
+    steps:
+      - id: sweep
+        run: echo swept

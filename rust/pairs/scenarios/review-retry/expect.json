@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "review.participant.finished", "job": "check", "step": "look", "status": "success"},
+    {"kind": "expect.failed", "job": "check", "step": "look", "predicate": "output_schema"},
+    {"kind": "job.finished", "job": "check", "status": "success"},
+    {"kind": "review.participant.finished", "job": "once", "step": "look", "status": "success"},
+    {"kind": "expect.failed", "job": "once", "step": "look", "predicate": "output_schema"},
+    {"kind": "review.participant.finished", "job": "once", "step": "look", "status": "failed"},
+    {"kind": "job.finished", "job": "once", "status": "failed"}
+  ]
+}

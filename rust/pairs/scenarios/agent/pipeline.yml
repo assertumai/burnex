@@ -1,0 +1,15 @@
+version: 1
+kind: pipeline
+name: agent
+jobs:
+  write:
+    steps:
+      - id: draft
+        prompt: Напиши черновик заметки о выпуске.
+      - id: note
+        run: echo noted
+  refuse:
+    needs: [write]
+    steps:
+      - id: ask
+        prompt: ОТКАЗ. Этот запрос агент отвергает.

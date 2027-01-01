@@ -1,0 +1,16 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "write", "status": "success"},
+    {"kind": "expect.failed", "job": "check", "step": "enough", "predicate": "exit_code"},
+    {"kind": "job.finished", "job": "check", "status": "failed"},
+    {"kind": "loop.pass.finished", "loop": "polish", "continue": true, "iteration": 1},
+    {"kind": "job.finished", "job": "check", "status": "success"},
+    {"kind": "loop.finished", "status": "success", "loop": "polish", "verdict": "done"},
+    {"kind": "job.finished", "job": "spin", "status": "success"},
+    {"kind": "loop.finished", "status": "failed", "loop": "stuck", "verdict": "exhausted"},
+    {"kind": "job.finished", "job": "publish", "status": "success"},
+    {"kind": "job.finished", "job": "mourn", "status": "success"}
+  ]
+}

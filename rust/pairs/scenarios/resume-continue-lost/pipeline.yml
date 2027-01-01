@@ -1,0 +1,12 @@
+version: 1
+kind: pipeline
+name: resume-continue-lost
+jobs:
+  chat:
+    context: [{ text: Контекст работы }]
+    steps:
+      - id: ask
+        prompt: Вопрос НЕ-ПОМНЮ ГОТОВ-ЖДИ
+        attempts: { max: 2 }
+      - id: more
+        prompt: Ещё вопрос

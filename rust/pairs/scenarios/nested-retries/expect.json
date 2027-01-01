@@ -1,0 +1,15 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "flaky", "step": "second-time", "predicate": "exit_code"},
+    {"kind": "job.attempt.finished", "job": "flaky", "status": "failed"},
+    {"kind": "tree.restored"},
+    {"kind": "job.attempt.finished", "job": "flaky", "status": "success"},
+    {"kind": "job.finished", "job": "flaky", "status": "success"},
+    {"kind": "expect.failed", "job": "stubborn", "step": "never", "predicate": "exit_code"},
+    {"kind": "job.attempt.finished", "job": "stubborn", "status": "failed"},
+    {"kind": "job.finished", "job": "stubborn", "status": "failed"},
+    {"kind": "job.finished", "job": "after", "status": "success"}
+  ]
+}

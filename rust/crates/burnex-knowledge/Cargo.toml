@@ -1,0 +1,22 @@
+[package]
+name = "burnex-knowledge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+libc = "0.2"
+regress = "0.12.0"
+serde.workspace = true
+# float_roundtrip: отпечаток цели (`mtimeMs`) читается из записи и сравнивается
+# с диском на равенство — число обязано разбираться точно, как в JavaScript.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

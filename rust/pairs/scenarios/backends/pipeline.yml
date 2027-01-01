@@ -1,0 +1,63 @@
+version: 1
+kind: pipeline
+name: backends
+fail_fast: false
+jobs:
+  codex:
+    steps:
+      - id: ask
+        agent: codex
+        model: gpt-5
+        prompt: Вопрос кодексу
+        expect:
+          - matches: кодекс
+      - id: again
+        agent: codex
+        model: gpt-5
+        prompt: Ещё вопрос
+      - id: fail
+        agent: codex
+        session: other
+        prompt: ОТКАЗ кодекса
+  cursor:
+    steps:
+      - id: ask
+        agent: cursor-agent
+        prompt: Вопрос курсору
+      - id: again
+        agent: cursor-agent
+        prompt: Ещё вопрос
+      - id: fail
+        agent: cursor-agent
+        session: other
+        prompt: ОТКАЗ курсора
+  copilot:
+    steps:
+      - id: ask
+        agent: copilot
+        prompt: Вопрос копилоту
+        expect:
+          - matches: вторая строка
+      - id: fail
+        agent: copilot
+        prompt: ОТКАЗ копилота
+  antigravity:
+    steps:
+      - id: ask
+        agent: antigravity
+        effort: high
+        prompt: Вопрос антигравити
+      - id: again
+        agent: antigravity
+        prompt: Ещё вопрос
+      - id: fail
+        agent: antigravity
+        session: other
+        prompt: ОТКАЗ антигравити
+  window:
+    steps:
+      - id: ask
+        agent: codex
+        prompt: ОКНО кодекса
+      - id: never
+        run: [echo, не дойдёт]

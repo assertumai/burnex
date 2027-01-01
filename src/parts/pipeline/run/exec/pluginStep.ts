@@ -95,7 +95,9 @@ export async function runPluginStep(
   budgetScopes: () => BudgetScope[],
   changedPaths: () => readonly string[] | undefined,
   /** Итерация цикла until, если работа его объявляет — часть идентичности ожидания. */
-  iteration?: number,
+  iteration: number | undefined,
+  /** Ключ шага: им возобновление узнаёт, что решение дано именно ему. */
+  stepKey: string,
 ): Promise<StepOutcome> {
   const { journal, config } = context;
   const results: (readonly PredicateResult[])[] = [];
@@ -178,6 +180,7 @@ export async function runPluginStep(
 
       const controller = new AbortController();
       const onRunAbort = (): void => controller.abort();
+      if (context.signal?.aborted === true) onRunAbort();
       context.signal?.addEventListener('abort', onRunAbort, { once: true });
 
       const startedAt = new Date().toISOString();
@@ -195,6 +198,7 @@ export async function runPluginStep(
                     job: job.id,
                     step: step.id,
                     attempt: plan.attempt,
+                    key: stepKey,
                     ...(iteration === undefined ? {} : { iteration }),
                   },
                   request,
@@ -480,7 +484,7 @@ export async function runPluginStep(
       };
       return { passed: hardFailure === undefined, value: record };
     },
-    canContinue: () => context.usage.check(budgetScopes()) === undefined,
+    canContinue: () => context.signal?.aborted !== true && context.usage.check(budgetScopes()) === undefined,
   });
 
   const last = loop.outcomes.at(-1);

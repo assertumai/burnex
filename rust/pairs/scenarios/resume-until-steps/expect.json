@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "step.reused", "job": "grow", "step": "base"},
+    {"kind": "job.finished", "job": "grow", "status": "success"},
+    {"kind": "job.finished", "job": "finish", "status": "success"}
+  ]
+}

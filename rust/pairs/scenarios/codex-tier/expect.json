@@ -1,0 +1,9 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "fast", "status": "success"},
+    {"kind": "job.errored", "job": "refused", "detail": "BURNEX_CODEX_SERVICE_TIER: модель gpt-5.4-mini не поддерживает тариф fast через Codex CLI"}
+  ],
+  "absent": [{"kind": "job.attempt.started", "job": "refused", "attempt": 2}]
+}

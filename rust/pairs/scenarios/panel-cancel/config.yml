@@ -1,0 +1,6 @@
+version: 1
+limits:
+  concurrency: 3
+backends:
+  claude:
+    concurrency: 3

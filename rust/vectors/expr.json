@@ -1,0 +1,1761 @@
+[
+ {
+  "source": "true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "literal",
+     "value": true
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "false",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "literal",
+     "value": false
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "not true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "not",
+     "operand": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "not not false",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "not",
+     "operand": {
+      "kind": "not",
+      "operand": {
+       "kind": "literal",
+       "value": false
+      }
+     }
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.skip_review",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "skip_review"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "skip_review"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "not inputs.skip_review",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "not",
+     "operand": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "skip_review"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "skip_review"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "mode"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.empty",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "empty"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "empty"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.tags",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "tags"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "tags"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.none",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "none"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "none"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.nothing",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "nothing"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "nothing"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.nested",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "nested"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "nested"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.absent",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "absent"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "absent"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.absent.deeper",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "absent",
+      "deeper"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "absent",
+      "deeper"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "zero",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "zero"
+     ]
+    },
+    "references": [
+     [
+      "zero"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.count",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "count"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode == \"fast\"",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "mode"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": "fast"
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode == 'slow'",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "mode"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": "slow"
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.mode != \"fast\"",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "!=",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "mode"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": "fast"
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.count == 3",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.count == 3.0",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.count == \"3\"",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": "3"
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.count > 2",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": ">",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 2
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.count >= 3",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": ">=",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.count < 3",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "<",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.count <= 3",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "<=",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "count"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode < 5",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "<",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "mode"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": 5
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "\"a\" < \"b\"",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "<",
+     "left": {
+      "kind": "literal",
+      "value": "a"
+     },
+     "right": {
+      "kind": "literal",
+      "value": "b"
+     }
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "1 < 2",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "<",
+     "left": {
+      "kind": "literal",
+      "value": 1
+     },
+     "right": {
+      "kind": "literal",
+      "value": 2
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "2.5 > 2",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": ">",
+     "left": {
+      "kind": "literal",
+      "value": 2.5
+     },
+     "right": {
+      "kind": "literal",
+      "value": 2
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.absent == inputs.missing",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "absent"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "missing"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "absent"
+     ],
+     [
+      "inputs",
+      "missing"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.nothing == inputs.absent",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nothing"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "absent"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "nothing"
+     ],
+     [
+      "inputs",
+      "absent"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.nothing == inputs.nothing",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nothing"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nothing"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "nothing"
+     ],
+     [
+      "inputs",
+      "nothing"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.tags == jobs.build.data.items",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "tags"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "jobs",
+       "build",
+       "data",
+       "items"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "tags"
+     ],
+     [
+      "jobs",
+      "build",
+      "data",
+      "items"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.tags == inputs.none",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "tags"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "none"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "tags"
+     ],
+     [
+      "inputs",
+      "none"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "inputs.nested == inputs.nested",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nested"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nested"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "nested"
+     ],
+     [
+      "inputs",
+      "nested"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.nested == jobs.build",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "nested"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "jobs",
+       "build"
+      ]
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "nested"
+     ],
+     [
+      "jobs",
+      "build"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "jobs.build.data.items == jobs.build.data.same",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "jobs",
+       "build",
+       "data",
+       "items"
+      ]
+     },
+     "right": {
+      "kind": "ref",
+      "path": [
+       "jobs",
+       "build",
+       "data",
+       "same"
+      ]
+     }
+    },
+    "references": [
+     [
+      "jobs",
+      "build",
+      "data",
+      "items"
+     ],
+     [
+      "jobs",
+      "build",
+      "data",
+      "same"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "jobs.build.status == \"success\" and inputs.count > 1",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "and",
+     "left": {
+      "kind": "binary",
+      "op": "==",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "jobs",
+        "build",
+        "status"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": "success"
+      }
+     },
+     "right": {
+      "kind": "binary",
+      "op": ">",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "count"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": 1
+      }
+     }
+    },
+    "references": [
+     [
+      "jobs",
+      "build",
+      "status"
+     ],
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.skip_review or inputs.mode == \"fast\"",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "or",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "skip_review"
+      ]
+     },
+     "right": {
+      "kind": "binary",
+      "op": "==",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "mode"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": "fast"
+      }
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "skip_review"
+     ],
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "false or false or true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "or",
+     "left": {
+      "kind": "binary",
+      "op": "or",
+      "left": {
+       "kind": "literal",
+       "value": false
+      },
+      "right": {
+       "kind": "literal",
+       "value": false
+      }
+     },
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "true and false or true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "or",
+     "left": {
+      "kind": "binary",
+      "op": "and",
+      "left": {
+       "kind": "literal",
+       "value": true
+      },
+      "right": {
+       "kind": "literal",
+       "value": false
+      }
+     },
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "true or false and false",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "or",
+     "left": {
+      "kind": "literal",
+      "value": true
+     },
+     "right": {
+      "kind": "binary",
+      "op": "and",
+      "left": {
+       "kind": "literal",
+       "value": false
+      },
+      "right": {
+       "kind": "literal",
+       "value": false
+      }
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "not (inputs.skip_review or inputs.empty)",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "not",
+     "operand": {
+      "kind": "binary",
+      "op": "or",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "skip_review"
+       ]
+      },
+      "right": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "empty"
+       ]
+      }
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "skip_review"
+     ],
+     [
+      "inputs",
+      "empty"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "(inputs.count > 1) and (inputs.count < 10)",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "and",
+     "left": {
+      "kind": "binary",
+      "op": ">",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "count"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": 1
+      }
+     },
+     "right": {
+      "kind": "binary",
+      "op": "<",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "count"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": 10
+      }
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ],
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "not inputs.count == 3",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "not",
+      "operand": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "count"
+       ]
+      }
+     },
+     "right": {
+      "kind": "literal",
+      "value": 3
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "count"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "not_a_keyword",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "not_a_keyword"
+     ]
+    },
+    "references": [
+     [
+      "not_a_keyword"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "andy or true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "or",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "andy"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "references": [
+     [
+      "andy"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.tags.0",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "tags",
+      "0"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "tags",
+      "0"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.tags.length",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "tags",
+      "length"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "tags",
+      "length"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode.length",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "ref",
+     "path": [
+      "inputs",
+      "mode",
+      "length"
+     ]
+    },
+    "references": [
+     [
+      "inputs",
+      "mode",
+      "length"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "true == true",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "literal",
+      "value": true
+     },
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "true == 1",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "literal",
+      "value": true
+     },
+     "right": {
+      "kind": "literal",
+      "value": 1
+     }
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "\"\" == false",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "literal",
+      "value": ""
+     },
+     "right": {
+      "kind": "literal",
+      "value": false
+     }
+    },
+    "references": [],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "   true   ",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "literal",
+     "value": true
+    },
+    "references": [],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "jobs.build.data.size == 10 and not inputs.none",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "and",
+     "left": {
+      "kind": "binary",
+      "op": "==",
+      "left": {
+       "kind": "ref",
+       "path": [
+        "jobs",
+        "build",
+        "data",
+        "size"
+       ]
+      },
+      "right": {
+       "kind": "literal",
+       "value": 10
+      }
+     },
+     "right": {
+      "kind": "not",
+      "operand": {
+       "kind": "ref",
+       "path": [
+        "inputs",
+        "none"
+       ]
+      }
+     }
+    },
+    "references": [
+     [
+      "jobs",
+      "build",
+      "data",
+      "size"
+     ],
+     [
+      "inputs",
+      "none"
+     ]
+    ],
+    "value": true
+   }
+  }
+ },
+ {
+  "source": "inputs.mode == 'fa\"st'",
+  "expected": {
+   "ok": {
+    "ast": {
+     "kind": "binary",
+     "op": "==",
+     "left": {
+      "kind": "ref",
+      "path": [
+       "inputs",
+       "mode"
+      ]
+     },
+     "right": {
+      "kind": "literal",
+      "value": "fa\"st"
+     }
+    },
+    "references": [
+     [
+      "inputs",
+      "mode"
+     ]
+    ],
+    "value": false
+   }
+  }
+ },
+ {
+  "source": "",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: ",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "(",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: (",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "(true",
+  "expected": {
+   "error": {
+    "message": "Ожидалась закрывающая скобка в выражении: (true",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "true)",
+  "expected": {
+   "error": {
+    "message": "Лишние символы после выражения в выражении: true)",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "true true",
+  "expected": {
+   "error": {
+    "message": "Лишние символы после выражения в выражении: true true",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "==",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: ==",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "inputs.mode ==",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: inputs.mode ==",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "a = b",
+  "expected": {
+   "error": {
+    "message": "Недопустимый оператор = в выражении: a = b",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "!a",
+  "expected": {
+   "error": {
+    "message": "Недопустимый оператор ! в выражении: !a",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "a ! b",
+  "expected": {
+   "error": {
+    "message": "Недопустимый оператор ! в выражении: a ! b",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "\"unclosed",
+  "expected": {
+   "error": {
+    "message": "Незакрытая строка в выражении: \"unclosed",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "a && b",
+  "expected": {
+   "error": {
+    "message": "Недопустимый символ & в выражении: a && b",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "a | b",
+  "expected": {
+   "error": {
+    "message": "Недопустимый символ | в выражении: a | b",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "1.2.3",
+  "expected": {
+   "error": {
+    "message": "Недопустимый символ . в выражении: 1.2.3",
+    "at": "jobs.review.if"
+   }
+  }
+ },
+ {
+  "source": "3x",
+  "expected": {
+   "error": {
+    "message": "Лишние символы после выражения в выражении: 3x",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "inputs.mode == \"fast\" == true",
+  "expected": {
+   "error": {
+    "message": "Лишние символы после выражения в выражении: inputs.mode == \"fast\" == true",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "not",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: not",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "a <",
+  "expected": {
+   "error": {
+    "message": "Неожиданный конец выражения в выражении: a <",
+    "at": "jobs.review.if",
+    "hint": "Допустимы обращения к полям, сравнения, and, or, not и скобки"
+   }
+  }
+ },
+ {
+  "source": "привет",
+  "expected": {
+   "error": {
+    "message": "Недопустимый символ п в выражении: привет",
+    "at": "jobs.review.if"
+   }
+  }
+ }
+]

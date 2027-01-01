@@ -1,0 +1,18 @@
+version: 1
+kind: pipeline
+name: panel-parallel
+# Участники отвечают, только встретившись втроём: по одному они не дождутся друг друга.
+jobs:
+  look:
+    steps:
+      - id: review
+        review: ./review.yml
+        prompt: Проведи ревью. ВСТРЕЧА-РЕВЬЮ-3.
+        output_schema: ./schema.json
+  talk:
+    needs: [look]
+    steps:
+      - id: discuss
+        discuss: ./discuss.yml
+        prompt: Обсудите подход. ВСТРЕЧА-СОВЕТ-3 и ВОЗРАЖЕНИЕ-ПРИМИ.
+        output_schema: ./schema.json

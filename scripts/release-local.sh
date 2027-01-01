@@ -26,6 +26,9 @@ cd "$REPO_DIR"
 
 echo "==> npm run build"
 npm run build
+echo "==> cargo build --release"
+command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+(cd rust && cargo build --release --locked --quiet -p burnex)
 
 REV="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 DIRTY=""

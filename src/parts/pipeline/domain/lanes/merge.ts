@@ -35,7 +35,7 @@ import { hasLaneItem, readLaneItem, type LaneItem } from './item.js';
 import { evaluateLane, knownLanes } from './lanes.js';
 import { openMergeEvents } from './mergeEvents.js';
 import { mergeRecoveryPath, withMergeLockAsync } from './mergeLock.js';
-import { readLaneMerge, writeLaneMerge } from './mergeRecord.js';
+import { isMergedRecord, readLaneMerge, writeLaneMerge } from './mergeRecord.js';
 import {
   findBranchWorktree,
   preparePublication,
@@ -472,6 +472,8 @@ async function mergeLanesLegacy(options: MergeLanesOptions): Promise<readonly La
    */
   const record = (result: LaneMergeResult): void => {
     results.push(result);
+    // Запись первого сведения остаётся: на ней держится отказ от повторного наложения, и в ней коммиты.
+    if (result.kind === 'already_merged') return;
     writeLaneMerge(runDir, {
       lane: result.lane,
       kind: result.kind,
@@ -553,14 +555,9 @@ async function mergeLanesLegacy(options: MergeLanesOptions): Promise<readonly La
     // исход независимо от остановки: она не сводится заново, и следующая
     // дорожка перечня — законный повторный вызов после частичного прохода
     // (lane-merge, «Повторный обход после частичного сведения»).
-    const already = readLaneMerge(runDir, lane);
-    if (already?.kind === 'merged') {
-      const reason = `уже сведена (${
-        Object.entries(already.commits ?? {})
-          .map(([repo, sha]) => `${repo}: ${sha}`)
-          .join(', ') || 'коммиты не записаны'
-      })`;
-      record({ lane, kind: 'already_merged', reason });
+    const already = alreadyMergedResult(runDir, lane);
+    if (already !== undefined) {
+      record(already);
       continue;
     }
 
@@ -761,6 +758,8 @@ async function mergeLanesLegacy(options: MergeLanesOptions): Promise<readonly La
 function laneRecorder(runDir: string, results: LaneMergeResult[]): (result: LaneMergeResult) => void {
   return (result) => {
     results.push(result);
+    // Запись первого сведения остаётся: на ней держится отказ от повторного наложения, и в ней коммиты.
+    if (result.kind === 'already_merged') return;
     writeLaneMerge(runDir, {
       lane: result.lane,
       kind: result.kind,
@@ -776,7 +775,7 @@ function laneRecorder(runDir: string, results: LaneMergeResult[]): (result: Lane
 /** Исход дорожки, уже сведённой в этом или в прежнем обходе: заново она не сводится. */
 function alreadyMergedResult(runDir: string, lane: string): LaneMergeResult | undefined {
   const already = readLaneMerge(runDir, lane);
-  if (already?.kind !== 'merged') return undefined;
+  if (!isMergedRecord(already)) return undefined;
   const reason = `уже сведена (${
     Object.entries(already.commits ?? {})
       .map(([repo, sha]) => `${repo}: ${sha}`)

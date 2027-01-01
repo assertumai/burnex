@@ -1,0 +1,330 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "properties": {
+  "version": {
+   "type": "number",
+   "const": 1
+  },
+  "kind": {
+   "type": "string",
+   "const": "review-strategy"
+  },
+  "name": {
+   "type": "string",
+   "pattern": "^[a-z][a-z0-9_-]*$",
+   "x-messages": {
+    "^[a-z][a-z0-9_-]*$": "имя профиля должно начинаться со строчной буквы и состоять из строчных букв, цифр, дефиса и подчёркивания"
+   }
+  },
+  "description": {
+   "type": "string"
+  },
+  "profiles": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string",
+    "pattern": "^[a-z][a-z0-9_-]*$",
+    "x-messages": {
+     "^[a-z][a-z0-9_-]*$": "имя профиля должно начинаться со строчной буквы и состоять из строчных букв, цифр, дефиса и подчёркивания"
+    }
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "backend": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model_tier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "x-messages": {
+       "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+      }
+     },
+     "effort": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "context": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "inline",
+            "reference",
+            "auto"
+           ]
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "item_refs": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "inline",
+            "reference",
+            "auto"
+           ]
+          }
+         },
+         "required": [
+          "item_refs"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "knowledge": {
+           "anyOf": [
+            {
+             "type": "string",
+             "const": "index"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "scope": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "array",
+                 "items": {
+                  "type": "string"
+                 }
+                }
+               ]
+              },
+              "id": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "array",
+                 "items": {
+                  "type": "string"
+                 }
+                }
+               ]
+              },
+              "budget": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "number"
+                }
+               ]
+              }
+             },
+             "additionalProperties": false
+            }
+           ]
+          }
+         },
+         "required": [
+          "knowledge"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     }
+    },
+    "required": [
+     "backend"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "reviewers": {
+   "minItems": 1,
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "x-messages": {
+       "^[a-z][a-z0-9_-]*$": "id ревьюера — строчная буква, затем строчные буквы, цифры, дефис и подчёркивание"
+      }
+     },
+     "agent": {
+      "type": "string",
+      "minLength": 1,
+      "x-trim": true
+     },
+     "model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model_tier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "x-messages": {
+       "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+      }
+     },
+     "effort": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "focus": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "aggregator": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string",
+     "minLength": 1,
+     "x-trim": true
+    },
+    "model": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "model_tier": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_-]*$",
+     "x-messages": {
+      "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+     }
+    },
+    "effort": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "prompt": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "mode": {
+   "type": "string",
+   "enum": [
+    "independent",
+    "defend"
+   ]
+  },
+  "defend": {
+   "type": "object",
+   "properties": {
+    "rounds": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 5
+    }
+   },
+   "additionalProperties": false
+  },
+  "defender": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string",
+     "minLength": 1,
+     "x-trim": true
+    },
+    "model": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "model_tier": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_-]*$",
+     "x-messages": {
+      "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+     }
+    },
+    "effort": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "prompt": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "required": [
+  "version",
+  "kind",
+  "name",
+  "reviewers"
+ ],
+ "additionalProperties": false
+}

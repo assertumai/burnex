@@ -1,0 +1,66 @@
+version: 1
+kind: pipeline
+name: judge-text
+fail_fast: false
+budget:
+  tokens: 1M
+jobs:
+  text:
+    steps:
+      - id: ask
+        prompt: Вердикт движок берёт из текста
+        expect:
+          - judge: ВЕРДИКТ-ДА. Схему держит движок.
+            hard: true
+          - judge: ВЕРДИКТ-НЕТ. Мягкий отказ.
+      - id: no-json
+        run: [echo, вывод]
+        expect:
+          - judge: В ответе нет JSON.
+            hard: true
+  tight:
+    budget:
+      tokens: 1k
+    steps:
+      - id: spent
+        run: [echo, вывод]
+        expect:
+          - judge: ВЕРДИКТ-ДА. Первый судья исчерпает бюджет работы.
+            hard: true
+          - judge: ВЕРДИКТ-ДА. Второго не позовут.
+            hard: true
+      - id: after
+        run: [echo, после]
+  tight-retry:
+    budget:
+      tokens: 1k
+    steps:
+      - id: spent
+        run: [echo, вывод]
+        attempts: { max: 3 }
+        expect:
+          - judge: ВЕРДИКТ-НЕТ. Отказ при исчерпанном бюджете.
+            hard: true
+      - id: after
+        run: [echo, после]
+  tight-agent:
+    budget:
+      tokens: 2k
+    steps:
+      - id: spent
+        prompt: Шаг агента с судьёй при узком бюджете
+        attempts: { max: 3 }
+        expect:
+          - judge: ВЕРДИКТ-НЕТ. Отказ при исчерпанном бюджете.
+            hard: true
+  window:
+    needs: [text, tight, tight-retry, tight-agent]
+    on: always
+    steps:
+      - id: ask
+        prompt: Шаг агента, судья упрётся в окно
+        attempts: { max: 2 }
+        expect:
+          - judge: ОКНО. Отказ бэкенда у судьи.
+      - id: after
+        run: [echo, после]

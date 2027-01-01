@@ -1,0 +1,11 @@
+[package]
+name = "burnex-sdk"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Сторона пакета Burnex: контракт ядра и обвязка для пакета с кодом"
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[workspace]

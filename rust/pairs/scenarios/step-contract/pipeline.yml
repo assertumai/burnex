@@ -1,0 +1,39 @@
+version: 1
+kind: pipeline
+name: step-contract
+fail_fast: false
+jobs:
+  scratch:
+    steps:
+      - id: first
+        run: [sh, -c, 'echo черновик > "$BURNEX_SCRATCH/a"']
+      - id: second
+        run: [sh, -c, 'cat "$BURNEX_SCRATCH/a"']
+  structured:
+    steps:
+      - id: told
+        run: [sh, -c, "echo '{\"n\": 7}'"]
+        output_schema: schemas/n.json
+        expect:
+          - script: verify.sh
+  silent:
+    steps:
+      - id: thinks
+        run: [sh, -c, 'sleep 1.5; echo надумал']
+  daemon:
+    steps:
+      - id: leaves
+        run: [sh, -c, 'sleep 20 & echo запущен']
+  hangs:
+    steps:
+      - id: check
+        run: "true"
+        timeout: 1s
+        expect:
+          - cmd: echo раз; echo два >&2; echo три; sleep 30
+  after-hangs:
+    needs: [hangs]
+    on: always
+    steps:
+      - id: goes
+        run: echo дальше

@@ -1,0 +1,17 @@
+/* Экран «Connections»: таблица подключений и карточки пакетов, которым подключение можно создать. */
+.connections-table { width: 100%; border-collapse: collapse; font-size: .85rem; margin-bottom: 1.6rem; }
+.connections-table th,
+.connections-table td { text-align: left; vertical-align: top; padding: .4rem .6rem; border-bottom: 1px solid var(--border); }
+.connections-table th { font-weight: 600; color: var(--muted-foreground); font-size: .76rem; }
+.connections-actions { display: flex; gap: .4rem; justify-content: flex-end; }
+.connections-subhead { margin: 1.2rem 0 .5rem; font-size: .9rem; }
+.connections-offer { border: 1px solid var(--border); border-radius: .5rem; padding: .9rem 1rem; margin-bottom: .8rem; max-width: 40rem; }
+.connections-offer p { margin: 0 0 .6rem; }
+.connections-hosts { margin: 0 0 .7rem; padding-left: 1.2rem; }
+.connections-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.connections-form input { flex: 1 1 12rem; }
+.connections-form button { white-space: nowrap; }
+.connections-note { margin-top: .6rem; }
+@media (max-width: 720px) {
+  .connections-table { display: block; overflow-x: auto; }
+}

@@ -1,0 +1,16 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "checks", "step": "command-fails", "predicate": "cmd"},
+    {"kind": "job.finished", "job": "checks", "status": "failed"},
+    {"kind": "job.finished", "job": "skips", "status": "skipped"},
+    {"kind": "job.finished", "job": "own-code", "status": "skipped"},
+    {"kind": "expect.failed", "job": "wrong-code", "step": "expected-three", "predicate": "exit_code"},
+    {"kind": "job.finished", "job": "wrong-code", "status": "failed"},
+    {"kind": "expect.failed", "job": "long-output", "step": "end-out-of-sight", "predicate": "matches", "detail": "в выводе нет совпадения с конец"},
+    {"kind": "job.finished", "job": "after-skip", "status": "skipped"},
+    {"kind": "expect.failed", "job": "after", "step": "missing-program", "predicate": "spawn_failed"},
+    {"kind": "job.finished", "job": "after", "status": "failed"}
+  ]
+}

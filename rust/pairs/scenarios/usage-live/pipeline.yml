@@ -1,0 +1,11 @@
+version: 1
+kind: pipeline
+name: usage-live
+jobs:
+  only:
+    steps:
+      - id: ask
+        prompt: Вопрос
+      # Сводка расхода лежит на диске, пока прогон идёт: убитый прогон не остаётся без неё.
+      - id: look
+        run: grep -E 'partial|tokens_' "${run.dir}/usage.json"

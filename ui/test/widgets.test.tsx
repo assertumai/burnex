@@ -13,6 +13,8 @@ import {
   startInstall,
   startMigration,
 } from '../src/pages/Widgets';
+import { WidgetHost } from '../src/widgetHost';
+import { isFrameMessage, packageApiPath } from '../src/widgetFrameProtocol';
 import type { BuiltinWidgetView, Overview, ProjectWidgetsView, WidgetsOverview } from '../src/api';
 
 /**
@@ -196,5 +198,44 @@ describe('ui-widgets: каталог поставки', () => {
     );
     assert.match(html, /Daemon responded 500/);
     assert.match(html, /Installed/);
+  });
+});
+
+describe('ui-widgets: код чужого пакета показывается в рамке', () => {
+  it('рамка — без источника витрины, свой виджет — без рамки', () => {
+    const foreign = renderToStaticMarkup(
+      <WidgetHost projectKey="proj" id="clock" version="1:1" source={{ layer: 'home', package: 'tools', foreign: true }} />,
+    );
+    assert.match(foreign, /<iframe[^>]+sandbox="allow-scripts[^"]*"/);
+    assert.doesNotMatch(foreign, /allow-same-origin/);
+    assert.match(foreign, /src="\/widgets\/proj\/clock\.html\?v=1%3A1"/);
+    const own = renderToStaticMarkup(<WidgetHost projectKey="proj" id="clock" version="1:1" source={{ layer: 'home', package: 'tools' }} />);
+    assert.doesNotMatch(own, /iframe/);
+  });
+
+  it('из рамки уходит только запрос к API своего пакета', () => {
+    const origin = 'http://127.0.0.1:7717';
+    assert.equal(packageApiPath('tools', '/api/packages/tools/list?a=1', origin), '/api/packages/tools/list?a=1');
+    assert.equal(packageApiPath('tools', `${origin}/api/packages/tools/list`, origin), '/api/packages/tools/list');
+    for (const path of [
+      '/api/kernel/session',
+      '/api/packages/other/list',
+      '/api/packages/tools',
+      '/api/packages/tools/../../kernel/session',
+      '/api/packages/tools/%2e%2e/%2e%2e/kernel/session',
+      'https://example.com/api/packages/tools/list',
+      '//example.com/api/packages/tools/list',
+      'http://[',
+    ]) {
+      assert.equal(packageApiPath('tools', path, origin), undefined, path);
+    }
+  });
+
+  it('сообщение рамки с чужими полями не принимается', () => {
+    assert.ok(isFrameMessage({ kind: 'height', height: 10 }));
+    assert.ok(isFrameMessage({ kind: 'request', id: 1, path: '/a', method: 'GET' }));
+    for (const data of [null, 'x', { kind: 'height', height: 'много' }, { kind: 'request', id: 1, path: 2, method: 'GET' }, { kind: 'request', id: 1, path: '/a', method: 'POST', body: 'x' }]) {
+      assert.equal(isFrameMessage(data), false);
+    }
   });
 });

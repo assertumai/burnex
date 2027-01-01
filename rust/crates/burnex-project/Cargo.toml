@@ -1,0 +1,22 @@
+[package]
+name = "burnex-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+indexmap.workspace = true
+serde_json.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Команды печатают в stdout и stderr: тест исполняет их отдельным процессом — самим собой.
+[[test]]
+name = "commands"
+harness = false

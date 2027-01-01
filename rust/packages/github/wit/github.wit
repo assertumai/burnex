@@ -1,0 +1,26 @@
+package burnex:github@0.1.0;
+
+/// Библиотека пакета: её импортируют чужие пакеты и скрипты.
+interface client {
+    record pr {
+        number: u32,
+        url: string,
+        title: string,
+        repo: string,
+        /// `author` — PR пользователя, `review` — PR ждёт его ревью.
+        role: string,
+    }
+
+    whoami: func() -> result<string, string>;
+    my-pulls: func() -> result<list<pr>, string>;
+    create-branch: func(repo: string, name: string, base: string) -> result<string, string>;
+    put-file: func(repo: string, branch: string, path: string, content: string, message: string) -> result<string, string>;
+    create-pr: func(repo: string, title: string, head: string, base: string) -> result<pr, string>;
+    close-pr: func(repo: string, number: u32) -> result<_, string>;
+    delete-branch: func(repo: string, name: string) -> result<_, string>;
+}
+
+world github {
+    include burnex:kernel/parts@0.2.0;
+    export client;
+}

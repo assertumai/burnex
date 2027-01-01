@@ -1,0 +1,6 @@
+# Тот же скрипт без разрешения на пакет github.
+name: release-denied
+version: 0.1.0
+wasm: ../release/target/wasm32-wasip2/release/release.wasm
+commands:
+  whoami: Спросить аккаунт у пакета github

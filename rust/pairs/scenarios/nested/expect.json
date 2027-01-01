@@ -1,0 +1,12 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "edit", "status": "success"},
+    {"kind": "iteration.finished", "job": "grow", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "grow", "status": "success"},
+    {"kind": "job.finished", "job": "after", "status": "success"},
+    {"kind": "expect.failed", "job": "bounds", "step": "stray", "predicate": "changed_only"},
+    {"kind": "job.finished", "job": "bounds", "status": "failed"}
+  ]
+}

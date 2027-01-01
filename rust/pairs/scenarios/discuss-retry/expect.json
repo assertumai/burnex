@@ -1,0 +1,23 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "discuss.phase", "job": "plan", "step": "talk"},
+    {"kind": "discuss.participant.finished", "job": "plan", "step": "talk", "status": "success"},
+    {"kind": "discuss.finished", "job": "plan", "step": "talk"},
+    {"kind": "job.finished", "job": "plan", "status": "success"},
+    {"kind": "discuss.phase", "job": "silent", "step": "talk"},
+    {"kind": "discuss.participant.finished", "job": "silent", "step": "talk", "status": "success"},
+    {"kind": "discuss.message", "job": "silent", "step": "talk"},
+    {"kind": "expect.failed", "job": "silent", "step": "talk", "predicate": "schema"},
+    {"kind": "discuss.participant.finished", "job": "silent", "step": "talk", "status": "failed"},
+    {"kind": "discuss.settled", "job": "silent", "step": "talk", "status": "contested"},
+    {"kind": "discuss.finished", "job": "silent", "step": "talk"},
+    {"kind": "job.finished", "job": "silent", "status": "success"},
+    {"kind": "discuss.phase", "job": "nobody", "step": "talk"},
+    {"kind": "expect.failed", "job": "nobody", "step": "talk", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "nobody", "step": "talk", "predicate": "backend"},
+    {"kind": "discuss.participant.finished", "job": "nobody", "step": "talk", "status": "failed"},
+    {"kind": "job.finished", "job": "nobody", "status": "failed"}
+  ]
+}

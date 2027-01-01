@@ -1,0 +1,24 @@
+version: 1
+kind: pipeline
+name: resume-group
+jobs:
+  plan:
+    session_group: build
+    steps:
+      - id: ask
+        prompt: Первая работа группы.
+  gate:
+    needs: [plan]
+    steps:
+      - id: check
+        run: [sh, -c, 'test -f "$HOME/second"']
+  build:
+    needs: [gate]
+    session_group: build
+    context:
+      - path: second.md
+    steps:
+      - id: ask
+        prompt: Вторая работа продолжает диалог после возобновления.
+      - id: more
+        prompt: И ещё шаг.

@@ -1,4 +1,5 @@
 import type { ModelTier, ModelTiers } from '../../src/parts/pipeline/config/modelTiers.js';
+import { packageApiPath, type FrameRequest, type FrameResponse } from './widgetFrameProtocol';
 
 /**
  * Договор витрины с демоном.
@@ -572,16 +573,30 @@ export interface WidgetDeprecation {
   readonly noteText?: string;
 }
 
+/** Сверено с `WidgetSource` (`src/parts/ui/widgets.ts`); `foreign` — пакет из внешнего источника. */
+export interface WidgetSource {
+  readonly layer: 'project' | 'home';
+  readonly package?: string;
+  readonly foreign?: true;
+}
+
+/** Сверено с `PackageScreenView` (`src/parts/ui/widgets.ts`). */
+export interface PackageScreenView {
+  readonly id: string;
+  readonly version: string;
+  readonly source: WidgetSource & { readonly package: string };
+}
+
 export interface WidgetView {
   readonly id: string;
   /** Версия — отпечаток файла (`mtime` и размер); идёт в адрес модуля, чтобы отличить новую редакцию от прежней. */
   readonly version: string;
   /**
    * Где лежит виджет: свободный каталог проекта либо пакет проекта или home
-   * (`packages-directory-layer`). Витрина его не читает — поле для людей и
-   * скриптов, читающих `/api/widgets`, поэтому необязательное на стороне браузера.
+   * (`packages-directory-layer`). По `foreign` витрина решает, показывать ли
+   * виджет в изолированной рамке.
    */
-  readonly source?: { readonly layer: 'project' | 'home'; readonly package?: string };
+  readonly source?: WidgetSource;
   /** Конфликт `id` в слое пакетов: виджет не отдаётся, причина названа здесь. */
   readonly error?: string;
   readonly deprecated?: WidgetDeprecation;
@@ -590,6 +605,7 @@ export interface WidgetView {
 export interface ProjectWidgetsView {
   readonly projectKey: string;
   readonly widgets: readonly WidgetView[];
+  readonly screens?: readonly PackageScreenView[];
 }
 
 export interface WidgetsOverview {
@@ -1554,6 +1570,161 @@ export async function fetchPipelines(): Promise<PipelinesOverview> {
 }
 
 /**
+ * Подключения пакетов к внешним сервисам. Их держит ядро на Rust: маршруты
+ * `/api/kernel/…` исполняет передний сервер (`rust/crates/burnex-server`).
+ * Токен в этих типах есть только на входе: в ответах ядра поля для него нет.
+ */
+export type ConnectionToken =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'env'; readonly variable: string }
+  | { readonly kind: 'keychain'; readonly service: string };
+
+export interface ConnectionView {
+  readonly name: string;
+  readonly hosts: readonly string[];
+  readonly token: ConnectionToken;
+  readonly packages: readonly string[];
+  /** У подключения есть адрес проверки связи. */
+  readonly check: boolean;
+}
+
+/** Работающий пакет с описанием интеграции: для него подключение можно создать. */
+export interface ConnectionOffer {
+  readonly package: string;
+  readonly service: string;
+  readonly hosts: readonly string[];
+  readonly check: boolean;
+}
+
+export interface ConnectionsOverview {
+  readonly connections: readonly ConnectionView[];
+  readonly available: readonly ConnectionOffer[];
+}
+
+const KERNEL_ABSENT = 'The kernel does not answer. Connections are served by the Rust kernel: open the dashboard through `burnex serve`.';
+
+/** Ответ ядра. Без переднего сервера запрос попадает движку на Node, и тот отдаёт не JSON или отказ без поля `error`. */
+export async function kernelJson<T>(response: Response): Promise<T> {
+  if (response.headers.get('content-type')?.includes('application/json') !== true) throw new Error(KERNEL_ABSENT);
+  const data = (await response.json()) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? KERNEL_ABSENT);
+  return data;
+}
+
+let kernelSession: Promise<string> | undefined;
+
+/** Изменяющий запрос к ядру несёт токен сеанса; страница берёт его один раз. */
+export async function kernelWrite(method: string, path: string, body?: unknown): Promise<Response> {
+  return kernelSend(method, path, body === undefined ? undefined : { type: 'application/json', data: JSON.stringify(body) });
+}
+
+export async function kernelSend(method: string, path: string, body?: { readonly type?: string; readonly data: BodyInit }): Promise<Response> {
+  kernelSession ??= fetch('/api/kernel/session').then(async (response) => (await kernelJson<{ token: string }>(response)).token);
+  let token: string;
+  try {
+    token = await kernelSession;
+  } catch (error) {
+    kernelSession = undefined;
+    throw error;
+  }
+  const response = await fetch(path, {
+    method,
+    headers: { 'x-burnex-session': token, ...(body?.type === undefined ? {} : { 'content-type': body.type }) },
+    ...(body === undefined ? {} : { body: body.data }),
+  });
+  // Демон перезапустился и сменил токен: следующий запрос возьмёт новый.
+  if (response.status === 403) kernelSession = undefined;
+  return response;
+}
+
+/** Запрос рамки чужого пакета. Дальше собственного API пакета он не идёт, а токен сеанса остаётся на странице. */
+export async function requestPackage(owner: string, request: FrameRequest): Promise<FrameResponse> {
+  const path = packageApiPath(owner, request.path, window.location.origin);
+  if (path === undefined) throw new Error(`Package “${owner}” may only call /api/packages/${owner}/`);
+  const read = request.method === 'GET' || request.method === 'HEAD';
+  const response = read
+    ? await fetch(path, { method: request.method })
+    : await kernelSend(
+        request.method,
+        path,
+        request.body === undefined
+          ? undefined
+          : { data: request.body, ...(request.contentType === undefined ? {} : { type: request.contentType }) },
+      );
+  const contentType = response.headers.get('content-type');
+  return {
+    status: response.status,
+    body: await response.arrayBuffer(),
+    ...(contentType === null ? {} : { contentType }),
+  };
+}
+
+export async function fetchConnections(): Promise<ConnectionsOverview> {
+  return kernelJson<ConnectionsOverview>(await fetch('/api/kernel/connections'));
+}
+
+/** Создать подключение: одобрены ровно те адреса, что показаны в `offer`. */
+export async function createConnection(offer: ConnectionOffer, token: string): Promise<void> {
+  await kernelJson(await kernelWrite('POST', '/api/kernel/connections', { package: offer.package, hosts: offer.hosts, token }));
+}
+
+export async function checkConnection(name: string): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  return kernelJson(await kernelWrite('POST', `/api/kernel/connections/${encodeURIComponent(name)}/check`));
+}
+
+export async function removeConnection(name: string): Promise<void> {
+  const response = await kernelWrite('DELETE', `/api/kernel/connections/${encodeURIComponent(name)}`);
+  if (!response.ok) await kernelJson(response);
+}
+
+/** Права, которые пакет ядра просит в манифесте. */
+export interface KernelPermissions {
+  readonly events?: readonly string[];
+  readonly files?: readonly { readonly path: string; readonly mode: 'read' | 'write' }[];
+  readonly programs?: readonly string[];
+  readonly secrets?: readonly string[];
+  readonly connections?: readonly string[];
+  readonly packages?: readonly string[];
+}
+
+export interface KernelPackage {
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly scope: 'builtin' | 'home' | 'added' | 'project';
+  readonly status: { readonly state: 'active' | 'disabled' | 'needs-consent' | 'blocked'; readonly reason?: string };
+  /** У пакета есть код: он включается только после согласия на права. */
+  readonly code: boolean;
+  readonly permissions: KernelPermissions;
+  readonly limits: { readonly call_ms: number; readonly memory_mb: number };
+  /** Части чужого пакета, которые работают вне песочницы: на них согласие отдельное. */
+  readonly native: readonly string[];
+  /** Отпечаток запроса на права: согласие относится ровно к нему. */
+  readonly digest: string;
+}
+
+export async function fetchKernelPackages(): Promise<readonly KernelPackage[]> {
+  return (await kernelJson<{ packages: readonly KernelPackage[] }>(await fetch('/api/kernel/packages'))).packages;
+}
+
+/** Поставить или обновить пакет. Код пакета при этом не запускается. */
+export async function installKernelPackage(source: string, sha256?: string): Promise<void> {
+  await kernelJson(await kernelWrite('POST', '/api/kernel/packages/install', { source, ...(sha256 === undefined ? {} : { sha256 }) }));
+}
+
+/** Включить пакет с согласием ровно на те права, что показаны в `pack`; `native` — согласие на код вне песочницы. */
+export async function enableKernelPackage(pack: KernelPackage, native: boolean): Promise<void> {
+  await kernelJson(
+    await kernelWrite('POST', `/api/kernel/packages/${encodeURIComponent(pack.name)}/enable`, { grant: true, native, digest: pack.digest }),
+  );
+}
+
+export async function removeKernelPackage(name: string): Promise<void> {
+  const response = await kernelWrite('DELETE', `/api/kernel/packages/${encodeURIComponent(name)}`);
+  if (!response.ok) await kernelJson(response);
+}
+
+/**
  * Секреты проектов (`ui-secrets-screen`): зеркало `src/parts/ui/secrets.ts`.
  * Поля значения нет намеренно — демон его не отдаёт, и тип не даёт странице
  * случайно сослаться на несуществующее.
@@ -1631,13 +1802,13 @@ export async function fetchSecrets(): Promise<SecretsOverview> {
  * `PackageSummary` и `PackageProblem` (`src/parts/packages/summary.ts`) и ответа
  * `GET /api/packages` (`src/parts/ui/screens/packages/server.ts`).
  */
-export type PackageResourceKind = 'pipelines' | 'steps' | 'scripts' | 'plugins' | 'widgets' | 'dashboards' | 'routes';
+export type PackageResourceKind = 'pipelines' | 'steps' | 'scripts' | 'plugins' | 'widgets' | 'screens' | 'dashboards' | 'routes';
 
 export interface PackageView {
   readonly name: string;
   readonly layer: 'project' | 'home';
   readonly dir: string;
-  readonly status: 'ok' | 'broken' | 'shadowed';
+  readonly status: 'ok' | 'broken' | 'shadowed' | 'inactive';
   readonly reason?: string;
   readonly shadowedBy?: 'project' | 'home';
   readonly version?: string;

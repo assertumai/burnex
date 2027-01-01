@@ -1,0 +1,32 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {
+      "kind": "job.finished",
+      "job": "broken",
+      "status": "failed"
+    },
+    {
+      "kind": "job.finished",
+      "job": "busy",
+      "status": "success"
+    },
+    {
+      "kind": "job.finished",
+      "job": "next",
+      "status": "skipped"
+    },
+    {
+      "kind": "job.finished",
+      "job": "sweep",
+      "status": "success"
+    }
+  ],
+  "absent": [
+    {
+      "kind": "step.started",
+      "step": "never"
+    }
+  ]
+}

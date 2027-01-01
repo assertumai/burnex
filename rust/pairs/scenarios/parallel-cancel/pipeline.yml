@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: parallel-cancel
+concurrency: 2
+jobs:
+  left:
+    steps:
+      - id: hold
+        run: [sh, -c, 'touch "$HOME/left"; sleep 30']
+  right:
+    steps:
+      - id: hold
+        run: [sh, -c, 'until [ -e "$HOME/left" ]; do sleep 0.05; done; touch "$HOME/ready"; sleep 30']
+  next:
+    steps:
+      - id: never
+        run: echo never
+  sweep:
+    needs: all
+    on: always
+    steps:
+      - id: go
+        run: echo swept

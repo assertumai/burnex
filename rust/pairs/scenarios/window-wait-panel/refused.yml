@@ -1,0 +1,7 @@
+version: 1
+kind: review-strategy
+name: refused
+reviewers:
+  - { id: alpha, agent: claude, focus: 'ЛИМИТ-РАЗ. Первый вызов упрётся в окно.' }
+  - { id: beta, agent: claude }
+aggregator: { agent: claude }

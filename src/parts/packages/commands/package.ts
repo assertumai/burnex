@@ -40,6 +40,8 @@ function statusText(summary: PackageSummary): string {
       return 'действует';
     case 'broken':
       return `сломан: ${summary.reason ?? 'причина не названа'}`;
+    case 'inactive':
+      return summary.reason ?? 'не работает';
     case 'shadowed':
       return `затенён пакетом ${summary.shadowedBy === 'project' ? 'проекта' : 'home'}`;
   }

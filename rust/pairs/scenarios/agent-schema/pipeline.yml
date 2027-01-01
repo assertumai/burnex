@@ -1,0 +1,29 @@
+version: 1
+kind: pipeline
+name: agent-schema
+fail_fast: false
+jobs:
+  judge:
+    output: {}
+    steps:
+      - id: decide
+        prompt: ДАЙ-JSON. Вынеси вердикт.
+        output_schema: ./schemas/verdict.json
+        expect:
+          - schema: ./schemas/verdict.json
+  after:
+    needs: [judge]
+    steps:
+      - id: echo
+        run: [echo, 'вердикт ${jobs.judge.output.verdict}, балл ${jobs.judge.output.score}']
+  silent:
+    steps:
+      - id: nothing
+        prompt: Ответь словами, без структуры.
+        output_schema: ./schemas/verdict.json
+        attempts: { max: 2 }
+  crooked:
+    steps:
+      - id: wrong
+        prompt: КРИВОЙ-JSON. Ответь как получится.
+        output_schema: ./schemas/verdict.json

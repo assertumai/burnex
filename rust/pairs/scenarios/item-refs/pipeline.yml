@@ -1,0 +1,30 @@
+version: 1
+kind: pipeline
+name: item-refs
+fail_fast: false
+jobs:
+  good:
+    steps:
+      - id: ask
+        prompt: Работа по пункту
+        context:
+          - item_refs: item.json
+          - materials/one.md
+  missing:
+    steps:
+      - id: ask
+        prompt: Файла материалов нет
+        context:
+          - item_refs: broken.json
+  escape:
+    steps:
+      - id: ask
+        prompt: Путь наружу
+        context:
+          - item_refs: escape.json
+  absent:
+    steps:
+      - id: ask
+        prompt: Записи нет
+        context:
+          - item_refs: no-such.json

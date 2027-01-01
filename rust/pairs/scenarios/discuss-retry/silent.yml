@@ -1,0 +1,13 @@
+version: 1
+kind: discussion-strategy
+name: silent
+rounds: 1
+participants:
+  - id: alpha
+    agent: claude
+  - id: beta
+    agent: claude
+author:
+  agent: claude
+aggregator:
+  agent: claude

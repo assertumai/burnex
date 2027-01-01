@@ -1,0 +1,9 @@
+version: 1
+kind: pipeline
+name: copy-occupied
+workspace: { mode: copy, path: out }
+jobs:
+  use:
+    steps:
+      - id: look
+        run: [ls]

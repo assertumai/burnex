@@ -1,0 +1,16 @@
+version: 1
+kind: pipeline
+name: agent-override
+jobs:
+  talk:
+    session: per_step
+    steps:
+      - id: free
+        prompt: Агент шага не назван.
+      - id: fixed
+        agent: claude
+        prompt: Агент шага назван явно.
+      - id: gate
+        run: [sh, -c, 'test -f "$HOME/second"']
+      - id: again
+        prompt: После возобновления агент прежний.

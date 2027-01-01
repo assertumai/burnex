@@ -1,0 +1,25 @@
+version: 1
+kind: pipeline
+name: environment
+env:
+  LEVEL: pipeline
+  SHARED: from-pipeline
+  AWS_TOKEN: secret-looking
+env_deny: ["AWS_*"]
+shell: [sh, -ec]
+jobs:
+  show:
+    env:
+      LEVEL: job
+      OWN: job-only
+    steps:
+      - id: layers
+        run: 'echo "$LEVEL $SHARED $OWN [$${AWS_TOKEN:-нет}]"'
+      - id: step-level
+        env:
+          LEVEL: step
+        run: [sh, -c, 'echo "$LEVEL $BURNEX_JOB/$BURNEX_STEP попытка $BURNEX_ATTEMPT из $BURNEX_JOB_ATTEMPT_MAX"']
+      - id: paths
+        run: [sh, -c, 'test "$BURNEX_WORKSPACE" = "$PWD" && test -d "$BURNEX_RUN_DIR" && test "$STEPCAST_JOB" = show && echo пути-на-месте']
+      - id: strict-shell
+        run: 'false; echo не-должно-напечататься'

@@ -1,0 +1,52 @@
+name: check
+
+# Обязательная проверка кода: движок на Node (`npm run check` без Rust) и исполнитель
+# на Rust с парными прогонами против него. Обе части — на macOS: на ней движок
+# разрабатывается, на Linux набор ещё не прогонялся.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  node:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:node
+
+  rust:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # Версия закреплена: новый clippy не должен ронять проверку сам по себе.
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --target wasm32-wasip2 && rustup default 1.101.0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+            rust/fixtures/*/target
+            rust/packages/*/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/**/Cargo.lock') }}
+      - run: npm run check:rust

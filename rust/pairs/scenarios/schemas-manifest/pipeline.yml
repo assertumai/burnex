@@ -1,0 +1,15 @@
+version: 1
+kind: pipeline
+name: schemas-manifest
+jobs:
+  one:
+    steps:
+      - id: torn
+        uses: torn
+        with: { tree: 1 }
+      - id: typo
+        uses: typo
+        with: { tree: 1 }
+      - id: plant
+        uses: plant
+        with: { tree: { leaf1: 1, bark: 1 } }

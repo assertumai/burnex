@@ -1,0 +1,1809 @@
+{
+ "cases": [
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 3,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": "false"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 3,
+     "dry": false,
+     "force": false,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": "True"
+   },
+   "what": "with",
+   "owner": "jobs.build",
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 3,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": 5,
+    "force": true,
+    "count": "12",
+    "limit": 4,
+    "dry": "FALSE",
+    "title": true
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "5",
+     "title": "true",
+     "count": 12,
+     "limit": 4,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "force": true
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Не передан обязательный параметр change",
+     "at": "inputs.change",
+     "hint": "Передайте --input change=<значение>",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "force": true
+   },
+   "what": "with",
+   "owner": "jobs.build",
+   "expected": {
+    "error": {
+     "message": "Не передан обязательный параметр change",
+     "at": "jobs.build.with.change",
+     "hint": "Добавьте change в with",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Не передан обязательный параметр force",
+     "at": "inputs.force",
+     "hint": "Передайте --input force=<значение>",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": "да"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр force должен быть логическим, получено да",
+     "at": "inputs.force",
+     "hint": "Допустимы true и false",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": 1
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр force должен быть логическим, получено 1",
+     "at": "inputs.force",
+     "hint": "Допустимы true и false",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "1.5"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр count должен быть целым, получено 1.5",
+     "at": "inputs.count",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": 1.5
+   },
+   "what": "with",
+   "owner": "jobs.a",
+   "expected": {
+    "error": {
+     "message": "Параметр count должен быть целым, получено 1.5",
+     "at": "jobs.a.with.count",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "много"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр count должен быть целым, получено много",
+     "at": "inputs.count",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": ""
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 0,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": " 42 "
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 42,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "0x10"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 16,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "1e3"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 1000,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "-0"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "change": "x",
+     "title": "без названия",
+     "count": 0,
+     "dry": false,
+     "force": true,
+     "textual": 7,
+     "flag": true,
+     "label": "5"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": "Infinity"
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр count должен быть целым, получено Infinity",
+     "at": "inputs.count",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "count": true
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр count должен быть целым, получено true",
+     "at": "inputs.count",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "unknown": 1
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр unknown не объявлен",
+     "at": "inputs.unknown",
+     "hint": "Объявлены: change, count, dry, flag, force, label, limit, textual, title",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "change": {
+     "type": "string",
+     "required": true
+    },
+    "title": {
+     "type": "string",
+     "default": "без названия"
+    },
+    "count": {
+     "type": "int",
+     "default": 3
+    },
+    "limit": {
+     "type": "int"
+    },
+    "dry": {
+     "type": "bool",
+     "default": false
+    },
+    "force": {
+     "type": "bool",
+     "required": true
+    },
+    "textual": {
+     "type": "int",
+     "default": "7"
+    },
+    "flag": {
+     "type": "bool",
+     "default": "TRUE"
+    },
+    "label": {
+     "type": "string",
+     "default": 5
+    }
+   },
+   "provided": {
+    "change": "x",
+    "force": true,
+    "unknown": 1
+   },
+   "what": "with",
+   "owner": "jobs.build",
+   "expected": {
+    "error": {
+     "message": "Параметр unknown не объявлен",
+     "at": "jobs.build.with.unknown",
+     "hint": "Объявлены: change, count, dry, flag, force, label, limit, textual, title",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {},
+   "provided": {
+    "any": 1
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр any не объявлен",
+     "at": "inputs.any",
+     "hint": "Объявленных параметров нет",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {},
+   "provided": {},
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {}
+   }
+  },
+  {
+   "declared": {
+    "bad": {
+     "type": "int",
+     "default": "x"
+    }
+   },
+   "provided": {},
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "error": {
+     "message": "Параметр bad должен быть целым, получено x",
+     "at": "inputs.bad",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "bad": {
+     "type": "bool",
+     "default": "x"
+    }
+   },
+   "provided": {},
+   "what": "with",
+   "owner": "jobs.z",
+   "expected": {
+    "error": {
+     "message": "Параметр bad должен быть логическим, получено x",
+     "at": "jobs.z.with.bad",
+     "hint": "Допустимы true и false",
+     "file": "/work/file.yml"
+    }
+   }
+  },
+  {
+   "declared": {
+    "big": {
+     "type": "int"
+    }
+   },
+   "provided": {
+    "big": 1e+21
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "big": 1e+21
+    }
+   }
+  },
+  {
+   "declared": {
+    "big": {
+     "type": "string"
+    }
+   },
+   "provided": {
+    "big": 1e+21
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "big": "1e+21"
+    }
+   }
+  },
+  {
+   "declared": {
+    "small": {
+     "type": "string"
+    }
+   },
+   "provided": {
+    "small": 0.000001234
+   },
+   "what": "inputs",
+   "owner": null,
+   "expected": {
+    "ok": {
+     "small": "0.000001234"
+    }
+   }
+  }
+ ],
+ "printed": [
+  {
+   "value": 0,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "expected": "0"
+  },
+  {
+   "value": 0,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    128
+   ],
+   "expected": "0"
+  },
+  {
+   "value": 1,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    240,
+    63
+   ],
+   "expected": "1"
+  },
+  {
+   "value": -1,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    240,
+    191
+   ],
+   "expected": "-1"
+  },
+  {
+   "value": 0.1,
+   "bits": [
+    154,
+    153,
+    153,
+    153,
+    153,
+    153,
+    185,
+    63
+   ],
+   "expected": "0.1"
+  },
+  {
+   "value": 1.5,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    248,
+    63
+   ],
+   "expected": "1.5"
+  },
+  {
+   "value": 123456789,
+   "bits": [
+    0,
+    0,
+    0,
+    84,
+    52,
+    111,
+    157,
+    65
+   ],
+   "expected": "123456789"
+  },
+  {
+   "value": 1e+21,
+   "bits": [
+    80,
+    239,
+    226,
+    214,
+    228,
+    26,
+    75,
+    68
+   ],
+   "expected": "1e+21"
+  },
+  {
+   "value": 100000000000000000000,
+   "bits": [
+    64,
+    140,
+    181,
+    120,
+    29,
+    175,
+    21,
+    68
+   ],
+   "expected": "100000000000000000000"
+  },
+  {
+   "value": 123456789012345680000,
+   "bits": [
+    218,
+    188,
+    4,
+    126,
+    58,
+    197,
+    26,
+    68
+   ],
+   "expected": "123456789012345680000"
+  },
+  {
+   "value": 1.5e+21,
+   "bits": [
+    124,
+    51,
+    42,
+    161,
+    43,
+    84,
+    84,
+    68
+   ],
+   "expected": "1.5e+21"
+  },
+  {
+   "value": 0.000001,
+   "bits": [
+    141,
+    237,
+    181,
+    160,
+    247,
+    198,
+    176,
+    62
+   ],
+   "expected": "0.000001"
+  },
+  {
+   "value": 1e-7,
+   "bits": [
+    72,
+    175,
+    188,
+    154,
+    242,
+    215,
+    122,
+    62
+   ],
+   "expected": "1e-7"
+  },
+  {
+   "value": 1.234e-7,
+   "bits": [
+    18,
+    62,
+    2,
+    225,
+    253,
+    143,
+    128,
+    62
+   ],
+   "expected": "1.234e-7"
+  },
+  {
+   "value": 0.000001234,
+   "bits": [
+    150,
+    205,
+    66,
+    89,
+    253,
+    179,
+    180,
+    62
+   ],
+   "expected": "0.000001234"
+  },
+  {
+   "value": 5e-324,
+   "bits": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "expected": "5e-324"
+  },
+  {
+   "value": 1.7976931348623157e+308,
+   "bits": [
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    239,
+    127
+   ],
+   "expected": "1.7976931348623157e+308"
+  },
+  {
+   "value": -2.5e-9,
+   "bits": [
+    58,
+    140,
+    48,
+    226,
+    142,
+    121,
+    37,
+    190
+   ],
+   "expected": "-2.5e-9"
+  },
+  {
+   "value": 100,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    89,
+    64
+   ],
+   "expected": "100"
+  },
+  {
+   "value": 0.30000000000000004,
+   "bits": [
+    52,
+    51,
+    51,
+    51,
+    51,
+    51,
+    211,
+    63
+   ],
+   "expected": "0.30000000000000004"
+  },
+  {
+   "value": 9007199254740992,
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    64,
+    67
+   ],
+   "expected": "9007199254740992"
+  },
+  {
+   "value": 0.3333333333333333,
+   "bits": [
+    85,
+    85,
+    85,
+    85,
+    85,
+    85,
+    213,
+    63
+   ],
+   "expected": "0.3333333333333333"
+  },
+  {
+   "value": "NaN",
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    248,
+    127
+   ],
+   "expected": "NaN"
+  },
+  {
+   "value": "Infinity",
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    240,
+    127
+   ],
+   "expected": "Infinity"
+  },
+  {
+   "value": "-Infinity",
+   "bits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    240,
+    255
+   ],
+   "expected": "-Infinity"
+  }
+ ],
+ "numbers": [
+  {
+   "text": "",
+   "expected": "0"
+  },
+  {
+   "text": " ",
+   "expected": "0"
+  },
+  {
+   "text": "0",
+   "expected": "0"
+  },
+  {
+   "text": "-0",
+   "expected": "0"
+  },
+  {
+   "text": "+5",
+   "expected": "5"
+  },
+  {
+   "text": "12",
+   "expected": "12"
+  },
+  {
+   "text": " 12 ",
+   "expected": "12"
+  },
+  {
+   "text": "1.5",
+   "expected": "1.5"
+  },
+  {
+   "text": ".5",
+   "expected": "0.5"
+  },
+  {
+   "text": "5.",
+   "expected": "5"
+  },
+  {
+   "text": "1e3",
+   "expected": "1000"
+  },
+  {
+   "text": "1E-2",
+   "expected": "0.01"
+  },
+  {
+   "text": "1e",
+   "expected": "NaN"
+  },
+  {
+   "text": "e3",
+   "expected": "NaN"
+  },
+  {
+   "text": "0x10",
+   "expected": "16"
+  },
+  {
+   "text": "0X1f",
+   "expected": "31"
+  },
+  {
+   "text": "-0x10",
+   "expected": "NaN"
+  },
+  {
+   "text": "0b101",
+   "expected": "5"
+  },
+  {
+   "text": "0o17",
+   "expected": "15"
+  },
+  {
+   "text": "0b",
+   "expected": "NaN"
+  },
+  {
+   "text": "Infinity",
+   "expected": "Infinity"
+  },
+  {
+   "text": "-Infinity",
+   "expected": "-Infinity"
+  },
+  {
+   "text": "+Infinity",
+   "expected": "Infinity"
+  },
+  {
+   "text": "infinity",
+   "expected": "NaN"
+  },
+  {
+   "text": "inf",
+   "expected": "NaN"
+  },
+  {
+   "text": "NaN",
+   "expected": "NaN"
+  },
+  {
+   "text": "nan",
+   "expected": "NaN"
+  },
+  {
+   "text": "1_000",
+   "expected": "NaN"
+  },
+  {
+   "text": "1,5",
+   "expected": "NaN"
+  },
+  {
+   "text": "12abc",
+   "expected": "NaN"
+  },
+  {
+   "text": "--1",
+   "expected": "NaN"
+  },
+  {
+   "text": "1 2",
+   "expected": "NaN"
+  },
+  {
+   "text": "\n7\t",
+   "expected": "7"
+  },
+  {
+   "text": "﻿8",
+   "expected": "8"
+  },
+  {
+   "text": "00012",
+   "expected": "12"
+  },
+  {
+   "text": "1.2.3",
+   "expected": "NaN"
+  },
+  {
+   "text": "9007199254740993",
+   "expected": "9007199254740992"
+  },
+  {
+   "text": "1e400",
+   "expected": "Infinity"
+  },
+  {
+   "text": "0.1e1",
+   "expected": "1"
+  },
+  {
+   "text": "+.5e+1",
+   "expected": "5"
+  },
+  {
+   "text": ".",
+   "expected": "NaN"
+  },
+  {
+   "text": "+",
+   "expected": "NaN"
+  },
+  {
+   "text": "-",
+   "expected": "NaN"
+  },
+  {
+   "text": "0x",
+   "expected": "NaN"
+  },
+  {
+   "text": "٣",
+   "expected": "NaN"
+  }
+ ]
+}

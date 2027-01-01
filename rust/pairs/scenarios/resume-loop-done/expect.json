@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "tree.restored"},
+    {"kind": "step.reused", "job": "write", "step": "add"},
+    {"kind": "job.finished", "job": "write", "status": "success"},
+    {"kind": "step.reused", "job": "check", "step": "enough"},
+    {"kind": "job.finished", "job": "check", "status": "success"},
+    {"kind": "loop.pass.finished", "loop": "polish", "continue": false, "iteration": 1},
+    {"kind": "loop.finished", "status": "success", "loop": "polish", "verdict": "done"},
+    {"kind": "job.finished", "job": "finish", "status": "success"}
+  ]
+}

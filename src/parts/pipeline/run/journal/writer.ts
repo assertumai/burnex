@@ -205,7 +205,7 @@ export class RunJournal {
   }
 
   writeStatus(status: RunStatus): void {
-    atomicWrite(this.paths.status, `${JSON.stringify(status, null, 2)}\n`);
+    atomicWrite(this.paths.status, `${JSON.stringify(this.masker.maskReasons(status), null, 2)}\n`);
   }
 
   writeUsage(usage: UsageReport): void {

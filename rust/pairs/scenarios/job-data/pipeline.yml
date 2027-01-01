@@ -1,0 +1,41 @@
+version: 1
+kind: pipeline
+name: job-data
+fail_fast: false
+jobs:
+  publish:
+    data: [sha, note]
+    steps:
+      - id: write
+        run: [sh, -c, 'printf "{\"sha\": \"abc123\", \"note\": \"готово\", \"count\": 3}" > "$BURNEX_JOB_DIR/data.json"']
+      - id: more
+        run: [echo, дальше]
+  read:
+    needs: [publish]
+    steps:
+      - id: show
+        run: [echo, 'sha ${jobs.publish.data.sha}, заметка ${jobs.publish.data.note}']
+  sneaky:
+    data: [sha]
+    attempts: { max: 2 }
+    steps:
+      - id: write
+        run: [sh, -c, 'printf "{\"sha\": \"abc\", \"extra\": \"x\"}" > "$BURNEX_JOB_DIR/data.json"']
+      - id: never
+        run: [echo, не дойдёт]
+  after-sneaky:
+    needs: [sneaky]
+    on: failure
+    steps:
+      - id: show
+        run: [echo, 'sha упавшей ${jobs.sneaky.data.sha}']
+  quiet:
+    data: [later]
+    steps:
+      - id: nothing
+        run: [echo, молчу]
+  absent:
+    needs: [quiet]
+    steps:
+      - id: show
+        run: [echo, '${jobs.quiet.data.later}']

@@ -22,6 +22,8 @@ import {
   PageHeader,
   type BadgeVariant,
 } from '@burnex/ui';
+import { KernelPackages } from './KernelPackages';
+import './connections.css';
 import './packages.css';
 
 /**
@@ -43,6 +45,7 @@ const KIND_ORDER: readonly PackageResourceKind[] = [
   'scripts',
   'plugins',
   'widgets',
+  'screens',
   'dashboards',
   'routes',
 ];
@@ -56,12 +59,14 @@ const STATUS_VARIANT: Readonly<Record<PackageView['status'], BadgeVariant>> = {
   ok: 'success',
   broken: 'destructive',
   shadowed: 'secondary',
+  inactive: 'secondary',
 };
 
 const STATUS_TITLE: Readonly<Record<PackageView['status'], string>> = {
   ok: 'in effect',
   broken: 'broken',
   shadowed: 'shadowed',
+  inactive: 'off',
 };
 
 /** Пайплайн пакета вызывается адресом `<пакет>:<имя>`; прочие виды — собственным именем. */
@@ -137,6 +142,7 @@ function PackageCard({
             <AlertDescription>{pack.reason}</AlertDescription>
           </Alert>
         ) : null}
+        {pack.status === 'inactive' && pack.reason !== undefined ? <p className="packages-reason dim">{pack.reason}</p> : null}
         {pack.status === 'shadowed' ? (
           <p className="packages-reason dim">Shadowed by a {pack.shadowedBy ?? 'project'} package of the same name.</p>
         ) : null}
@@ -233,6 +239,7 @@ export function Packages(): JSX.Element {
           <PackagesList overview={overview} />
         </div>
       )}
+      <KernelPackages />
     </>
   );
 }

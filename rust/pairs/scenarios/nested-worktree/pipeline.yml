@@ -1,0 +1,65 @@
+version: 1
+kind: pipeline
+name: nested-worktree
+fail_fast: false
+workspace: { mode: worktree }
+jobs:
+  first:
+    steps:
+      - id: write
+        run: [sh, -c, 'echo one > one.txt; echo one >> part/inner.txt; echo lib >> vendor/lib/lib.txt; git status --porcelain | sort; git -C part status --porcelain | sort']
+        expect:
+          - changed_only: ["one.txt", "part/**", "vendor/**"]
+  second:
+    needs: [first]
+    steps:
+      - id: more
+        run: [sh, -c, 'cat one.txt part/inner.txt; echo two > part/two.txt; rm root.txt']
+  side:
+    needs: [first]
+    workspace: { tree: own }
+    steps:
+      - id: branch
+        run: [sh, -c, 'ls . part vendor/lib | tr "\n" " "; echo side > vendor/lib/side.txt; git -C vendor/lib status --porcelain | sort']
+  after-side:
+    needs: [side, second]
+    workspace: { tree: own, inherit: side }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls . part vendor/lib | tr "\n" " "; cat part/inner.txt vendor/lib/lib.txt']
+  after-second:
+    needs: [second, after-side]
+    workspace: { tree: own, inherit: second }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls . part vendor/lib | tr "\n" " "; cat part/inner.txt']
+  flaky:
+    needs: [after-second]
+    workspace: { tree: own, inherit: none }
+    attempts: { max: 2 }
+    steps:
+      - id: dirty
+        run: [sh, -c, 'echo junk >> part/junk.txt; echo more >> vendor/lib/lib.txt; echo x >> root.txt']
+      - id: second-time
+        run: [sh, -c, 'cat part/junk.txt vendor/lib/lib.txt root.txt; test -f "$BURNEX_RUN_DIR/seen" || { touch "$BURNEX_RUN_DIR/seen"; exit 1; }']
+  unused:
+    needs: [flaky]
+    if: "false"
+    workspace: { tree: own }
+    steps:
+      - id: never
+        run: echo never
+  ghost:
+    needs: [first]
+    if: "false"
+    workspace: { tree: own }
+    steps:
+      - id: never
+        run: echo never
+  heir:
+    needs: [ghost, unused]
+    on: always
+    workspace: { tree: own, inherit: ghost }
+    steps:
+      - id: see
+        run: [sh, -c, 'ls . part vendor/lib | tr "\n" " "; cat part/inner.txt vendor/lib/lib.txt; git status --porcelain | sort; git -C part status --porcelain | sort; git -C vendor/lib status --porcelain | sort']

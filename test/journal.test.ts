@@ -46,6 +46,7 @@ import { isRunOrAncestor, runOwnerJudge } from '../src/parts/pipeline/run/journa
 import { AttemptRecordSchema, EventSchema, JobRecordSchema, RunManifestSchema, RunStatusSchema, type RunStatus } from '../src/parts/pipeline/run/journal/schema.js';
 import { BurnexError } from '../src/kernel/errors.js';
 import { expandPipeline } from '../src/parts/pipeline/document/expand.js';
+import { assertOwnExecutor } from '../src/parts/pipeline/run/resumePlan.js';
 import { runPipeline } from '../src/parts/pipeline/run/runner.js';
 import { createFakeBackend, resultLine } from '../src/parts/pipeline/backend/fake.js';
 import type { Config } from '../src/parts/pipeline/config/resolve.js';
@@ -1636,6 +1637,33 @@ jobs:
 });
 
 describe('run-journal: версия формата и диагноз чтения', () => {
+  it('манифест несёт исполнителя и владельца, а чужой прогон не возобновляется', () => {
+    const { runsRoot, projectRoot } = bed();
+    const journal = RunJournal.create({ runsRoot, projectRoot });
+
+    // Прогон без поля исполнителя вёл нынешний движок: он свой.
+    journal.writeManifest(sampleManifest(journal.paths.runId));
+    const own = readManifest(journal.paths);
+    assert.equal(own.executor, undefined);
+    assert.doesNotThrow(() => assertOwnExecutor({ paths: journal.paths, manifest: own, status: {} as RunStatus }));
+
+    journal.writeManifest({
+      ...sampleManifest(journal.paths.runId),
+      executor: 'rust',
+      owner: { instance: 'daemon-1', expires_at: '2026-08-16T10:06:00.000Z' },
+    });
+    const foreign = readManifest(journal.paths);
+    assert.equal(foreign.executor, 'rust');
+    assert.deepEqual(foreign.owner, { instance: 'daemon-1', expires_at: '2026-08-16T10:06:00.000Z' });
+    assert.throws(
+      () => assertOwnExecutor({ paths: journal.paths, manifest: foreign, status: {} as RunStatus }),
+      (error: unknown) => error instanceof BurnexError && /вёл исполнитель rust/.test(error.message),
+    );
+
+    // Незнакомый исполнитель — не молчаливый пропуск, а отказ схемы.
+    assert.equal(RunManifestSchema.safeParse({ ...foreign, executor: 'go' }).success, false);
+  });
+
   // Сценарий: «Новый прогон объявляет версию»
   it('манифест несёт версию формата и в начальной, и в финальной записи', () => {
     const { runsRoot, projectRoot } = bed();

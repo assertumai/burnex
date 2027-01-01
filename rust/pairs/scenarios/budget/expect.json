@@ -1,0 +1,16 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "expect.failed", "job": "tight", "step": "one", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "tight", "step": "one", "dimension": "tokens"},
+    {"kind": "job.finished", "job": "tight", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "capped", "step": "b", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "capped", "step": "b", "dimension": "cost"},
+    {"kind": "job.finished", "job": "capped", "status": "budget_exceeded"},
+    {"kind": "expect.failed", "job": "cut", "step": "long", "predicate": "canceled"},
+    {"kind": "budget.exceeded", "job": "cut", "step": "long", "dimension": "tokens"},
+    {"kind": "job.finished", "job": "cut", "status": "budget_exceeded"},
+    {"kind": "job.finished", "job": "after", "status": "skipped"}
+  ]
+}

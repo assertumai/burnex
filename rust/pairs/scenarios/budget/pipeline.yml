@@ -1,0 +1,36 @@
+version: 1
+kind: pipeline
+name: budget
+fail_fast: false
+jobs:
+  tight:
+    steps:
+      - id: one
+        prompt: Первый вопрос ПОСЛЕ
+        budget: { tokens: 1000 }
+      - id: two
+        run: [echo, дальше]
+  capped:
+    budget: { cost: 0.02 }
+    steps:
+      - id: a
+        session: fresh-a
+        prompt: Вопрос а
+      - id: b
+        session: fresh-b
+        prompt: Вопрос б ПОСЛЕ
+      - id: c
+        session: fresh-c
+        prompt: Вопрос в
+  cut:
+    steps:
+      - id: long
+        prompt: ПОТОК ДОЛГО считай
+        budget: { tokens: 600 }
+      - id: never
+        run: [echo, не дойдёт]
+  after:
+    needs: [capped]
+    steps:
+      - id: see
+        run: [echo, после]

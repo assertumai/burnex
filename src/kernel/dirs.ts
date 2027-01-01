@@ -2,6 +2,8 @@ import { existsSync, lstatSync, renameSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import { readEngineEnv } from './env-names.js';
+
 /**
  * Имена каталогов и файлов движка на диске.
  *
@@ -38,8 +40,16 @@ export function hasLegacyCabinet(root: string): boolean {
   return !existsSync(join(root, CABINET_DIR_NAME)) && existsSync(join(root, LEGACY_CABINET_DIR_NAME));
 }
 
-/** Домашний каталог движка: `~/.burnex`, при его отсутствии и наличии `~/.stepcast` — тот. */
+/**
+ * Домашний каталог движка: `~/.burnex`, при его отсутствии и наличии `~/.stepcast` — тот.
+ *
+ * `BURNEX_HOME` называет его прямо, но только для самого пользователя процесса: дом, заданный
+ * вызывающим (проверка с подставным домом), переменная не подменяет. То же правило в ядре на
+ * Rust (`home_root`): иначе пакеты и прогоны искались бы в разных каталогах.
+ */
 export function homeRoot(home: string = homedir()): string {
+  const named = home === homedir() ? readEngineEnv(process.env, 'HOME') : undefined;
+  if (named !== undefined) return named;
   return preferExisting(join(home, CABINET_DIR_NAME), join(home, LEGACY_CABINET_DIR_NAME));
 }
 

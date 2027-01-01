@@ -1,0 +1,1053 @@
+[
+ {
+  "fn": "formatTokens",
+  "args": [
+   0
+  ],
+  "expected": {
+   "ok": "0"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   999
+  ],
+  "expected": {
+   "ok": "999"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   1000
+  ],
+  "expected": {
+   "ok": "1k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   1150
+  ],
+  "expected": {
+   "ok": "1.1k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   1250
+  ],
+  "expected": {
+   "ok": "1.3k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   1500
+  ],
+  "expected": {
+   "ok": "1.5k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   26950
+  ],
+  "expected": {
+   "ok": "26.9k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   999950
+  ],
+  "expected": {
+   "ok": "1000.0k"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   1000000
+  ],
+  "expected": {
+   "ok": "1M"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   2500000
+  ],
+  "expected": {
+   "ok": "2.5M"
+  }
+ },
+ {
+  "fn": "formatTokens",
+  "args": [
+   12.5
+  ],
+  "expected": {
+   "ok": "12.5"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   0
+  ],
+  "expected": {
+   "ok": "$0.0000"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   1
+  ],
+  "expected": {
+   "ok": "$0.0000"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   12345
+  ],
+  "expected": {
+   "ok": "$0.0123"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   999999
+  ],
+  "expected": {
+   "ok": "$1.0000"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   1000000
+  ],
+  "expected": {
+   "ok": "$1.00"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   1234567
+  ],
+  "expected": {
+   "ok": "$1.23"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   1005000
+  ],
+  "expected": {
+   "ok": "$1.00"
+  }
+ },
+ {
+  "fn": "formatMoney",
+  "args": [
+   -2500000
+  ],
+  "expected": {
+   "ok": "$-2.50"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   0
+  ],
+  "expected": {
+   "ok": "0s"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   499
+  ],
+  "expected": {
+   "ok": "0s"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   500
+  ],
+  "expected": {
+   "ok": "1s"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   1000
+  ],
+  "expected": {
+   "ok": "1s"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   61500
+  ],
+  "expected": {
+   "ok": "62s"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   120000
+  ],
+  "expected": {
+   "ok": "2m"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   3600000
+  ],
+  "expected": {
+   "ok": "1h"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   5400000
+  ],
+  "expected": {
+   "ok": "90m"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   86400000
+  ],
+  "expected": {
+   "ok": "1d"
+  }
+ },
+ {
+  "fn": "formatDuration",
+  "args": [
+   90000000
+  ],
+  "expected": {
+   "ok": "25h"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   0
+  ],
+  "expected": {
+   "ok": "0 Б"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   1023
+  ],
+  "expected": {
+   "ok": "1023 Б"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   1024
+  ],
+  "expected": {
+   "ok": "1 КБ"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   1536
+  ],
+  "expected": {
+   "ok": "1.5 КБ"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   1048576
+  ],
+  "expected": {
+   "ok": "1 МБ"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   5000000000
+  ],
+  "expected": {
+   "ok": "4.7 ГБ"
+  }
+ },
+ {
+  "fn": "formatBytes",
+  "args": [
+   2000000000000
+  ],
+  "expected": {
+   "ok": "1862.6 ГБ"
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "500k"
+  ],
+  "expected": {
+   "ok": 500000
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "1.5M"
+  ],
+  "expected": {
+   "ok": 1500000
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "200000"
+  ],
+  "expected": {
+   "ok": 200000
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   " 12 "
+  ],
+  "expected": {
+   "ok": 12
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "0.4"
+  ],
+  "expected": {
+   "ok": 0
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "1.5m"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс величины в токенах: m",
+    "hint": "Регистр различается: k — тысячи, M — миллионы. Строчная m означает минуты и в токенах недопустима."
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "1K"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс величины в токенах: K",
+    "hint": "Регистр различается: k — тысячи, M — миллионы. Строчная m означает минуты и в токенах недопустима."
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "2x"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс величины в токенах: x",
+    "hint": "Допустимые суффиксы: k (тысячи), M (миллионы)"
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "k"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать величину в токенах: k",
+    "hint": "Ожидается число с необязательным суффиксом k или M, например 500k или 1.5M"
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   ""
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать величину в токенах: ",
+    "hint": "Ожидается число с необязательным суффиксом k или M, например 500k или 1.5M"
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "-1"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать величину в токенах: -1",
+    "hint": "Ожидается число с необязательным суффиксом k или M, например 500k или 1.5M"
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   250.6
+  ],
+  "expected": {
+   "ok": 251
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   -1
+  ],
+  "expected": {
+   "error": {
+    "message": "Величина в токенах должна быть неотрицательным числом, получено -1",
+    "hint": "Например: 500k, 1.5M, 200000"
+   }
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   1e+21
+  ],
+  "expected": {
+   "ok": 1e+21
+  }
+ },
+ {
+  "fn": "parseTokens",
+  "args": [
+   "12q",
+   "budget.tokens"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс величины в токенах: q",
+    "at": "budget.tokens",
+    "hint": "Допустимые суффиксы: k (тысячи), M (миллионы)"
+   }
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "30s"
+  ],
+  "expected": {
+   "ok": 30000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "5m"
+  ],
+  "expected": {
+   "ok": 300000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "2h"
+  ],
+  "expected": {
+   "ok": 7200000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "30d"
+  ],
+  "expected": {
+   "ok": 2592000000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "1.5h"
+  ],
+  "expected": {
+   "ok": 5400000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "45"
+  ],
+  "expected": {
+   "ok": 45000
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "0.0005s"
+  ],
+  "expected": {
+   "ok": 1
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "5M"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс длительности: M",
+    "hint": "Регистр различается: m — минуты, M — миллионы и применимо только к токенам."
+   }
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "5w"
+  ],
+  "expected": {
+   "error": {
+    "message": "Неизвестный суффикс длительности: w",
+    "hint": "Допустимые суффиксы: s, m, h, d"
+   }
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "m"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать длительность: m",
+    "hint": "Ожидается число с суффиксом s, m, h или d, например 30m"
+   }
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   2.5
+  ],
+  "expected": {
+   "ok": 2500
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   -3
+  ],
+  "expected": {
+   "error": {
+    "message": "Длительность должна быть неотрицательным числом, получено -3",
+    "hint": "Например: 30s, 5m, 2h, 30d"
+   }
+  }
+ },
+ {
+  "fn": "parseDuration",
+  "args": [
+   "x",
+   "timeout"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать длительность: x",
+    "at": "timeout",
+    "hint": "Ожидается число с суффиксом s, m, h или d, например 30m"
+   }
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "12"
+  ],
+  "expected": {
+   "ok": 12000000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "12.5"
+  ],
+  "expected": {
+   "ok": 12500000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "$12.50"
+  ],
+  "expected": {
+   "ok": 12500000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "$ 3"
+  ],
+  "expected": {
+   "ok": 3000000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   " 7 "
+  ],
+  "expected": {
+   "ok": 7000000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "12 $"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать денежную величину: 12 $",
+    "hint": "Ожидается число долларов с необязательным знаком $, например 12.50 или \"$12.50\". Иная валюта не поддерживается."
+   }
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "€5"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать денежную величину: €5",
+    "hint": "Ожидается число долларов с необязательным знаком $, например 12.50 или \"$12.50\". Иная валюта не поддерживается."
+   }
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   "1,5"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать денежную величину: 1,5",
+    "hint": "Ожидается число долларов с необязательным знаком $, например 12.50 или \"$12.50\". Иная валюта не поддерживается."
+   }
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   0.1
+  ],
+  "expected": {
+   "ok": 100000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   3
+  ],
+  "expected": {
+   "ok": 3000000
+  }
+ },
+ {
+  "fn": "parseMoney",
+  "args": [
+   -1
+  ],
+  "expected": {
+   "error": {
+    "message": "Денежная величина должна быть неотрицательным числом, получено -1",
+    "hint": "Например: 12, 12.5, \"$12.50\""
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "1"
+  ],
+  "expected": {
+   "ok": 1
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "20"
+  ],
+  "expected": {
+   "ok": 20
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   " 4 "
+  ],
+  "expected": {
+   "ok": 4
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "0"
+  ],
+  "expected": {
+   "error": {
+    "message": "Счётчик должен быть положительным числом, получено 0",
+    "hint": "Например: 1, 4, 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "1.5"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать счётчик: 1.5",
+    "hint": "Ожидается целое положительное число, например 1, 4 или 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "5k"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать счётчик: 5k",
+    "hint": "Счётчик не принимает суффиксов величин, например k или M"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "abc"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать счётчик: abc",
+    "hint": "Ожидается целое положительное число, например 1, 4 или 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "-2"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать счётчик: -2",
+    "hint": "Ожидается целое положительное число, например 1, 4 или 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   3
+  ],
+  "expected": {
+   "ok": 3
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   0
+  ],
+  "expected": {
+   "error": {
+    "message": "Счётчик должен быть целым положительным числом, получено 0",
+    "hint": "Например: 1, 4, 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   2.5
+  ],
+  "expected": {
+   "error": {
+    "message": "Счётчик должен быть целым положительным числом, получено 2.5",
+    "hint": "Например: 1, 4, 20"
+   }
+  }
+ },
+ {
+  "fn": "parseCount",
+  "args": [
+   "x",
+   "attempts",
+   "конфигурации"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать счётчик: x",
+    "at": "attempts",
+    "hint": "Ожидается целое положительное число, например 1, 4 или 20. Значение получено из конфигурации"
+   }
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "0"
+  ],
+  "expected": {
+   "ok": 0
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "50"
+  ],
+  "expected": {
+   "ok": 50
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "87.5"
+  ],
+  "expected": {
+   "ok": 87.5
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "100"
+  ],
+  "expected": {
+   "ok": 100
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "100.1"
+  ],
+  "expected": {
+   "error": {
+    "message": "Процент должен быть числом от 0 до 100, получено 100.1",
+    "hint": "Например: 0, 50, 87.5"
+   }
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "-1"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать процент: -1",
+    "hint": "Ожидается число от 0 до 100, например 50 или 87.5"
+   }
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   "half"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать процент: half",
+    "hint": "Ожидается число от 0 до 100, например 50 или 87.5"
+   }
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   42
+  ],
+  "expected": {
+   "ok": 42
+  }
+ },
+ {
+  "fn": "parsePercent",
+  "args": [
+   101
+  ],
+  "expected": {
+   "error": {
+    "message": "Процент должен быть числом от 0 до 100, получено 101",
+    "hint": "Например: 0, 50, 87.5"
+   }
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "0"
+  ],
+  "expected": {
+   "ok": 0
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "1"
+  ],
+  "expected": {
+   "ok": 1
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "-1"
+  ],
+  "expected": {
+   "ok": -1
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   " 3 "
+  ],
+  "expected": {
+   "ok": 3
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "1.5"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать код возврата: 1.5",
+    "hint": "Ожидается целое число, например 0, 1 или -1"
+   }
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "x"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать код возврата: x",
+    "hint": "Ожидается целое число, например 0, 1 или -1"
+   }
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   "+1"
+  ],
+  "expected": {
+   "error": {
+    "message": "Не удалось разобрать код возврата: +1",
+    "hint": "Ожидается целое число, например 0, 1 или -1"
+   }
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   7
+  ],
+  "expected": {
+   "ok": 7
+  }
+ },
+ {
+  "fn": "parseExitCode",
+  "args": [
+   1.5
+  ],
+  "expected": {
+   "error": {
+    "message": "Код возврата должен быть целым числом, получено 1.5",
+    "hint": "Например: 0, 1, -1"
+   }
+  }
+ }
+]

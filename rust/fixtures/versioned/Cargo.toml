@@ -1,0 +1,21 @@
+[package]
+name = "versioned"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Вторая версия с той же библиотекой и версия с несовместимой.
+two = []
+broken = []
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

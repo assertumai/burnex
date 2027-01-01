@@ -1,0 +1,11 @@
+version: 1
+kind: pipeline
+name: shadow-undeclared
+jobs:
+  only:
+    steps:
+      - id: known
+        run: 'true'
+        external: false
+      - id: forgotten
+        run: 'true'

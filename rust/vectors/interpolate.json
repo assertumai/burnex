@@ -1,0 +1,5793 @@
+{
+ "scopes": {
+  "expand": {
+   "values": {
+    "inputs": {
+     "change": "add-login",
+     "count": 3,
+     "ratio": 0.5,
+     "dry": true,
+     "off": false,
+     "tags": [
+      "a",
+      "b"
+     ],
+     "empty": [],
+     "mixed": [
+      "a",
+      1
+     ],
+     "nested": {
+      "name": "x",
+      "deep": {
+       "leaf": "лист"
+      }
+     },
+     "nothing": null,
+     "blank": ""
+    },
+    "project": {
+     "edit_paths": [
+      "src/**",
+      "test/**"
+     ],
+     "spec": {
+      "dir": "openspec"
+     },
+     "name": "burnex"
+    }
+   },
+   "deferred": [
+    "jobs",
+    "steps"
+   ]
+  },
+  "late": {
+   "values": {
+    "inputs": {
+     "change": "add-login",
+     "count": 3,
+     "ratio": 0.5,
+     "dry": true,
+     "off": false,
+     "tags": [
+      "a",
+      "b"
+     ],
+     "empty": [],
+     "mixed": [
+      "a",
+      1
+     ],
+     "nested": {
+      "name": "x",
+      "deep": {
+       "leaf": "лист"
+      }
+     },
+     "nothing": null,
+     "blank": ""
+    },
+    "project": {
+     "edit_paths": [
+      "src/**",
+      "test/**"
+     ],
+     "spec": {
+      "dir": "openspec"
+     },
+     "name": "burnex"
+    }
+   },
+   "deferred": [
+    "jobs",
+    "steps"
+   ],
+   "mode": "late"
+  },
+  "hinted": {
+   "values": {
+    "inputs": {
+     "change": "add-login",
+     "count": 3,
+     "ratio": 0.5,
+     "dry": true,
+     "off": false,
+     "tags": [
+      "a",
+      "b"
+     ],
+     "empty": [],
+     "mixed": [
+      "a",
+      1
+     ],
+     "nested": {
+      "name": "x",
+      "deep": {
+       "leaf": "лист"
+      }
+     },
+     "nothing": null,
+     "blank": ""
+    },
+    "project": {
+     "edit_paths": [
+      "src/**",
+      "test/**"
+     ],
+     "spec": {
+      "dir": "openspec"
+     },
+     "name": "burnex"
+    }
+   },
+   "deferred": [
+    "jobs",
+    "steps"
+   ],
+   "hints": {
+    "unknown": "Пространство unknown появится позже"
+   },
+   "origin": "job:build",
+   "file": "jobs/build.yml"
+  }
+ },
+ "strings": [
+  {
+   "scope": "expand",
+   "template": "plain text",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "plain text",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.change}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "до ${inputs.change} после",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "до add-login после",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${ inputs.change }",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.count}/${inputs.ratio}/${inputs.dry}/${inputs.off}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "3/0.5/true/false",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.ratio",
+       "namespace": "inputs",
+       "path": "ratio",
+       "deferred": false,
+       "line": 1,
+       "column": 17
+      },
+      {
+       "expression": "inputs.dry",
+       "namespace": "inputs",
+       "path": "dry",
+       "deferred": false,
+       "line": 1,
+       "column": 33
+      },
+      {
+       "expression": "inputs.off",
+       "namespace": "inputs",
+       "path": "off",
+       "deferred": false,
+       "line": 1,
+       "column": 47
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.nested.name}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "x",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.name",
+       "namespace": "inputs",
+       "path": "nested.name",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.nested.deep.leaf}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "лист",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.deep.leaf",
+       "namespace": "inputs",
+       "path": "nested.deep.leaf",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.blank}|",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "|",
+     "substitutions": [
+      {
+       "expression": "inputs.blank",
+       "namespace": "inputs",
+       "path": "blank",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.tags.1}${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "ba",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.1",
+       "namespace": "inputs",
+       "path": "tags.1",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "line": 1,
+       "column": 17
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${jobs.build.data.sha}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs.build.data.sha}",
+     "substitutions": [
+      {
+       "expression": "jobs.build.data.sha",
+       "namespace": "jobs",
+       "path": "build.data.sha",
+       "deferred": true,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "a ${jobs.x} b ${steps.y.z} c",
+   "placeholder": true,
+   "namespaces": [
+    "jobs",
+    "steps"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a ${jobs.x} b ${steps.y.z} c",
+     "substitutions": [
+      {
+       "expression": "jobs.x",
+       "namespace": "jobs",
+       "path": "x",
+       "deferred": true,
+       "line": 1,
+       "column": 3
+      },
+      {
+       "expression": "steps.y.z",
+       "namespace": "steps",
+       "path": "y.z",
+       "deferred": true,
+       "line": 1,
+       "column": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${jobs}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs}",
+     "substitutions": [
+      {
+       "expression": "jobs",
+       "namespace": "jobs",
+       "path": "",
+       "deferred": true,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$${jobs.build}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$${jobs.build}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$${",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "цена $5 и ${inputs.count}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "цена $5 и 3",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "line": 1,
+       "column": 11
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$${ inputs.change }",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${ inputs.change }",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.change",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "$ {inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$ {inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "{inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "{inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "}${inputs.change}{",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "}add-login{",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 2
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "строка 1\nстрока 2 ${inputs.change}\n${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "строка 1\nстрока 2 add-login\n${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 2,
+       "column": 10
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "line": 3,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "😀 ${inputs.change} 😀 ${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "😀 add-login 😀 ${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 4
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "line": 1,
+       "column": 24
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.absent}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.nested.absent.more}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested.absent.more не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.nested.absent.more объявлено"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.nothing}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nothing даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.nested}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.tags}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.empty}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.empty даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.mixed}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.mixed даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "unknown"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Доступны: inputs, jobs, project, steps"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${}",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${   }",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${project.spec.dir}/**",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "ok": {
+     "value": "openspec/**",
+     "substitutions": [
+      {
+       "expression": "project.spec.dir",
+       "namespace": "project",
+       "path": "spec.dir",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${project.edit_paths}",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.change}${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "unknown"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Доступны: inputs, jobs, project, steps"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${a.b}${jobs.q}",
+   "placeholder": true,
+   "namespaces": [
+    "a",
+    "jobs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: a",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Доступны: inputs, jobs, project, steps"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.count.digits}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.count.digits не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.count.digits объявлено"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "template": "${inputs.change.length}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.change.length не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.change.length объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "plain text",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "plain text",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.change}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "до ${inputs.change} после",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "до add-login после",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${ inputs.change }",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.count}/${inputs.ratio}/${inputs.dry}/${inputs.off}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "3/0.5/true/false",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.ratio",
+       "namespace": "inputs",
+       "path": "ratio",
+       "deferred": false,
+       "line": 1,
+       "column": 17
+      },
+      {
+       "expression": "inputs.dry",
+       "namespace": "inputs",
+       "path": "dry",
+       "deferred": false,
+       "line": 1,
+       "column": 33
+      },
+      {
+       "expression": "inputs.off",
+       "namespace": "inputs",
+       "path": "off",
+       "deferred": false,
+       "line": 1,
+       "column": 47
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.nested.name}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "x",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.name",
+       "namespace": "inputs",
+       "path": "nested.name",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.nested.deep.leaf}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "лист",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.deep.leaf",
+       "namespace": "inputs",
+       "path": "nested.deep.leaf",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.blank}|",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "|",
+     "substitutions": [
+      {
+       "expression": "inputs.blank",
+       "namespace": "inputs",
+       "path": "blank",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.tags.1}${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "ba",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.1",
+       "namespace": "inputs",
+       "path": "tags.1",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "line": 1,
+       "column": 17
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${jobs.build.data.sha}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs.build.data.sha}",
+     "substitutions": [
+      {
+       "expression": "jobs.build.data.sha",
+       "namespace": "jobs",
+       "path": "build.data.sha",
+       "deferred": true,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "a ${jobs.x} b ${steps.y.z} c",
+   "placeholder": true,
+   "namespaces": [
+    "jobs",
+    "steps"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a ${jobs.x} b ${steps.y.z} c",
+     "substitutions": [
+      {
+       "expression": "jobs.x",
+       "namespace": "jobs",
+       "path": "x",
+       "deferred": true,
+       "line": 1,
+       "column": 3
+      },
+      {
+       "expression": "steps.y.z",
+       "namespace": "steps",
+       "path": "y.z",
+       "deferred": true,
+       "line": 1,
+       "column": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${jobs}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs}",
+     "substitutions": [
+      {
+       "expression": "jobs",
+       "namespace": "jobs",
+       "path": "",
+       "deferred": true,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$${jobs.build}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${jobs.build}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$${",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "цена $5 и ${inputs.count}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "цена $5 и 3",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "line": 1,
+       "column": 11
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$${ inputs.change }",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${ inputs.change }",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.change",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "$ {inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$ {inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "{inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "{inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "}${inputs.change}{",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "}add-login{",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 2
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "строка 1\nстрока 2 ${inputs.change}\n${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "строка 1\nстрока 2 add-login\n${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 2,
+       "column": 10
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "line": 3,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "😀 ${inputs.change} 😀 ${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "😀 add-login 😀 ${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 4
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "line": 1,
+       "column": 24
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.absent}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.nested.absent.more}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested.absent.more не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.nested.absent.more объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.nothing}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nothing даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.nested}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.tags}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.empty}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.empty даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.mixed}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.mixed даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "unknown"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${unknown.x}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${}",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${   }",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${project.spec.dir}/**",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "ok": {
+     "value": "openspec/**",
+     "substitutions": [
+      {
+       "expression": "project.spec.dir",
+       "namespace": "project",
+       "path": "spec.dir",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${project.edit_paths}",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.change}${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "unknown"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login${unknown.x}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${a.b}${jobs.q}",
+   "placeholder": true,
+   "namespaces": [
+    "a",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${a.b}${jobs.q}",
+     "substitutions": [
+      {
+       "expression": "jobs.q",
+       "namespace": "jobs",
+       "path": "q",
+       "deferred": true,
+       "line": 1,
+       "column": 7
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.count.digits}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.count.digits не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.count.digits объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "template": "${inputs.change.length}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.change.length не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.change.length объявлено"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "plain text",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "plain text",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.change}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "до ${inputs.change} после",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "до add-login после",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${ inputs.change }",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "add-login",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.count}/${inputs.ratio}/${inputs.dry}/${inputs.off}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "3/0.5/true/false",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.ratio",
+       "namespace": "inputs",
+       "path": "ratio",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 17
+      },
+      {
+       "expression": "inputs.dry",
+       "namespace": "inputs",
+       "path": "dry",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 33
+      },
+      {
+       "expression": "inputs.off",
+       "namespace": "inputs",
+       "path": "off",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 47
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.nested.name}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "x",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.name",
+       "namespace": "inputs",
+       "path": "nested.name",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.nested.deep.leaf}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "лист",
+     "substitutions": [
+      {
+       "expression": "inputs.nested.deep.leaf",
+       "namespace": "inputs",
+       "path": "nested.deep.leaf",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.blank}|",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "|",
+     "substitutions": [
+      {
+       "expression": "inputs.blank",
+       "namespace": "inputs",
+       "path": "blank",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.tags.1}${inputs.tags.0}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "ba",
+     "substitutions": [
+      {
+       "expression": "inputs.tags.1",
+       "namespace": "inputs",
+       "path": "tags.1",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      },
+      {
+       "expression": "inputs.tags.0",
+       "namespace": "inputs",
+       "path": "tags.0",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 17
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${jobs.build.data.sha}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs.build.data.sha}",
+     "substitutions": [
+      {
+       "expression": "jobs.build.data.sha",
+       "namespace": "jobs",
+       "path": "build.data.sha",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "a ${jobs.x} b ${steps.y.z} c",
+   "placeholder": true,
+   "namespaces": [
+    "jobs",
+    "steps"
+   ],
+   "expected": {
+    "ok": {
+     "value": "a ${jobs.x} b ${steps.y.z} c",
+     "substitutions": [
+      {
+       "expression": "jobs.x",
+       "namespace": "jobs",
+       "path": "x",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 3
+      },
+      {
+       "expression": "steps.y.z",
+       "namespace": "steps",
+       "path": "y.z",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${jobs}",
+   "placeholder": true,
+   "namespaces": [
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "${jobs}",
+     "substitutions": [
+      {
+       "expression": "jobs",
+       "namespace": "jobs",
+       "path": "",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$${jobs.build}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$${jobs.build}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$${",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "цена $5 и ${inputs.count}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "цена $5 и 3",
+     "substitutions": [
+      {
+       "expression": "inputs.count",
+       "namespace": "inputs",
+       "path": "count",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 11
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$${ inputs.change }",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${ inputs.change }",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$$${inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$${inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.change",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "${inputs.change",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "$ {inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "$ {inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "{inputs.change}",
+   "placeholder": false,
+   "namespaces": [],
+   "expected": {
+    "ok": {
+     "value": "{inputs.change}",
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "}${inputs.change}{",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "}add-login{",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 2
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "строка 1\nстрока 2 ${inputs.change}\n${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "строка 1\nстрока 2 add-login\n${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 2,
+       "column": 10
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 3,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "😀 ${inputs.change} 😀 ${jobs.a}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "jobs"
+   ],
+   "expected": {
+    "ok": {
+     "value": "😀 add-login 😀 ${jobs.a}",
+     "substitutions": [
+      {
+       "expression": "inputs.change",
+       "namespace": "inputs",
+       "path": "change",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 4
+      },
+      {
+       "expression": "jobs.a",
+       "namespace": "jobs",
+       "path": "a",
+       "deferred": true,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 24
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.absent}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.absent объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.nested.absent.more}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested.absent.more не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.nested.absent.more объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.nothing}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nothing даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.nested}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.nested даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.tags}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.empty}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.empty даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.mixed}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.mixed даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "unknown"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Пространство unknown появится позже",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${}",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${   }",
+   "placeholder": true,
+   "namespaces": [],
+   "expected": {
+    "error": {
+     "message": "Пустая подстановка ${}",
+     "at": "jobs.build.steps.code.prompt"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "В подстановке допустимы строки, числа и логические значения",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${project.spec.dir}/**",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "ok": {
+     "value": "openspec/**",
+     "substitutions": [
+      {
+       "expression": "project.spec.dir",
+       "namespace": "project",
+       "path": "spec.dir",
+       "deferred": false,
+       "origin": "job:build",
+       "file": "jobs/build.yml",
+       "line": 1,
+       "column": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${project.edit_paths}",
+   "placeholder": true,
+   "namespaces": [
+    "project"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.change}${unknown.x}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs",
+    "unknown"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Пространство unknown появится позже",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${a.b}${jobs.q}",
+   "placeholder": true,
+   "namespaces": [
+    "a",
+    "jobs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: a",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Доступны: inputs, jobs, project, steps",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.count.digits}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.count.digits не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.count.digits объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "template": "${inputs.change.length}",
+   "placeholder": true,
+   "namespaces": [
+    "inputs"
+   ],
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.change.length не определена",
+     "at": "jobs.build.steps.code.prompt",
+     "hint": "Проверьте, что inputs.change.length объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  }
+ ],
+ "trees": [
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "jobs.build.prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "jobs.build.run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "jobs.build.nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         "src/**",
+         "test/**",
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.2",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         [
+          "src/**",
+          "test/**"
+         ],
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "a",
+       "src/**",
+       "test/**",
+       "b",
+       "a/x",
+       "b/x",
+       "${jobs.late}"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.2",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.4",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.5",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.6",
+       [
+        {
+         "expression": "jobs.late",
+         "namespace": "jobs",
+         "path": "late",
+         "deferred": true,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "paths.3",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Элемент списка содержит несколько списочных подстановок: ${project.edit_paths}, ${inputs.tags}",
+     "at": "jobs.build.paths.0",
+     "hint": "Ровно одна списочная подстановка на элемент — иначе не определить, сколько записей получится"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка ${inputs.empty} даёт пустой список",
+     "at": "jobs.build.paths.0",
+     "hint": "Пустой список удалил бы элемент целиком; объявите хотя бы одно значение или снимите ссылку"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       []
+      ]
+     },
+     "substitutions": [
+      [
+       "paths.0",
+       [
+        {
+         "expression": "inputs.empty",
+         "namespace": "inputs",
+         "path": "empty",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "prefix-src/**-suffix-add-login",
+       "prefix-test/**-suffix-add-login"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.with.tags",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "with": {
+       "count": 3,
+       "dry": true,
+       "tags": [
+        "a",
+        "b"
+       ],
+       "nested": {
+        "name": "x",
+        "deep": {
+         "leaf": "лист"
+        }
+       },
+       "text": "n=3",
+       "late": "${jobs.a.b}",
+       "nothing": null,
+       "padded": 0.5
+      }
+     },
+     "substitutions": [
+      [
+       "with.count",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.dry",
+       [
+        {
+         "expression": "inputs.dry",
+         "namespace": "inputs",
+         "path": "dry",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.tags",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nested",
+       [
+        {
+         "expression": "inputs.nested",
+         "namespace": "inputs",
+         "path": "nested",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.text",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 3
+        }
+       ]
+      ],
+      [
+       "with.late",
+       [
+        {
+         "expression": "jobs.a.b",
+         "namespace": "jobs",
+         "path": "a.b",
+         "deferred": true,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nothing",
+       [
+        {
+         "expression": "inputs.nothing",
+         "namespace": "inputs",
+         "path": "nothing",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.padded",
+       [
+        {
+         "expression": "inputs.ratio",
+         "namespace": "inputs",
+         "path": "ratio",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.with.unknown",
+     "hint": "Доступны: inputs, jobs, project, steps"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "with.unknown",
+     "hint": "Доступны: inputs, jobs, project, steps"
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       "a",
+       "b"
+      ],
+      {
+       "k": "false"
+      }
+     ],
+     "substitutions": [
+      [
+       "jobs.build.0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.1",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       [
+        "a",
+        "b"
+       ]
+      ],
+      {
+       "k": false
+      }
+     ],
+     "substitutions": [
+      [
+       "0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "jobs.build",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "text",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "expand",
+   "kind": "typed",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "jobs.build.prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "jobs.build.run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "jobs.build.nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         "src/**",
+         "test/**",
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.2",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         [
+          "src/**",
+          "test/**"
+         ],
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "a",
+       "src/**",
+       "test/**",
+       "b",
+       "a/x",
+       "b/x",
+       "${jobs.late}"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.2",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.4",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.5",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.6",
+       [
+        {
+         "expression": "jobs.late",
+         "namespace": "jobs",
+         "path": "late",
+         "deferred": true,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "paths.3",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Элемент списка содержит несколько списочных подстановок: ${project.edit_paths}, ${inputs.tags}",
+     "at": "jobs.build.paths.0",
+     "hint": "Ровно одна списочная подстановка на элемент — иначе не определить, сколько записей получится"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка ${inputs.empty} даёт пустой список",
+     "at": "jobs.build.paths.0",
+     "hint": "Пустой список удалил бы элемент целиком; объявите хотя бы одно значение или снимите ссылку"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       []
+      ]
+     },
+     "substitutions": [
+      [
+       "paths.0",
+       [
+        {
+         "expression": "inputs.empty",
+         "namespace": "inputs",
+         "path": "empty",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "prefix-src/**-suffix-add-login",
+       "prefix-test/**-suffix-add-login"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.with.tags",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "with": {
+       "count": 3,
+       "dry": true,
+       "tags": [
+        "a",
+        "b"
+       ],
+       "nested": {
+        "name": "x",
+        "deep": {
+         "leaf": "лист"
+        }
+       },
+       "text": "n=3",
+       "late": "${jobs.a.b}",
+       "nothing": null,
+       "padded": 0.5
+      }
+     },
+     "substitutions": [
+      [
+       "with.count",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.dry",
+       [
+        {
+         "expression": "inputs.dry",
+         "namespace": "inputs",
+         "path": "dry",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.tags",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nested",
+       [
+        {
+         "expression": "inputs.nested",
+         "namespace": "inputs",
+         "path": "nested",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.text",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "line": 1,
+         "column": 3
+        }
+       ]
+      ],
+      [
+       "with.late",
+       [
+        {
+         "expression": "jobs.a.b",
+         "namespace": "jobs",
+         "path": "a.b",
+         "deferred": true,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nothing",
+       [
+        {
+         "expression": "inputs.nothing",
+         "namespace": "inputs",
+         "path": "nothing",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.padded",
+       [
+        {
+         "expression": "inputs.ratio",
+         "namespace": "inputs",
+         "path": "ratio",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено"
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "with": {
+       "unknown": "${unknown.x}"
+      }
+     },
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "with": {
+       "unknown": "${unknown.x}"
+      }
+     },
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       "a",
+       "b"
+      ],
+      {
+       "k": "false"
+      }
+     ],
+     "substitutions": [
+      [
+       "jobs.build.0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.1",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       [
+        "a",
+        "b"
+       ]
+      ],
+      {
+       "k": false
+      }
+     ],
+     "substitutions": [
+      [
+       "0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "jobs.build",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "text",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "late",
+   "kind": "typed",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "jobs.build.prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "jobs.build.run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "jobs.build.nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "prompt": "Правка ${inputs.change}",
+    "run": [
+     "sh",
+     "-c",
+     "echo ${inputs.count}"
+    ],
+    "nested": {
+     "deep": [
+      "${inputs.nested.name}",
+      7,
+      true,
+      null
+     ]
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "prompt": "Правка add-login",
+      "run": [
+       "sh",
+       "-c",
+       "echo 3"
+      ],
+      "nested": {
+       "deep": [
+        "x",
+        7,
+        true,
+        null
+       ]
+      }
+     },
+     "substitutions": [
+      [
+       "prompt",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ],
+      [
+       "run.2",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 6
+        }
+       ]
+      ],
+      [
+       "nested.deep.0",
+       [
+        {
+         "expression": "inputs.nested.name",
+         "namespace": "inputs",
+         "path": "nested.name",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         "src/**",
+         "test/**",
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.expect.0.changed_only.2",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "expect": [
+     {
+      "changed_only": [
+       "${project.edit_paths}",
+       "${project.spec.dir}/**"
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "expect": [
+       {
+        "changed_only": [
+         [
+          "src/**",
+          "test/**"
+         ],
+         "openspec/**"
+        ]
+       }
+      ]
+     },
+     "substitutions": [
+      [
+       "expect.0.changed_only.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "expect.0.changed_only.1",
+       [
+        {
+         "expression": "project.spec.dir",
+         "namespace": "project",
+         "path": "spec.dir",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "a",
+       "src/**",
+       "test/**",
+       "b",
+       "a/x",
+       "b/x",
+       "${jobs.late}"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.2",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.4",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.5",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.6",
+       [
+        {
+         "expression": "jobs.late",
+         "namespace": "jobs",
+         "path": "late",
+         "deferred": true,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "a",
+     "${project.edit_paths}",
+     "b",
+     "${inputs.tags}/x",
+     "${jobs.late}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "paths.3",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Элемент списка содержит несколько списочных подстановок: ${project.edit_paths}, ${inputs.tags}",
+     "at": "jobs.build.paths.0",
+     "hint": "Ровно одна списочная подстановка на элемент — иначе не определить, сколько записей получится",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${project.edit_paths}${inputs.tags}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка ${inputs.empty} даёт пустой список",
+     "at": "jobs.build.paths.0",
+     "hint": "Пустой список удалил бы элемент целиком; объявите хотя бы одно значение или снимите ссылку",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "${inputs.empty}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       []
+      ]
+     },
+     "substitutions": [
+      [
+       "paths.0",
+       [
+        {
+         "expression": "inputs.empty",
+         "namespace": "inputs",
+         "path": "empty",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "paths": [
+       "prefix-src/**-suffix-add-login",
+       "prefix-test/**-suffix-add-login"
+      ]
+     },
+     "substitutions": [
+      [
+       "jobs.build.paths.0",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ],
+      [
+       "jobs.build.paths.1",
+       [
+        {
+         "expression": "project.edit_paths",
+         "namespace": "project",
+         "path": "edit_paths",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        },
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 37
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "paths": [
+     "prefix-${project.edit_paths}-suffix-${inputs.change}"
+    ]
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка project.edit_paths даёт значение, непредставимое строкой",
+     "at": "paths.0",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.tags даёт значение, непредставимое строкой",
+     "at": "jobs.build.with.tags",
+     "hint": "Списочное значение раскрывается только в элементе списка, а не в скалярном поле",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "count": "${inputs.count}",
+     "dry": "${inputs.dry}",
+     "tags": "${inputs.tags}",
+     "nested": "${inputs.nested}",
+     "text": "n=${inputs.count}",
+     "late": "${jobs.a.b}",
+     "nothing": "${inputs.nothing}",
+     "padded": "${ inputs.ratio }"
+    }
+   },
+   "expected": {
+    "ok": {
+     "value": {
+      "with": {
+       "count": 3,
+       "dry": true,
+       "tags": [
+        "a",
+        "b"
+       ],
+       "nested": {
+        "name": "x",
+        "deep": {
+         "leaf": "лист"
+        }
+       },
+       "text": "n=3",
+       "late": "${jobs.a.b}",
+       "nothing": null,
+       "padded": 0.5
+      }
+     },
+     "substitutions": [
+      [
+       "with.count",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.dry",
+       [
+        {
+         "expression": "inputs.dry",
+         "namespace": "inputs",
+         "path": "dry",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.tags",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nested",
+       [
+        {
+         "expression": "inputs.nested",
+         "namespace": "inputs",
+         "path": "nested",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.text",
+       [
+        {
+         "expression": "inputs.count",
+         "namespace": "inputs",
+         "path": "count",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 3
+        }
+       ]
+      ],
+      [
+       "with.late",
+       [
+        {
+         "expression": "jobs.a.b",
+         "namespace": "jobs",
+         "path": "a.b",
+         "deferred": true,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.nothing",
+       [
+        {
+         "expression": "inputs.nothing",
+         "namespace": "inputs",
+         "path": "nothing",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "with.padded",
+       [
+        {
+         "expression": "inputs.ratio",
+         "namespace": "inputs",
+         "path": "ratio",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "jobs.build.with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "missing": "${inputs.absent}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Подстановка inputs.absent не определена",
+     "at": "with.missing",
+     "hint": "Проверьте, что inputs.absent объявлено",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "jobs.build.with.unknown",
+     "hint": "Пространство unknown появится позже",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": {
+    "with": {
+     "unknown": "${unknown.x}"
+    }
+   },
+   "expected": {
+    "error": {
+     "message": "Неизвестное пространство подстановки: unknown",
+     "at": "with.unknown",
+     "hint": "Пространство unknown появится позже",
+     "file": "jobs/build.yml"
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       "a",
+       "b"
+      ],
+      {
+       "k": "false"
+      }
+     ],
+     "substitutions": [
+      [
+       "jobs.build.0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.1.1",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "jobs.build.2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": [
+    "${inputs.change}",
+    [
+     "${inputs.tags}"
+    ],
+    {
+     "k": "${inputs.off}"
+    }
+   ],
+   "expected": {
+    "ok": {
+     "value": [
+      "add-login",
+      [
+       [
+        "a",
+        "b"
+       ]
+      ],
+      {
+       "k": false
+      }
+     ],
+     "substitutions": [
+      [
+       "0",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "1.0",
+       [
+        {
+         "expression": "inputs.tags",
+         "namespace": "inputs",
+         "path": "tags",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ],
+      [
+       "2.k",
+       [
+        {
+         "expression": "inputs.off",
+         "namespace": "inputs",
+         "path": "off",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 1
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "jobs.build",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": "просто ${inputs.change}",
+   "expected": {
+    "ok": {
+     "value": "просто add-login",
+     "substitutions": [
+      [
+       "",
+       [
+        {
+         "expression": "inputs.change",
+         "namespace": "inputs",
+         "path": "change",
+         "deferred": false,
+         "origin": "job:build",
+         "file": "jobs/build.yml",
+         "line": 1,
+         "column": 8
+        }
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "text",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  },
+  {
+   "scope": "hinted",
+   "kind": "typed",
+   "tree": 42,
+   "expected": {
+    "ok": {
+     "value": 42,
+     "substitutions": []
+    }
+   }
+  }
+ ]
+}

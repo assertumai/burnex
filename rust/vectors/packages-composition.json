@@ -1,0 +1,265 @@
+[
+ {
+  "name": "умолчания: файлы работают, код и чужое ждут",
+  "home": {
+   "plain": {
+    "package.yml": "version: 1\nkind: package\nname: plain\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "code": {
+    "package.yml": "version: 2\nkind: package\nname: code\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\n"
+   },
+   "foreign": {
+    "package.yml": "version: 1\nkind: package\nname: foreign\ndescription: Пример\npackage_version: 1.2.0\n",
+    ".burnex-install.json": "{\"native\": [\"scripts\"], \"digest\": \"abc\"}"
+   },
+   "spoiled": {
+    "package.yml": "version: 1\nkind: package\nname: spoiled\ndescription: Пример\npackage_version: 1.2.0\n",
+    ".burnex-install.json": "{"
+   },
+   "calm": {
+    "package.yml": "version: 1\nkind: package\nname: calm\ndescription: Пример\npackage_version: 1.2.0\n",
+    ".burnex-install.json": "{\"native\": [], \"digest\": \"x\"}"
+   }
+  },
+  "expected": {
+   "plain": null,
+   "calm": null,
+   "code": "отключён, включить: burnex package enable code",
+   "foreign": "отключён, включить: burnex package enable foreign",
+   "spoiled": "отключён, включить: burnex package enable spoiled"
+  }
+ },
+ {
+  "name": "отключение и согласие",
+  "home": {
+   "off": {
+    "package.yml": "version: 1\nkind: package\nname: off\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "base": {
+    "package.yml": "version: 2\nkind: package\nname: base\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "gh": {
+    "package.yml": "version: 2\nkind: package\nname: gh\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { connections: [github], packages: [base] }\nlimits: { call_ms: 500 }\n"
+   },
+   "stale": {
+    "package.yml": "version: 2\nkind: package\nname: stale\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\nlimits: { memory_mb: 128 }\n"
+   },
+   "foreign": {
+    "package.yml": "version: 1\nkind: package\nname: foreign\ndescription: Пример\npackage_version: 1.2.0\n",
+    ".burnex-install.json": "{\"native\": [\"scripts\"], \"digest\": \"abc\"}"
+   }
+  },
+  "state": {
+   "packages": {
+    "off": {
+     "enabled": false
+    },
+    "gh": {
+     "enabled": true,
+     "consent": {
+      "digest": "c7beb6538e7d1db9edb0be912f096b46f71f7e45ee5b2cb830fdf8dd565eb186",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "stale": {
+     "enabled": true,
+     "consent": {
+      "digest": "cecede1970d19df4a57039606c66299974c4f9c818a95838d704ee1174444bd9",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "foreign": {
+     "enabled": true,
+     "consent": {
+      "digest": "f2c930a685ca901c6d0ac6d1e6c4b24327748519c45d9515d36b9225e0bf61ec",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "expected": {
+   "off": "отключён, включить: burnex package enable off",
+   "base": null,
+   "gh": null,
+   "stale": "ждёт согласия, дать: burnex package enable stale",
+   "foreign": null
+  }
+ },
+ {
+  "name": "права на события, файлы, программы и секреты",
+  "home": {
+   "rights": {
+    "package.yml": "version: 2\nkind: package\nname: rights\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { events: [pipelines/run-finished], files: [{ path: ./docs }, { path: ~/out, mode: write }], programs: [git], secrets: [key] }\n"
+   },
+   "wider": {
+    "package.yml": "version: 2\nkind: package\nname: wider\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { events: [pipelines/run-finished], files: [{ path: ./docs }, { path: ~/out, mode: write }], programs: [git], secrets: [key] }\n"
+   }
+  },
+  "state": {
+   "packages": {
+    "rights": {
+     "enabled": true,
+     "consent": {
+      "digest": "0d4adb81273286ab43fa6dee2f0afe84550b328f7fd633316dc7c76e29b55b73",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "wider": {
+     "enabled": true,
+     "consent": {
+      "digest": "a29bb392d336bcfc6bd3f7277eeb1831a71f3c774212a3ed9d2c5920d6efb466",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "expected": {
+   "rights": null,
+   "wider": "ждёт согласия, дать: burnex package enable wider"
+  }
+ },
+ {
+  "name": "зависимости",
+  "home": {
+   "base": {
+    "package.yml": "version: 2\nkind: package\nname: base\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "mid": {
+    "package.yml": "version: 2\nkind: package\nname: mid\ndescription: Пример\npackage_version: 1.2.0\nrequires: { packages: { base: '1.1' } }\n"
+   },
+   "top": {
+    "package.yml": "version: 2\nkind: package\nname: top\ndescription: Пример\npackage_version: 1.2.0\npermissions: { packages: [mid] }\n"
+   },
+   "old": {
+    "package.yml": "version: 2\nkind: package\nname: old\ndescription: Пример\npackage_version: 1.2.0\nrequires: { packages: { base: ^2 } }\n"
+   },
+   "lost": {
+    "package.yml": "version: 2\nkind: package\nname: lost\ndescription: Пример\npackage_version: 1.2.0\nrequires: { packages: { nowhere: '*' } }\n"
+   },
+   "runs": {
+    "package.yml": "version: 2\nkind: package\nname: runs\ndescription: Пример\npackage_version: 1.2.0\nrequires: { packages: { pipelines: '*' } }\n"
+   },
+   "next": {
+    "package.yml": "version: 2\nkind: package\nname: next\ndescription: Пример\npackage_version: 1.2.0\nkernel: '>=9'\n"
+   },
+   "a": {
+    "package.yml": "version: 2\nkind: package\nname: a\ndescription: Пример\npackage_version: 1.2.0\nrequires: { packages: { b: '*' } }\n"
+   },
+   "b": {
+    "package.yml": "version: 2\nkind: package\nname: b\ndescription: Пример\npackage_version: 1.2.0\npermissions: { packages: [a] }\n"
+   }
+  },
+  "state": {
+   "packages": {
+    "pipelines": {
+     "enabled": false
+    }
+   }
+  },
+  "expected": {
+   "base": null,
+   "mid": null,
+   "top": null,
+   "old": "не работает: нужен пакет «base» версии ^2, установлена 1.2.0",
+   "lost": "не работает: нет пакета «nowhere»",
+   "runs": "не работает: пакет «pipelines» отключён",
+   "next": "не работает: нужен контракт ядра >=9, у ядра 0.2.0",
+   "a": "не работает: цикл зависимостей: a → b → a",
+   "b": "не работает: цикл зависимостей: b → a → b"
+  }
+ },
+ {
+  "name": "добавленная папка, проект и занятое имя",
+  "home": {
+   "tool": {
+    "package.yml": "version: 1\nkind: package\nname: tool\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "cli": {
+    "package.yml": "version: 1\nkind: package\nname: cli\ndescription: Пример\npackage_version: 1.2.0\n"
+   },
+   "both": {
+    "package.yml": "version: 1\nkind: package\nname: both\ndescription: Пример\npackage_version: 1.2.0\n"
+   }
+  },
+  "added": {
+   "tool": {
+    "package.yml": "version: 1\nkind: package\nname: tool\ndescription: Пример\npackage_version: 2.0.0\n"
+   },
+   "extra": {
+    "package.yml": "version: 1\nkind: package\nname: extra\ndescription: Пример\npackage_version: 1.2.0\n"
+   }
+  },
+  "project": {
+   "both": {
+    "package.yml": "version: 1\nkind: package\nname: both\ndescription: Пример\npackage_version: 3.0.0\n"
+   }
+  },
+  "state": {
+   "packages": {
+    "both": {
+     "enabled": false
+    }
+   }
+  },
+  "expected": {
+   "tool": null,
+   "extra": null,
+   "both": null,
+   "cli": "не работает: имя занято встроенным пакетом"
+  },
+  "versions": {
+   "tool": "2.0.0",
+   "both": "3.0.0"
+  }
+ },
+ {
+  "name": "состояние не читается",
+  "home": {
+   "plain": {
+    "package.yml": "version: 1\nkind: package\nname: plain\ndescription: Пример\npackage_version: 1.2.0\n"
+   }
+  },
+  "state": {
+   "version": 7,
+   "packages": {}
+  },
+  "expected": {
+   "plain": "состояние пакетов не читается"
+  }
+ },
+ {
+  "name": "согласие привязано к источнику пакета",
+  "home": {
+   "same": {
+    "package.yml": "version: 2\nkind: package\nname: same\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { connections: [github] }\n",
+    ".burnex-install.json": "{\"native\": [], \"digest\": \"x\", \"source\": \"aaa\"}"
+   },
+   "moved": {
+    "package.yml": "version: 2\nkind: package\nname: moved\ndescription: Пример\npackage_version: 1.2.0\nwasm: p.wasm\npermissions: { connections: [github] }\n",
+    ".burnex-install.json": "{\"native\": [], \"digest\": \"x\", \"source\": \"bbb\"}"
+   }
+  },
+  "state": {
+   "packages": {
+    "same": {
+     "enabled": true,
+     "consent": {
+      "digest": "1e5cf4250bf5cc35a6115dbb562b381348b26562e053156f32bdf306b2e42874",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    },
+    "moved": {
+     "enabled": true,
+     "consent": {
+      "digest": "ca8a892c66c16ccf33de559592cfd870c1cee104a5248e671b6d1c5b868df99b",
+      "granted_at": "2026-01-01T00:00:00.000Z"
+     }
+    }
+   }
+  },
+  "expected": {
+   "same": null,
+   "moved": "ждёт согласия, дать: burnex package enable moved"
+  }
+ }
+]

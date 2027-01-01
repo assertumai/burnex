@@ -1,0 +1,8 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "budget.exceeded", "job": "only", "step": "ask", "dimension": "wallclock"},
+    {"kind": "job.finished", "job": "only", "status": "success"}
+  ]
+}

@@ -1,0 +1,12 @@
+version: 1
+kind: review-strategy
+name: none
+reviewers:
+  - id: alpha
+    agent: claude
+    focus: СОРВИСЬ
+  - id: beta
+    agent: claude
+    focus: СОРВИСЬ тоже
+aggregator:
+  agent: claude

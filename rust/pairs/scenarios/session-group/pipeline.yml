@@ -1,0 +1,35 @@
+version: 1
+kind: pipeline
+name: session-group
+context:
+  - path: rules.md
+jobs:
+  plan:
+    session_group: build
+    lane: a
+    context:
+      - path: first.md
+    steps:
+      - id: ask
+        prompt: Первая работа группы.
+      - id: more
+        prompt: Второй шаг первой работы.
+  build:
+    needs: [plan]
+    session_group: build
+    lane: a
+    context:
+      - path: second.md
+    steps:
+      - id: ask
+        prompt: Вторая работа продолжает диалог.
+      - id: other
+        session: side
+        prompt: Свой диалог внутри группы.
+  apart:
+    needs: [build]
+    steps:
+      - id: ask
+        prompt: Работа вне группы.
+      - id: check
+        run: [echo, готово]

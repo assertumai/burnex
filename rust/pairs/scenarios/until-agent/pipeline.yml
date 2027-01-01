@@ -1,0 +1,27 @@
+version: 1
+kind: pipeline
+name: until-agent
+fail_fast: false
+jobs:
+  write:
+    until:
+      max_iterations: 3
+      check:
+        - cmd: 'echo "строк мало: $(wc -l < grown.txt | tr -d " ")"; test "$(wc -l < grown.txt | tr -d " ")" -ge 2'
+        - file_exists: grown.txt
+    steps:
+      - id: add
+        run: [sh, -c, 'echo строка >> grown.txt']
+      - id: draft
+        prompt: Допиши заметку.
+      - id: again
+        prompt: Проверь заметку.
+  stuck:
+    session: per_step
+    until:
+      max_iterations: 2
+      check:
+        - file_exists: no-such-file.txt
+    steps:
+      - id: try
+        prompt: Создай файл.

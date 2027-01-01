@@ -1,0 +1,18 @@
+version: 1
+kind: pipeline
+name: resume-observed
+jobs:
+  notes:
+    steps:
+      - id: ask
+        prompt: ПОТОК ЧИТАЙ-notes.txt
+  other:
+    needs: [notes]
+    steps:
+      - id: ask
+        prompt: ПОТОК ЧИТАЙ-other.txt
+  gate:
+    needs: [other]
+    steps:
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']

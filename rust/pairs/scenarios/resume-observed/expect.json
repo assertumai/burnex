@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "printed": ["изменились входы шага (other.txt)"],
+  "events": [
+    {"kind": "step.reused", "job": "notes", "step": "ask"},
+    {"kind": "step.started", "job": "other", "step": "ask"}
+  ]
+}

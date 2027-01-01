@@ -1,0 +1,26 @@
+version: 1
+kind: pipeline
+name: agent-rounds
+fail_fast: false
+jobs:
+  retried:
+    attempts: { max: 2 }
+    steps:
+      - id: think
+        prompt: Подумай над задачей.
+      - id: again
+        prompt: Подумай ещё раз.
+      - id: gate
+        run: [sh, -c, 'test -f "$BURNEX_RUN_DIR/seen" || { touch "$BURNEX_RUN_DIR/seen"; exit 1; }']
+  looped:
+    steps:
+      - id: reflect
+        prompt: Оцени проход.
+        attempts: { max: 2 }
+      - id: count
+        run: [sh, -c, 'echo x >> "$BURNEX_RUN_DIR/ticks"; echo "round=$BURNEX_LOOP_ITERATION" >> "$BURNEX_JOB_OUTPUTS"']
+loops:
+  rounds:
+    jobs: [looped]
+    while: "jobs.looped.status == 'success'"
+    max_iterations: 2

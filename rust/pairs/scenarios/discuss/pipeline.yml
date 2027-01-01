@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: discuss
+fail_fast: false
+jobs:
+  plan:
+    output: { from: talk }
+    steps:
+      - id: talk
+        discuss: ./strategy.yml
+        prompt: Обсудите подход. ВОЗРАЖЕНИЕ-ПРИМИ, ВОЗРАЖЕНИЕ-СНИМИ, ВОЗРАЖЕНИЕ-СПОР, ВОЗРАЖЕНИЕ-ПОТОМ-ПРИМИ и ПОЖЕЛАНИЕ-МЕЛОЧЬ.
+        output_schema: ./schemas/plan.json
+        context:
+          - text: Заметка шага обсуждения.
+      - id: after
+        prompt: Что дальше?
+  report:
+    needs: [plan]
+    steps:
+      - id: echo
+        run: [echo, 'итог ${jobs.plan.output.title}, согласовано ${jobs.plan.output.agreed}']

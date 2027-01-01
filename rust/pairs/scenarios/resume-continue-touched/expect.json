@@ -1,0 +1,7 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 130,
+  "events": [{"kind": "job.finished", "job": "chat", "status": "success"}],
+  "absent": [{"kind": "session.continued"}]
+}

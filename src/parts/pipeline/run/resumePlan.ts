@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, normalize, relative } from 'node:path';
 
 import {
   createAnchorer,
@@ -158,6 +158,20 @@ export interface SourceRun {
 
 export function readSourceRun(paths: RunPaths): SourceRun {
   return { paths, manifest: readManifest(paths), status: readStatus(paths) };
+}
+
+/**
+ * Возобновить прогон вправе только исполнитель, который его начал: ключи шагов
+ * и хеш замка у исполнителей не совпадают, и чужое возобновление молча
+ * перезапустило бы всё, что должно было переиспользоваться.
+ */
+export function assertOwnExecutor(source: SourceRun): void {
+  const executor = source.manifest.executor ?? 'node';
+  if (executor === 'node') return;
+  throw new BurnexError(
+    `Прогон ${source.manifest.run_id} вёл исполнитель ${executor}: этот исполнитель его не возобновляет`,
+    { hint: 'Возобновите прогон тем же исполнителем, который его начал' },
+  );
 }
 
 /** Разобрать `--from`: работа целиком или конкретный шаг работы. */
@@ -382,9 +396,10 @@ export function buildResumePlan(requested: BuildPlanOptions): ResumePlan {
       const previous = record?.steps.find((item) => item.id === step.id);
       const address = `${job.id}/${step.id}`;
 
-      if (previous?.observed_inputs !== undefined) {
-        observedInputs.set(address, previous.observed_inputs);
-      }
+      const observed = previous === undefined ? undefined : observedScope(previous, [record?.workspace?.path, cwd], cwd, changed);
+      // Отпечатку нужны пути дерева: файл вне него шаг мог прочесть, но состоянием дерева он не считается.
+      const inTree = observed?.filter((path) => !isAbsolute(path)) ?? [];
+      if (inTree.length > 0) observedInputs.set(address, inTree);
 
       const isFromPoint =
         from !== undefined && from.job === job.id && (from.step ?? step.id) === step.id;
@@ -397,6 +412,7 @@ export function buildResumePlan(requested: BuildPlanOptions): ResumePlan {
         job,
         step,
         previous,
+        observed,
         poisoned,
         from,
         isAbove,
@@ -776,6 +792,8 @@ interface ReasonOptions {
   /** Выходы работ, переиспользованных целиком, в порядке исполнения. */
   readonly upstream: readonly { job: string; value: unknown }[];
   readonly changed: ChangedSince;
+  /** Что шаг прочёл в прошлый раз ([observedScope]). */
+  readonly observed: readonly string[] | undefined;
   /** Пути, произведённые этим шагом и всеми шагами после него в источнике. */
   readonly producedAfter: ReadonlySet<string>;
   readonly outputUnrecoverable: boolean;
@@ -795,6 +813,7 @@ function invalidationReason(input: ReasonOptions): ReasonOutcome {
     job,
     step,
     previous,
+    observed,
     poisoned,
     from,
     isAbove,
@@ -854,13 +873,13 @@ function invalidationReason(input: ReasonOptions): ReasonOutcome {
     // дереве, но не о том, что источник описывает другой шаг.
     if (keyChanged) return { reason: 'изменилось определение шага, промпт или бэкенд' };
 
-    const touched = touchedInputs(job, previous, changed, producedAfter, options.allReason);
+    const touched = touchedInputs(job, observed, changed, producedAfter, options.allReason);
     const clobbered = clobberedPaths(previous, changed, options.producedPaths);
     const ignored = dedupe([...(touched?.paths ?? []), ...clobbered]);
     return ignored.length > 0 ? { ignoredEdits: ignored } : {};
   }
 
-  const touched = touchedInputs(job, previous, changed, producedAfter, options.allReason);
+  const touched = touchedInputs(job, observed, changed, producedAfter, options.allReason);
   if (touched !== undefined) return { reason: touched.reason };
 
   // Путь, который произвёл этот шаг, входит в число изменившихся после
@@ -888,7 +907,7 @@ function invalidationReason(input: ReasonOptions): ReasonOutcome {
  */
 function touchedInputs(
   job: Job,
-  previous: StepRecord,
+  observed: readonly string[] | undefined,
   changed: ChangedSince,
   producedAfter: ReadonlySet<string>,
   allReason?: string,
@@ -900,7 +919,7 @@ function touchedInputs(
   const attributable = changed.filter((path) => !producedAfter.has(path));
   if (attributable.length === 0) return undefined;
 
-  const scope = job.inputs.length > 0 ? job.inputs : previous.observed_inputs;
+  const scope = job.inputs.length > 0 ? job.inputs : observed;
 
   if (scope === undefined) {
     return { reason: `дерево изменилось (${list(attributable)})`, paths: attributable };
@@ -908,6 +927,39 @@ function touchedInputs(
 
   const hit = attributable.filter((path) => scope.some((entry) => covers(entry, path)));
   return hit.length === 0 ? undefined : { reason: `изменились входы шага (${list(hit)})`, paths: hit };
+}
+
+/**
+ * Файлы, прочитанные шагом в прошлый раз, путями дерева.
+ *
+ * Бэкенды называют файлы абсолютными путями, а сравнение деревьев отдаёт
+ * относительные: без приведения правка прочитанного файла осталась бы
+ * незамеченной. `roots` — где шаг работал: каталог его работы и каталог
+ * запуска. Путь вне них остаётся абсолютным. Чтение всего дерева и образец
+ * поиска, который путём не является, области не сужают: `undefined`.
+ */
+function observedScope(
+  previous: StepRecord,
+  roots: readonly (string | undefined)[],
+  cwd: string,
+  changed: ChangedSince,
+): readonly string[] | undefined {
+  if (previous.observed_inputs === undefined) return undefined;
+  const known = roots.flatMap((root) => (root === undefined ? [] : existsSync(root) ? [root, realpathSync(root)] : [root]));
+  const scope: string[] = [];
+  for (const entry of previous.observed_inputs) {
+    const root = known.find((candidate) => entry === candidate || entry.startsWith(`${candidate}/`));
+    if (isAbsolute(entry) && root === undefined) {
+      scope.push(entry);
+      continue;
+    }
+    const path = normalize(root === undefined ? entry : `.${entry.slice(root.length)}`).replace(/\/$/, '');
+    if (path === '.' || path === '..' || path.startsWith('../')) return undefined;
+    const isPath = root !== undefined || existsSync(join(cwd, path)) || (changed !== 'all' && changed.includes(path));
+    if (!isPath) return undefined;
+    scope.push(path);
+  }
+  return scope;
 }
 
 /** Пути, произведённые самим шагом, которые кто-то тронул после прогона. */
@@ -921,8 +973,9 @@ function clobberedPaths(
   return changed.filter((path) => produced.includes(path));
 }
 
-/** Совпадает ли объявленный вход с изменившимся путём: файл или его каталог. */
+/** Совпадает ли вход с изменившимся путём: файл или его каталог, у прочитанного вне дерева — тот же файл другой копии. */
 function covers(entry: string, path: string): boolean {
+  if (isAbsolute(entry)) return entry.endsWith(`/${path}`);
   const normalized = entry.endsWith('/') ? entry.slice(0, -1) : entry;
   return path === normalized || path.startsWith(`${normalized}/`);
 }

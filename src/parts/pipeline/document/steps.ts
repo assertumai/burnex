@@ -165,6 +165,15 @@ function readManifest(
     };
   }
 
+  // Шаг в песочнице исполняет ядро на Rust: здесь его кода запустить нечем.
+  if (doc.file === undefined || doc.wasm === true) {
+    const detail =
+      doc.file === undefined && doc.wasm === true
+        ? 'шаг работает в песочнице (wasm: true): его исполняет только движок на Rust'
+        : 'манифест объявляет ровно одно из file и wasm';
+    return { ok: false, reason: { reason: 'manifest_invalid', name, manifestPath, detail } };
+  }
+
   if (doc.params !== undefined) {
     const defect = paramsSchemaDefect(doc.params);
     if (defect !== undefined) {

@@ -1,0 +1,25 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "workspace.seeded", "job": "side"},
+    {"kind": "workspace.seeded", "job": "ghost"},
+    {"kind": "job.finished", "job": "first", "status": "success"},
+    {"kind": "workspace.seeded", "job": "after-second"},
+    {"kind": "job.finished", "job": "second", "status": "success"},
+    {"kind": "workspace.seeded", "job": "after-side"},
+    {"kind": "job.finished", "job": "side", "status": "success"},
+    {"kind": "job.finished", "job": "after-side", "status": "success"},
+    {"kind": "job.finished", "job": "after-second", "status": "success"},
+    {"kind": "expect.failed", "job": "flaky", "step": "second-time", "predicate": "exit_code"},
+    {"kind": "job.attempt.finished", "job": "flaky", "status": "failed"},
+    {"kind": "tree.restored"},
+    {"kind": "job.attempt.finished", "job": "flaky", "status": "success"},
+    {"kind": "workspace.seeded", "job": "unused"},
+    {"kind": "job.finished", "job": "flaky", "status": "success"},
+    {"kind": "job.finished", "job": "unused", "status": "skipped"},
+    {"kind": "job.finished", "job": "ghost", "status": "skipped"},
+    {"kind": "workspace.seeded", "job": "heir"},
+    {"kind": "job.finished", "job": "heir", "status": "success"}
+  ]
+}

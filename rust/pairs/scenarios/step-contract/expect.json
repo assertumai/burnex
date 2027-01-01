@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "job.finished", "job": "scratch", "status": "success"},
+    {"kind": "job.finished", "job": "structured", "status": "success"},
+    {"kind": "step.stalled", "job": "silent", "step": "thinks", "silent_ms": 1000},
+    {"kind": "job.finished", "job": "silent", "status": "success"},
+    {"kind": "job.finished", "job": "daemon", "status": "success"},
+    {"kind": "expect.failed", "job": "hangs", "step": "check", "predicate": "cmd"},
+    {"kind": "job.finished", "job": "after-hangs", "status": "success"}
+  ]
+}

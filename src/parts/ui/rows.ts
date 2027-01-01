@@ -14,10 +14,12 @@ import { row as routesRow } from './screens/routes/server.js';
 import { row as navigationRow } from './screens/navigation/server.js';
 import { row as runRow } from './screens/run/server.js';
 import { row as runsRow } from './screens/runs/server.js';
+import { row as canvasRow } from './screens/canvas/server.js';
 import { row as scrumRow } from './screens/scrum/server.js';
 import { row as scheduleRow } from './screens/schedule/server.js';
 import { row as projectsRow } from './screens/projects/server.js';
 import { row as secretsRow } from './screens/secrets/server.js';
+import { row as connectionsRow } from './screens/connections/server.js';
 import { row as systemRow } from './screens/system/server.js';
 import { row as usageRow } from './screens/usage/server.js';
 import { row as widgetsRow } from './screens/widgets/server.js';
@@ -55,12 +57,14 @@ export const SCREEN_ROWS: readonly BuiltinRow[] = [
   packagesRow,
   backlogRow,
   scrumRow,
+  canvasRow,
   usageRow,
   cleanupRow,
   agentsRow,
   reviewStrategiesRow,
   discussionStrategiesRow,
   secretsRow,
+  connectionsRow,
   projectsRow,
   scheduleRow,
   systemRow,

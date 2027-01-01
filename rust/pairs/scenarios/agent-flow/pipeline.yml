@@ -1,0 +1,50 @@
+version: 1
+kind: pipeline
+name: agent-flow
+fail_fast: false
+jobs:
+  dialog:
+    steps:
+      - id: open
+        prompt: Начни разговор.
+      - id: continue
+        prompt: Продолжи разговор.
+        expect:
+          - matches: принято
+      - id: aside
+        session: other
+        prompt: Отдельный разговор.
+  stream:
+    steps:
+      - id: read
+        prompt: ПОТОК. Прочти файлы.
+        effort: high
+        permissions:
+          mode: acceptEdits
+          allow: [Read, "Bash(ls *)"]
+          deny: [WebFetch]
+  retry:
+    steps:
+      - id: improve
+        prompt: ПОВТОР. Сделай хорошо.
+        attempts:
+          max: 3
+          escalation:
+            - include_failure: true
+        expect:
+          - matches: хорошо
+      - id: stubborn
+        prompt: ПОВТОР. Без разбора отказа не получится.
+        attempts: { max: 2 }
+        expect:
+          - matches: хорошо
+  limited:
+    steps:
+      - id: hit
+        prompt: ОКНО. Этот запрос упирается в лимит.
+        attempts: { max: 3 }
+  after:
+    needs: [limited]
+    steps:
+      - id: never
+        run: echo never

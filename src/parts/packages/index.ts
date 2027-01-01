@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { describePackageFailure, readPackageManifest, type PackageFailure, type PackageManifest } from './manifest.js';
+import { readComposition } from './composition.js';
 import { cabinetDir } from '../../kernel/dirs.js';
 
 /**
@@ -24,8 +25,10 @@ export interface PackageEntry {
   /** Ровно одно из двух: манифест прошёл проверку либо пакет сломан с причиной. */
   readonly manifest?: PackageManifest;
   readonly failure?: PackageFailure;
-  /** Пакет home, затенённый одноимённым пакетом проекта (целиком, в том числе сломанным). */
+  /** Пакет home, затенённый одноимённым пакетом проекта либо папкой, добавленной командой `package add` (целиком, в том числе сломанным). */
   readonly shadowedBy?: PackageLayer;
+  /** Почему ядро пакет не включает: отключён, ждёт согласия, не хватает зависимости (`composition.ts`). */
+  readonly inactive?: string;
 }
 
 export interface PackageIndex {
@@ -70,12 +73,14 @@ function listPackageNames(packagesDir: string): readonly string[] {
   return names.filter((name) => !name.startsWith('.') && isDirectory(join(packagesDir, name))).sort();
 }
 
+function readEntry(layer: PackageLayer, dir: string): PackageEntry {
+  const name = basename(dir);
+  const result = readPackageManifest(dir);
+  return result.ok ? { name, layer, dir, manifest: result.manifest } : { name, layer, dir, failure: result.failure };
+}
+
 function scanLayer(layer: PackageLayer, packagesDir: string): readonly PackageEntry[] {
-  return listPackageNames(packagesDir).map((name) => {
-    const dir = join(packagesDir, name);
-    const result = readPackageManifest(dir);
-    return result.ok ? { name, layer, dir, manifest: result.manifest } : { name, layer, dir, failure: result.failure };
-  });
+  return listPackageNames(packagesDir).map((name) => readEntry(layer, join(packagesDir, name)));
 }
 
 function sameDirectory(a: string, b: string): boolean {
@@ -95,20 +100,38 @@ export function buildPackageIndex(roots: PackageRoots): PackageIndex {
   // бы сам себя. Слой пакетов home тогда пуст, а пакеты остаются пакетами проекта.
   const homeIsProject = projectDir !== undefined && sameDirectory(projectDir, homeDir);
   const projectNames = new Set(project.map((entry) => entry.name));
+  // Какие пакеты работают, решает состояние ядра — одно на движок, экраны и `burnex package list`.
+  const composition = readComposition(roots.projectRoot, dirname(roots.globalPath));
+  const added = homeIsProject ? [] : composition.added.map((dir) => readEntry('home', dir));
+  const addedNames = new Set(added.map((entry) => entry.name));
   const home = homeIsProject
     ? []
-    : scanLayer('home', homeDir).map((entry): PackageEntry =>
-        projectNames.has(entry.name) ? { ...entry, shadowedBy: 'project' } : entry,
-      );
+    : [
+        ...scanLayer('home', homeDir).map(
+          (entry): PackageEntry => (addedNames.has(entry.name) ? { ...entry, shadowedBy: 'home' } : entry),
+        ),
+        ...added,
+      ]
+        .map((entry): PackageEntry => (projectNames.has(entry.name) ? { ...entry, shadowedBy: 'project' } : entry))
+        .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 
-  return { packages: [...project, ...home] };
+  return {
+    packages: [...project, ...home].map((entry): PackageEntry => {
+      const inactive =
+        entry.shadowedBy === undefined && entry.manifest !== undefined ? composition.inactive(entry.name) : undefined;
+      return inactive === undefined ? entry : { ...entry, inactive };
+    }),
+  };
 }
 
-/** Действующие пакеты слоя: исправные и не затенённые. */
+/** Пакет участвует в поиске: исправен, не затенён и включён. */
+export function isActivePackage(entry: PackageEntry): boolean {
+  return entry.manifest !== undefined && entry.shadowedBy === undefined && entry.inactive === undefined;
+}
+
+/** Действующие пакеты слоя. */
 export function activePackages(index: PackageIndex, layer: PackageLayer): readonly PackageEntry[] {
-  return index.packages.filter(
-    (entry) => entry.layer === layer && entry.manifest !== undefined && entry.shadowedBy === undefined,
-  );
+  return index.packages.filter((entry) => entry.layer === layer && isActivePackage(entry));
 }
 
 /** Сломанные пакеты, участвующие в поиске (затенённый сломанный пакет home в нём не участвует вовсе). */
@@ -116,24 +139,27 @@ export function brokenPackages(index: PackageIndex): readonly PackageEntry[] {
   return index.packages.filter((entry) => entry.failure !== undefined && entry.shadowedBy === undefined);
 }
 
-/** Одной строкой: «сломан пакет X: причина» — для промаха поиска, чтобы он не выглядел обычным «нет такого». */
+/** Одной строкой: «пакет X сломан: причина» либо «пакет X отключён» — для промаха поиска, чтобы он не выглядел обычным «нет такого». */
 export function describeBrokenPackages(index: PackageIndex): readonly string[] {
-  return brokenPackages(index).map(
-    (entry) => `пакет ${entry.name} (${entry.layer === 'project' ? 'проект' : 'home'}) сломан: ${describePackageFailure(entry.failure!)}`,
-  );
+  return index.packages.flatMap((entry) => {
+    if (entry.shadowedBy !== undefined) return [];
+    const reason = entry.failure === undefined ? entry.inactive : `сломан: ${describePackageFailure(entry.failure)}`;
+    return reason === undefined ? [] : [`пакет ${entry.name} (${entry.layer === 'project' ? 'проект' : 'home'}) ${reason}`];
+  });
 }
 
-/** Действующий пакет по имени: проект выше home; затенённый и сломанный не найдутся. */
+/** Действующий пакет по имени: проект выше home; затенённый не найдётся, сломанный и отключённый вернутся с причиной. */
 export function findPackage(
   index: PackageIndex,
   name: string,
-): { readonly entry: PackageEntry } | { readonly broken: PackageEntry } | undefined {
+): { readonly entry: PackageEntry } | { readonly broken: PackageEntry } | { readonly inactive: string } | undefined {
   const entry = index.packages.find((candidate) => candidate.name === name && candidate.shadowedBy === undefined);
   if (entry === undefined) return undefined;
-  return entry.manifest === undefined ? { broken: entry } : { entry };
+  if (entry.manifest === undefined) return { broken: entry };
+  return entry.inactive === undefined ? { entry } : { inactive: entry.inactive };
 }
 
-export type ResourceKind = 'steps' | 'scripts' | 'plugins' | 'widgets' | 'dashboards' | 'routes' | 'pipelines';
+export type ResourceKind = 'steps' | 'scripts' | 'plugins' | 'widgets' | 'screens' | 'dashboards' | 'routes' | 'pipelines';
 
 /** Подкаталог ресурса в свободной раскладке `.burnex/` и в пакете; у маршрутов — один файл. */
 const RESOURCE_PATH: Readonly<Record<ResourceKind, string>> = {
@@ -141,6 +167,7 @@ const RESOURCE_PATH: Readonly<Record<ResourceKind, string>> = {
   scripts: 'scripts',
   plugins: 'plugins',
   widgets: 'widgets',
+  screens: 'screens',
   dashboards: 'dashboards',
   routes: 'routes.yml',
   pipelines: 'pipelines',
@@ -157,6 +184,8 @@ const FREE_LAYERS: Readonly<Record<ResourceKind, { project: boolean; home: boole
   scripts: { project: true, home: true, builtin: true },
   plugins: { project: true, home: true, builtin: false },
   widgets: { project: true, home: false, builtin: false },
+  // Экран бывает только у пакета: его адрес — `<пакет>/<имя>`.
+  screens: { project: false, home: false, builtin: false },
   dashboards: { project: true, home: true, builtin: false },
   routes: { project: true, home: true, builtin: true },
   pipelines: { project: true, home: false, builtin: false },

@@ -1,0 +1,365 @@
+{
+ "paths": [
+  {
+   "pattern": "src/**",
+   "path": "src/a.ts",
+   "matches": true
+  },
+  {
+   "pattern": "src/**",
+   "path": "src/a/b/c.ts",
+   "matches": true
+  },
+  {
+   "pattern": "src/**",
+   "path": "src",
+   "matches": false
+  },
+  {
+   "pattern": "src/**",
+   "path": "src/",
+   "matches": true
+  },
+  {
+   "pattern": "src/**",
+   "path": "xsrc/a",
+   "matches": false
+  },
+  {
+   "pattern": "src/**",
+   "path": "test/a.ts",
+   "matches": false
+  },
+  {
+   "pattern": "src/**",
+   "path": "./src/a.ts",
+   "matches": true
+  },
+  {
+   "pattern": "src/**",
+   "path": "src\\a.ts",
+   "matches": true
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": "a.ts",
+   "matches": true
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": "src/a.ts",
+   "matches": true
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": "src/a/b.ts",
+   "matches": true
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": "a.tsx",
+   "matches": false
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": ".ts",
+   "matches": true
+  },
+  {
+   "pattern": "**/*.ts",
+   "path": "src/.ts",
+   "matches": true
+  },
+  {
+   "pattern": "src/**/test/*.md",
+   "path": "src/test/a.md",
+   "matches": true
+  },
+  {
+   "pattern": "src/**/test/*.md",
+   "path": "src/a/test/a.md",
+   "matches": true
+  },
+  {
+   "pattern": "src/**/test/*.md",
+   "path": "src/a/b/test/a.md",
+   "matches": true
+  },
+  {
+   "pattern": "src/**/test/*.md",
+   "path": "src/test/a/b.md",
+   "matches": false
+  },
+  {
+   "pattern": "src/**/test/*.md",
+   "path": "src/xtest/a.md",
+   "matches": false
+  },
+  {
+   "pattern": "*.md",
+   "path": "a.md",
+   "matches": true
+  },
+  {
+   "pattern": "*.md",
+   "path": "dir/a.md",
+   "matches": false
+  },
+  {
+   "pattern": "*.md",
+   "path": ".md",
+   "matches": true
+  },
+  {
+   "pattern": "*.md",
+   "path": "a.md.bak",
+   "matches": false
+  },
+  {
+   "pattern": "docs/?.md",
+   "path": "docs/a.md",
+   "matches": true
+  },
+  {
+   "pattern": "docs/?.md",
+   "path": "docs/ab.md",
+   "matches": false
+  },
+  {
+   "pattern": "docs/?.md",
+   "path": "docs/.md",
+   "matches": false
+  },
+  {
+   "pattern": "docs/?.md",
+   "path": "docs//.md",
+   "matches": false
+  },
+  {
+   "pattern": "docs/?.md",
+   "path": "docs/😀.md",
+   "matches": false
+  },
+  {
+   "pattern": "a**b",
+   "path": "ab",
+   "matches": true
+  },
+  {
+   "pattern": "a**b",
+   "path": "a/x/b",
+   "matches": true
+  },
+  {
+   "pattern": "a**b",
+   "path": "axb",
+   "matches": true
+  },
+  {
+   "pattern": "a**b",
+   "path": "a\nb",
+   "matches": false
+  },
+  {
+   "pattern": "file.(1)+[x]{y}^$|",
+   "path": "file.(1)+[x]{y}^$|",
+   "matches": true
+  },
+  {
+   "pattern": "file.(1)+[x]{y}^$|",
+   "path": "fileX(1)+[x]{y}^$|",
+   "matches": false
+  },
+  {
+   "pattern": "**",
+   "path": "",
+   "matches": true
+  },
+  {
+   "pattern": "**",
+   "path": "a",
+   "matches": true
+  },
+  {
+   "pattern": "**",
+   "path": "a/b",
+   "matches": true
+  },
+  {
+   "pattern": "**",
+   "path": "a\nb",
+   "matches": false
+  },
+  {
+   "pattern": "a/*/c",
+   "path": "a/b/c",
+   "matches": true
+  },
+  {
+   "pattern": "a/*/c",
+   "path": "a//c",
+   "matches": true
+  },
+  {
+   "pattern": "a/*/c",
+   "path": "a/b/d/c",
+   "matches": false
+  },
+  {
+   "pattern": "a/*/c",
+   "path": "a/b\nx/c",
+   "matches": true
+  },
+  {
+   "pattern": "",
+   "path": "",
+   "matches": true
+  },
+  {
+   "pattern": "",
+   "path": "a",
+   "matches": false
+  }
+ ],
+ "any": [
+  {
+   "path": "src/a.ts",
+   "patterns": [
+    "docs/**",
+    "src/*.ts",
+    "src/**"
+   ],
+   "expected": "src/*.ts"
+  },
+  {
+   "path": "./test/x.md",
+   "patterns": [
+    "src/**",
+    "*.md"
+   ],
+   "expected": null
+  },
+  {
+   "path": "a",
+   "patterns": [],
+   "expected": null
+  }
+ ],
+ "names": [
+  {
+   "pattern": "*_TOKEN",
+   "name": "GITHUB_TOKEN",
+   "matches": true
+  },
+  {
+   "pattern": "*_TOKEN",
+   "name": "_TOKEN",
+   "matches": true
+  },
+  {
+   "pattern": "*_TOKEN",
+   "name": "TOKEN",
+   "matches": false
+  },
+  {
+   "pattern": "*_TOKEN",
+   "name": "GITHUB_TOKEN_2",
+   "matches": false
+  },
+  {
+   "pattern": "*_TOKEN",
+   "name": "github_token",
+   "matches": false
+  },
+  {
+   "pattern": "AWS_*",
+   "name": "AWS_",
+   "matches": true
+  },
+  {
+   "pattern": "AWS_*",
+   "name": "AWS_SECRET",
+   "matches": true
+  },
+  {
+   "pattern": "AWS_*",
+   "name": "XAWS_SECRET",
+   "matches": false
+  },
+  {
+   "pattern": "AWS_*",
+   "name": "AWS",
+   "matches": false
+  },
+  {
+   "pattern": "*",
+   "name": "",
+   "matches": true
+  },
+  {
+   "pattern": "*",
+   "name": "ANY",
+   "matches": true
+  },
+  {
+   "pattern": "*",
+   "name": "A\nB",
+   "matches": false
+  },
+  {
+   "pattern": "A.B",
+   "name": "A.B",
+   "matches": true
+  },
+  {
+   "pattern": "A.B",
+   "name": "AxB",
+   "matches": false
+  },
+  {
+   "pattern": "A?B+C",
+   "name": "A?B+C",
+   "matches": true
+  },
+  {
+   "pattern": "A?B+C",
+   "name": "AB+C",
+   "matches": false
+  },
+  {
+   "pattern": "A?B+C",
+   "name": "AxB+C",
+   "matches": false
+  },
+  {
+   "pattern": "NEEDS_*_key",
+   "name": "NEEDS_BUILD_key",
+   "matches": true
+  },
+  {
+   "pattern": "NEEDS_*_key",
+   "name": "NEEDS__key",
+   "matches": true
+  },
+  {
+   "pattern": "NEEDS_*_key",
+   "name": "NEEDS_key",
+   "matches": false
+  },
+  {
+   "pattern": "EXACT",
+   "name": "EXACT",
+   "matches": true
+  },
+  {
+   "pattern": "EXACT",
+   "name": "EXACTLY",
+   "matches": false
+  },
+  {
+   "pattern": "EXACT",
+   "name": "exact",
+   "matches": false
+  }
+ ]
+}

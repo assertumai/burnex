@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: failure
+jobs:
+  build:
+    steps:
+      - id: ok
+        run: echo before
+      - id: broken
+        run: [sh, -c, 'echo "причина на stderr" >&2; exit 3']
+      - id: never
+        run: echo after
+  publish:
+    needs: [build]
+    steps:
+      - id: ship
+        run: echo shipped
+  independent:
+    steps:
+      - id: alone
+        run: echo alone

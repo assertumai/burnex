@@ -1,0 +1,1 @@
+echo новое > other.txt

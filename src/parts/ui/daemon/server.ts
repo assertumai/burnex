@@ -1,13 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { basename } from 'node:path';
 
 
 import { shownProjects } from '../projects.js';
 import { backfillUsageStore } from '../../pipeline/run/journal/usageStore.js';
 import { pruneOrphanProjects } from '../../pipeline/run/cleanup.js';
 import type { Config } from '../../pipeline/config/resolve.js';
-import { dashboardPage } from './assets.js';
+import { dashboardPage, FRAME_POLICY, PAGE_POLICY, widgetFramePage } from './assets.js';
 import { sendJson } from './http.js';
 import { currentDaemonKernel } from './kernel.js';
 import {
@@ -16,6 +17,7 @@ import {
   shareKernelCache,
   type KernelCache,
 } from '../pipelines.js';
+import { shippedInactive } from '../../packages/composition.js';
 import type { ActiveScreen, RequestEnv } from '../screens/registry.js';
 import { isApiPath, isPluginPath, isSafeSegment, isSharedPath, isWidgetPath } from '../routes.js';
 import { createWatcher, type Watcher } from './watcher.js';
@@ -35,8 +37,10 @@ import {
   errorModuleText,
   BUILTIN_WIDGETS_KEY,
   resolveBuiltinWidgetFile,
-  resolveWidgetFile,
+  locatePackageScreen,
+  locateWidget,
   type WidgetCompiler,
+  type WidgetLocation,
 } from '../widgets.js';
 import { SHARED_MODULE_BY_SEGMENT, sharedModuleText } from './sharedModules.js';
 import { directoryFingerprint, type PluginsOverview } from '../plugins.js';
@@ -152,12 +156,18 @@ function sameOrigin(req: IncomingMessage): boolean {
 }
 
 /** Содержимое под `/widgets/`: JS всегда 200, `text/javascript` — сам модуль решает, рабочий он или ошибка (design.md, Решение 8). */
-function sendWidgetModule(res: ServerResponse, code: string, options: { readonly error?: true } = {}): void {
+function sendWidgetModule(
+  res: ServerResponse,
+  code: string,
+  options: { readonly error?: true; readonly forFrame?: true } = {},
+): void {
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'cache-control': 'no-store',
     // Заголовок-пометка ошибки — для curl и проверки, не разбирающих JS.
     ...(options.error === true ? { 'x-stepcast-widget-error': '1' } : {}),
+    // У документа рамки нет источника: без разрешения браузер не отдаст ему модуль.
+    ...(options.forFrame === true ? { 'access-control-allow-origin': 'null' } : {}),
   });
   res.end(code);
 }
@@ -172,91 +182,103 @@ function sendWidgetNotFound(res: ServerResponse): void {
   sendJson(res, 404, { error: 'Widget not found' });
 }
 
-/** `<id>.js` → `<id>` — разобранный сегмент раскладки; расширение исходника фиксировано (design.md, Решение 10). */
-function widgetIdFromRoute(raw: string): string | undefined {
-  if (!raw.endsWith('.js')) return undefined;
+/** Сегмент адреса без `suffix`, раскодированный; `undefined` — другая форма адреса. */
+function segmentFromRoute(raw: string, suffix = ''): string | undefined {
+  if (!raw.endsWith(suffix)) return undefined;
   try {
-    return decodeURIComponent(raw.slice(0, -'.js'.length));
+    const segment = decodeURIComponent(raw.slice(0, raw.length - suffix.length));
+    return isSafeSegment(segment) ? segment : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** `/widgets/<projectKey>/<id>.js`: компиляция при запросе, кеш и ошибка — модулем, а не отказом HTTP. */
-async function handleWidgetModule(
-  runsRoot: string,
-  home: string,
-  compiler: WidgetCompiler,
-  rawKey: string,
-  rawId: string,
-  res: ServerResponse,
-): Promise<void> {
-  let key: string;
-  try {
-    key = decodeURIComponent(rawKey);
-  } catch {
-    sendWidgetNotFound(res);
-    return;
-  }
-  const id = widgetIdFromRoute(rawId);
-  if (!isSafeSegment(key) || id === undefined) {
-    sendWidgetNotFound(res);
-    return;
-  }
-
+/** Файл виджета (`<ключ>/<id>`) либо экрана пакета (`<ключ>/<пакет>/<id>`). */
+function locateWidgetRoute(runsRoot: string, home: string, segments: readonly string[]): WidgetLocation {
+  const [key, first, screen] = segments as [string, string, string | undefined];
   // Ключ каталога поставки — не проект: файл берётся из пакета, той же
   // компиляцией и тем же адресом с версией.
-  let file: string | undefined;
   if (key === BUILTIN_WIDGETS_KEY) {
-    file = resolveBuiltinWidgetFile(id);
-  } else {
-    const project = shownProjects(runsRoot).find((candidate) => candidate.key === key);
-    if (project?.path === undefined || !existsSync(project.path)) {
-      sendWidgetNotFound(res);
-      return;
-    }
-    file = resolveWidgetFile(project.path, id, { home });
+    const file = screen === undefined ? resolveBuiltinWidgetFile(first) : undefined;
+    return file === undefined ? { kind: 'missing' } : { kind: 'found', file, source: { layer: 'home' } };
   }
-  if (file === undefined) {
-    sendWidgetNotFound(res);
-    return;
-  }
+  const project = shownProjects(runsRoot).find((candidate) => candidate.key === key);
+  if (project?.path === undefined || !existsSync(project.path)) return { kind: 'missing' };
+  return screen === undefined
+    ? locateWidget(project.path, first, { home })
+    : locatePackageScreen(project.path, first, screen, { home });
+}
 
-  // Файл мог исчезнуть между разрешением адреса и компиляцией — тот же 404,
-  // что и на отсутствующий файл, не отказ сервера.
-  const outcome = await compiler.compile(file);
-  if (outcome === undefined) {
-    sendWidgetNotFound(res);
+/** Страница изолированной рамки; сам модуль она загружает по своему же адресу с `.js`. */
+function sendWidgetFrame(res: ServerResponse): void {
+  const page = widgetFramePage();
+  if (page === undefined) {
+    res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('The dashboard is not built. Run npm run build:ui.\n');
     return;
   }
-
-  if (outcome.kind === 'ok') {
-    sendWidgetModule(res, outcome.code);
-    return;
-  }
-  sendWidgetModule(res, errorModuleText(outcome.failure), { error: true });
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': FRAME_POLICY,
+  });
+  res.end(page);
 }
 
 /**
- * Диспетчер `/widgets/...`: ровно одна объявленная форма адреса, остальное —
- * 404 без перечисления каталога (design.md, Решение 10). Сегменты не несут
- * `..` и разделителей — та же проверка, что и у прочих адресов витрины
- * (`isSafeSegment`), внутри `handleWidgetModule`.
+ * Диспетчер `/widgets/...`: `<ключ>/<id>` — виджет, `<ключ>/<пакет>/<id>` —
+ * экран пакета; `.js` отдаёт модуль (компиляция при запросе, ошибка — модулем,
+ * а не отказом HTTP), `.html` — рамку для кода чужого пакета. Остальное — 404
+ * без перечисления каталога (design.md, Решение 10).
  */
 async function handleWidgetRequest(
   runsRoot: string,
   home: string,
   compiler: WidgetCompiler,
   pathname: string,
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  const parts = pathname.split('/').filter((part) => part !== '');
-  // `parts[0]` — всегда `widgets`: вызывающий уже проверил `isWidgetPath`.
-  if (parts.length === 3) {
-    await handleWidgetModule(runsRoot, home, compiler, parts[1] as string, parts[2] as string, res);
+  // Первый сегмент — всегда `widgets`: вызывающий уже проверил `isWidgetPath`.
+  const parts = pathname.split('/').filter((part) => part !== '').slice(1);
+  const last = parts.at(-1) ?? '';
+  const frame = last.endsWith('.html');
+  const segments = [...parts.slice(0, -1).map((part) => segmentFromRoute(part)), segmentFromRoute(last, frame ? '.html' : '.js')];
+  if (segments.length < 2 || segments.length > 3 || segments.includes(undefined)) {
+    sendWidgetNotFound(res);
     return;
   }
-  sendWidgetNotFound(res);
+
+  const located = locateWidgetRoute(runsRoot, home, segments as readonly string[]);
+  // Рамка есть только у чужого кода: своему она не нужна.
+  if (located.kind !== 'found' || (frame && located.source.foreign !== true)) {
+    sendWidgetNotFound(res);
+    return;
+  }
+  if (frame) {
+    sendWidgetFrame(res);
+    return;
+  }
+
+  // Запрос модуля из рамки приходит с `Origin: null`, со страницы витрины — без
+  // него. Чужой код странице не отдаётся вовсе: решает сервер, а не витрина.
+  const foreign = located.source.foreign === true;
+  if (foreign && req.headers.origin !== 'null') {
+    const text = `Package ${located.source.package ?? ''} was installed from an external source: its code runs only inside the isolated frame`;
+    sendWidgetModule(res, errorModuleText({ file: basename(located.file), line: 0, column: 0, text }), { error: true });
+    return;
+  }
+
+  // Файл мог исчезнуть между разрешением адреса и компиляцией — тот же 404,
+  // что и на отсутствующий файл, не отказ сервера.
+  const outcome = await compiler.compile(located.file);
+  if (outcome === undefined) {
+    sendWidgetNotFound(res);
+    return;
+  }
+  const forFrame = foreign ? { forFrame: true as const } : {};
+  if (outcome.kind === 'ok') sendWidgetModule(res, outcome.code, forFrame);
+  else sendWidgetModule(res, errorModuleText(outcome.failure), { error: true, ...forFrame });
 }
 
 /** Тот же отказ на все причины отсутствия под `/shared/` — сегмент вне таблицы, путь лишней вложенности. */
@@ -278,7 +300,7 @@ function handleSharedModule(rawName: string, res: ServerResponse): void {
     sendSharedNotFound(res);
     return;
   }
-  sendWidgetModule(res, sharedModuleText(entry));
+  sendWidgetModule(res, sharedModuleText(entry), { forFrame: true });
 }
 
 /** Диспетчер `/shared/...`: ровно одна объявленная форма адреса, остальное — 404 без перечисления каталога. */
@@ -380,9 +402,34 @@ function handlePage(res: ServerResponse, dashboardFile: string | undefined): voi
     return;
   }
 
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': PAGE_POLICY,
+  });
   res.end(page.html);
 }
+
+/** Что витрина отдаёт без пайплайнов — тот же перечень, что `serves_without_pipelines` в `burnex-server`. */
+function servesWithoutPipelines(method: string, pathname: string): boolean {
+  switch (pathname) {
+    // Решение ждёт уже начатый прогон: он обязан завершиться.
+    case '/api/run/decision':
+    case '/api/events':
+    case '/api/projects':
+      return true;
+    case '/api/routes':
+    case '/api/screens':
+    case '/api/dashboards':
+    case '/api/packages':
+      return method === 'GET';
+    default:
+      return !isApiPath(pathname) && !isWidgetPath(pathname) && !isSharedPath(pathname) && !isPluginPath(pathname);
+  }
+}
+
+/** Как часто сервер проверяет, не отключили ли интерфейс, чтобы закрыть открытые потоки событий. */
+const FOLLOW_MS = 1000;
 
 export function createUiServer(options: UiServerOptions): Promise<UiServer> {
   const { runsRoot, config, home, dashboardFile } = options;
@@ -544,6 +591,17 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
       return;
     }
 
+    // Встроенные пакеты отключают при работающем сервере, поэтому состояние
+    // читается на каждый запрос. Процесс при этом живёт: под автозапуском
+    // launchd завершение означало бы бесконечный перезапуск.
+    const refusal =
+      shippedInactive('interface', homeRoot(homeDir)) ??
+      (servesWithoutPipelines(method, url.pathname) ? undefined : shippedInactive('pipelines', homeRoot(homeDir)));
+    if (refusal !== undefined) {
+      sendJson(res, 409, { error: refusal });
+      return;
+    }
+
     if (isApiPath(url.pathname)) {
       dispatchApiSafely(req, res, url, method);
       return;
@@ -558,7 +616,7 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
     // экрана (design.md, Решение 16): разбирается по префиксу и сегментам, а
     // не по точному совпадению пути реестра.
     if (isWidgetPath(url.pathname)) {
-      void handleWidgetRequest(runsRoot, homeDir, widgetCompiler, url.pathname, res);
+      void handleWidgetRequest(runsRoot, homeDir, widgetCompiler, url.pathname, req, res);
       return;
     }
 
@@ -580,7 +638,14 @@ export function createUiServer(options: UiServerOptions): Promise<UiServer> {
     handlePage(res, dashboardFile);
   });
 
+  const follow = setInterval(() => {
+    if (shippedInactive('interface', homeRoot(homeDir)) !== undefined) server.closeAllConnections();
+  }, FOLLOW_MS);
+  follow.unref();
+  server.once('close', () => clearInterval(follow));
+
   return new Promise((resolve, reject) => {
+    server.once('error', () => clearInterval(follow));
     server.once('error', reject);
     server.listen(options.port, LOOPBACK, () => {
       server.removeListener('error', reject);

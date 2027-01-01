@@ -1,0 +1,16 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "build", "step": "compile", "predicate": "exit_code"},
+    {"kind": "job.finished", "job": "build", "status": "failed"},
+    {"kind": "job.finished", "job": "test", "status": "skipped"},
+    {"kind": "job.finished", "job": "lint", "status": "success"},
+    {"kind": "job.finished", "job": "deploy", "status": "skipped"},
+    {"kind": "job.finished", "job": "announce", "status": "skipped"},
+    {"kind": "job.finished", "job": "repair", "status": "success"},
+    {"kind": "job.finished", "job": "calm", "status": "skipped"},
+    {"kind": "job.finished", "job": "report", "status": "success"},
+    {"kind": "job.finished", "job": "cleanup", "status": "success"}
+  ]
+}

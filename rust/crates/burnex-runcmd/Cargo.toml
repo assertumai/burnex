@@ -1,0 +1,19 @@
+[package]
+name = "burnex-runcmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+burnex-base = { path = "../burnex-base" }
+burnex-document = { path = "../burnex-document" }
+burnex-journal = { path = "../burnex-journal" }
+burnex-lanes = { path = "../burnex-lanes" }
+burnex-views = { path = "../burnex-views" }
+indexmap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile.workspace = true

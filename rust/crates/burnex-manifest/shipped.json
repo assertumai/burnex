@@ -1,0 +1,79 @@
+[
+  {
+    "version": 2,
+    "kind": "package",
+    "name": "canvas",
+    "description": "Холст: бесконечная доска, на которой вместе работают человек и агенты",
+    "package_version": "0.1.0",
+    "commands": {
+      "canvas": "Доски проекта: burnex canvas --help"
+    }
+  },
+  {
+    "version": 2,
+    "kind": "package",
+    "name": "cli",
+    "description": "Командная строка: короткие команды и команды пакетов",
+    "package_version": "0.1.0",
+    "commands": {}
+  },
+  {
+    "version": 2,
+    "kind": "package",
+    "name": "interface",
+    "description": "Интерфейс в браузере: сервер, экраны и виджеты",
+    "package_version": "0.1.0",
+    "commands": {
+      "serve": "Поднять интерфейс: burnex serve [--port <порт>]",
+      "up": "Поднять интерфейс демоном в фоне: burnex up --help",
+      "down": "Остановить демон: burnex down --help",
+      "widgets": "Виджеты: burnex widgets --help"
+    }
+  },
+  {
+    "version": 2,
+    "kind": "package",
+    "name": "marketplace",
+    "description": "Установка пакетов из папки, git, архива и каталога",
+    "package_version": "0.1.0",
+    "commands": {
+      "install": "Поставить или обновить пакет: burnex install --help"
+    }
+  },
+  {
+    "version": 2,
+    "kind": "package",
+    "name": "pipelines",
+    "description": "Пайплайны: запуск, прогоны, очередь",
+    "package_version": "0.1.0",
+    "parts": { "events": { "run-finished": "Прогон закончился: run_id, pipeline, status, exit_code, project" } },
+    "commands": {
+      "apply": "Команда движка: burnex apply --help",
+      "assert-clean": "Команда движка: burnex assert-clean --help",
+      "backlog": "Команда движка: burnex backlog --help",
+      "config": "Команда движка: burnex config --help",
+      "context": "Команда движка: burnex context --help",
+      "data": "Команда движка: burnex data --help",
+      "decide": "Команда движка: burnex decide --help",
+      "diff": "Команда движка: burnex diff --help",
+      "gc": "Команда движка: burnex gc --help",
+      "init": "Команда движка: burnex init --help",
+      "knowledge": "Команда движка: burnex knowledge --help",
+      "lint": "Команда движка: burnex lint --help",
+      "logs": "Команда движка: burnex logs --help",
+      "merge-lanes": "Команда движка: burnex merge-lanes --help",
+      "migrate-stepcast": "Команда движка: burnex migrate-stepcast --help",
+      "plugins": "Команда движка: burnex plugins --help",
+      "project": "Команда движка: burnex project --help",
+      "propose": "Команда движка: burnex propose --help",
+      "render": "Команда движка: burnex render --help",
+      "resume": "Команда движка: burnex resume --help",
+      "run": "Команда движка: burnex run --help",
+      "schema": "Команда движка: burnex schema --help",
+      "skill": "Команда движка: burnex skill --help",
+      "status": "Команда движка: burnex status --help",
+      "update": "Команда движка: burnex update --help",
+      "usage": "Команда движка: burnex usage --help"
+    }
+  }
+]

@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 130,
+  "events": [
+    {"kind": "tree.restored"},
+    {"kind": "decision.carried", "job": "ship", "step": "approve", "outcome": "ok"},
+    {"kind": "step.reused", "job": "ship", "step": "build"},
+    {"kind": "decision.awaiting", "job": "ship", "step": "approve"},
+    {"kind": "decision.applied", "job": "ship", "step": "approve", "outcome": "ok", "by": "user"},
+    {"kind": "job.finished", "job": "ship", "status": "success"}
+  ]
+}

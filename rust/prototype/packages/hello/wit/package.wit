@@ -1,0 +1,6 @@
+package burnex:proto@0.1.0;
+
+/// Контракт пакета-прототипа: одна функция, строка на входе и на выходе.
+world burnex-package {
+    export run: func(input: string) -> string;
+}

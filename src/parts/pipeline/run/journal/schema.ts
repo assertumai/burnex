@@ -612,6 +612,22 @@ export const RunManifestSchema = z
       .object({ root: z.string(), entry: z.string(), pinned: z.boolean() })
       .strict()
       .optional(),
+    /**
+     * Исполнитель, который ведёт прогон. Отсутствие поля значит `node`: так
+     * читаются все прогоны, записанные до появления исполнителя на Rust.
+     * Возобновить прогон вправе только его исполнитель: ключи шагов и хеш
+     * замка считаются от вывода своей библиотеки и между исполнителями не
+     * совпадают (docs/rust-implementation-plan.md, раздел 5).
+     */
+    executor: z.enum(['node', 'rust']).optional(),
+    /**
+     * Владелец прогона у исполнителя, который ведёт много прогонов одним
+     * процессом: `pid` у них общий и живого прогона от брошенного не отличает.
+     * `instance` — идентификатор экземпляра исполнителя, `expires_at` — срок,
+     * который владелец продлевает, пока ведёт прогон. Нынешний исполнитель
+     * поле не пишет и живость по нему не судит.
+     */
+    owner: z.object({ instance: z.string(), expires_at: z.string() }).strict().optional(),
   })
   .strict();
 
@@ -1201,6 +1217,8 @@ export const EventSchema = z.discriminatedUnion('kind', [
     wait_id: z.string(),
     job: z.string(),
     step: z.string(),
+    /** Ключ спрашивающего шага: ответ годен возобновлению, только пока шаг тот же. */
+    key: z.string().optional(),
     outcomes: z.record(z.string(), AwaitingOutcomeSchema),
     prompt: z.string().optional(),
     deadline: z.string().optional(),
@@ -1253,6 +1271,8 @@ export const EventSchema = z.discriminatedUnion('kind', [
     step: z.string(),
     /** Прогон, в котором решение записано. */
     source: z.string(),
+    /** Ключ шага, на который человек отвечал. */
+    key: z.string().optional(),
     outcome: z.string(),
     reason: z.string().optional(),
     restart_from: z.string().optional(),

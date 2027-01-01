@@ -1,0 +1,8 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {"kind": "decision.awaiting", "job": "ship", "step": "approve"},
+    {"kind": "job.finished", "job": "ship", "status": "canceled"}
+  ]
+}

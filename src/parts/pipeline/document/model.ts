@@ -373,6 +373,8 @@ export type ScriptUnresolved =
     }
   | { readonly reason: 'unknown_runner'; readonly runner: string; readonly known: readonly string[] }
   | { readonly reason: 'runner_undetermined'; readonly extensions: readonly string[] }
+  /** Проверка пакета, которую назвал предикат `check`. */
+  | { readonly reason: 'check_unavailable'; readonly name: string; readonly detail: string }
   | {
       readonly reason: 'step_not_found';
       readonly name: string;

@@ -1,0 +1,90 @@
+version: 1
+kind: pipeline
+name: knowledge
+fail_fast: false
+context:
+  - knowledge: index
+jobs:
+  picks:
+    context:
+      - knowledge: { scope: ["src/**"] }
+    steps:
+      - id: first
+        prompt: Первый шаг со знанием
+        context:
+          - knowledge: index
+          - knowledge: { id: [alpha, beta] }
+          - path: knowledge/beta.md
+            mode: inline
+          - text: Заметка шага.
+      - id: second
+        prompt: Второй шаг того же диалога
+        context:
+          - knowledge: { id: beta }
+      - id: valid
+        run: [echo, память цела]
+        expect:
+          - exit_code: 0
+          - knowledge_valid: true
+  budgeted:
+    needs: [picks]
+    steps:
+      - id: ask
+        prompt: Отбор с бюджетом селектора
+        context_inherit: false
+        context_exclude: ["knowledge/**"]
+        context:
+          - knowledge: { scope: ["src/**", "docs/**"], budget: 60 }
+  tight:
+    needs: [budgeted]
+    steps:
+      - id: ask
+        prompt: Знание не влезает в предел шага
+        context_inherit: false
+        context_max_tokens: 20
+        context:
+          - knowledge: { id: alpha }
+      - id: after
+        run: [echo, после]
+  unknown:
+    needs: [tight]
+    steps:
+      - id: ask
+        prompt: Единицы с таким именем нет
+        context:
+          - knowledge: { id: [alpha, nowhere] }
+      - id: after
+        run: [echo, после]
+  stales:
+    needs: [unknown]
+    on: always
+    steps:
+      - id: write
+        run: [cp, stale-unit.md, knowledge/stale.md]
+        expect:
+          - knowledge_valid: true
+      - id: agent
+        prompt: Агент при устаревающей памяти
+        context_inherit: false
+        expect:
+          - knowledge_valid: true
+  breaks:
+    needs: [stales]
+    steps:
+      - id: write
+        run: [cp, broken-unit.md, knowledge/broken.md]
+        attempts: { max: 2 }
+        expect:
+          - knowledge_valid: true
+      - id: after
+        run: [echo, после]
+  heals:
+    needs: [breaks]
+    on: always
+    until:
+      check:
+        - knowledge_valid: true
+      max_iterations: 3
+    steps:
+      - id: fix
+        run: "if [ -f healed ]; then rm knowledge/broken.md knowledge/stale.md; else touch healed; fi"

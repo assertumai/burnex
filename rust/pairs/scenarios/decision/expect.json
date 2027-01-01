@@ -1,0 +1,15 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {"kind": "decision.awaiting", "job": "ship", "step": "approve"},
+    {"kind": "decision.applied", "job": "ship", "step": "approve", "outcome": "ok", "by": "deadline"},
+    {"kind": "decision.expired", "job": "ship", "step": "approve", "outcome": "ok"},
+    {"kind": "job.finished", "job": "ship", "status": "success"},
+    {"kind": "decision.awaiting", "job": "stop", "step": "ask"},
+    {"kind": "decision.applied", "job": "stop", "step": "ask", "outcome": "no", "by": "deadline"},
+    {"kind": "decision.expired", "job": "stop", "step": "ask", "outcome": "no"},
+    {"kind": "job.finished", "job": "stop", "status": "canceled"},
+    {"kind": "job.finished", "job": "after", "status": "canceled"}
+  ]
+}

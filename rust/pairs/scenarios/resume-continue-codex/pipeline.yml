@@ -1,0 +1,13 @@
+version: 1
+kind: pipeline
+name: resume-continue-codex
+agent: codex
+jobs:
+  chat:
+    steps:
+      - id: one
+        prompt: Вопрос один
+      - id: two
+        prompt: Вопрос два ГОТОВ-ЖДИ
+      - id: three
+        prompt: Вопрос три

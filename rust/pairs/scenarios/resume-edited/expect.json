@@ -1,0 +1,27 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {
+      "kind": "step.reused",
+      "job": "kept",
+      "step": "make"
+    },
+    {
+      "kind": "step.finished",
+      "job": "changed",
+      "step": "say",
+      "status": "success"
+    }
+  ],
+  "absent": [
+    {
+      "kind": "step.reused",
+      "step": "say"
+    }
+  ],
+  "project": {
+    "kept.txt": "kept\n"
+  }
+}

@@ -35,7 +35,7 @@
   "scripts": {
     "prepack": "npm run build",
     "build:node": "tsc -p tsconfig.json && node scripts/copy-vendor.mjs",
-    "build:ui": "vite build",
+    "build:ui": "vite build && vite build --mode frame",
     "build": "npm run build:node && npm run build:ui",
     "dev:ui": "vite",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -48,8 +48,12 @@
     "build:ui-test": "node scripts/build-ui-tests.mjs",
     "test:ui": "node --test \"dist/ui-test/**/*.test.js\"",
     "build:plugin-example": "tsc -p examples/plugins/typed/tsconfig.json",
-    "check": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
-    "schema": "npm run build:node && node dist/scripts/generate-schema.js"
+    "check:rust": "bash scripts/check-rust.sh",
+    "check:node": "npm run typecheck && npm run typecheck:ui && npm run typecheck:ui-test && npm run lint && npm run build && npm run typecheck:plugin && npm run build:plugin-example && npm run build:ui-test && npm run test:only && npm run test:ui",
+    "check": "npm run check:node && npm run check:rust",
+    "schema": "npm run build:node && node dist/scripts/generate-schema.js",
+    "schema:rust": "npm run build:node && node scripts/generate-rust-journal.mjs",
+    "vectors:rust": "npm run build:node && node scripts/generate-rust-vectors.mjs"
   },
   "dependencies": {
     "ajv": "^8.20.0",

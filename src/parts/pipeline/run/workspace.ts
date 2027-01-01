@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { constants, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve as resolvePath } from 'node:path';
+import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 
 import { createAnchorer } from '../domain/anchor/index.js';
 import type { Anchor, AnchorKind, TreeAnchorer } from '../domain/anchor/index.js';
@@ -12,6 +12,8 @@ import type { Pipeline, Workspace } from '../document/model.js';
 import type { BookkeepingScope } from './bookkeeping.js';
 import { treeDiagnostics } from './trees.js';
 import { createScope } from './scope.js';
+import { runPaths, shortRunId } from './journal/paths.js';
+import { isRunAlive } from './journal/reader.js';
 import { addWorktree, removeWorktree } from './worktrees.js';
 
 /**
@@ -145,11 +147,97 @@ function visibleFiles(root: string): string[] {
       const rel = relative(root, full).split('\\').join('/');
       if (rules.ignores(rel, entry.isDirectory())) continue;
       if (entry.isDirectory()) visit(full);
-      else if (entry.isFile()) found.push(rel);
+      else if (entry.isFile() || entry.isSymbolicLink()) found.push(rel);
     }
   };
   visit(root);
   return found;
+}
+
+/**
+ * Перенести видимые прогону файлы проекта в каталог дерева: ссылка остаётся
+ * ссылкой с прежней целью, файл, названный индексом git, но удалённый с
+ * диска, пропускается, каталог необъявленного подмодуля — тоже.
+ */
+function copyVisible(from: string, to: string, kept: ReadonlySet<string> = new Set()): void {
+  for (const relativePath of visibleFiles(from)) {
+    const source = join(from, relativePath);
+    const info = lstatSync(source, { throwIfNoEntry: false });
+    if (kept.has(relativePath) || info === undefined || info.isDirectory()) continue;
+    const target = join(to, relativePath);
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    if (info.isSymbolicLink()) symlinkSync(readlinkSync(source), target);
+    else cpSync(source, target, { preserveTimestamps: true, mode: constants.COPYFILE_FICLONE });
+  }
+}
+
+/** Прогоны проекта, чьи работы шли в каталоге `dir`, новейшие первыми. */
+export function dirOwners(dir: string, runDir: string): string[] {
+  return projectRuns(runDir)
+    .filter((run) => worksIn(run, dir))
+    .sort()
+    .reverse();
+}
+
+/** Каталоги прогонов проекта, которому принадлежит `runDir`. */
+function projectRuns(runDir: string): string[] {
+  const root = dirname(runDir);
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(root, entry.name));
+}
+
+/** Шла ли в каталоге `dir` хотя бы одна работа прогона. */
+function worksIn(run: string, dir: string): boolean {
+  try {
+    const status = JSON.parse(readFileSync(join(run, 'status.json'), 'utf8')) as {
+      readonly jobs?: readonly { readonly workspace?: { readonly mode: string; readonly path: string } }[];
+    };
+    return (status.jobs ?? []).some((job) => job.workspace?.path === dir && job.workspace.mode !== 'cwd');
+  } catch {
+    return false;
+  }
+}
+
+function isLiveRun(run: string): boolean {
+  const root = dirname(run);
+  return isRunAlive(runPaths(dirname(root), basename(root), basename(run)));
+}
+
+/**
+ * Занят ли каталог дерева исходного прогона другим идущим: тот либо записал в
+ * нём работу, либо сам продолжает этот источник — такой мог уже перенять
+ * каталог, а запись работы появляется позже.
+ */
+export function takenByLive(dir: string, source: string, runDir: string): boolean {
+  return projectRuns(source).some((run) => {
+    if (run === runDir || run === source || !isLiveRun(run)) return false;
+    const manifest = JSON.parse(readFileSync(join(run, 'run.json'), 'utf8')) as { readonly resumed_from?: string };
+    return manifest.resumed_from === basename(source) || worksIn(run, dir);
+  });
+}
+
+/** Лежит ли путь внутри каталога (или это он сам). */
+export function inside(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(dir + sep);
+}
+
+/**
+ * Свободен ли существующий каталог дерева: чужой — не заведённый ни одним
+ * прогоном проекта либо занятый идущим — снимать нельзя. Внутри каталога
+ * прогона чужого не бывает; снаружи (`workspace.path`) о владельце говорят
+ * записи работ в `status.json` прогонов проекта.
+ */
+export function assertDirFree(dir: string, runDir: string): void {
+  if (!existsSync(dir) || inside(dir, runDir)) return;
+  const owners = dirOwners(dir, runDir);
+  const live = owners.find((run) => run !== runDir && isLiveRun(run));
+  if (live !== undefined) throw new BurnexError(`каталог ${dir} занят идущим прогоном ${shortRunId(basename(live))}`);
+  if (owners.length === 0) {
+    throw new BurnexError(
+      `каталог ${dir} уже существует, и ни один прогон проекта его не заводил — уберите его или назовите другой workspace.path`,
+    );
+  }
 }
 
 /**
@@ -280,11 +368,7 @@ export async function openTreeDir(options: OpenTreeOptions): Promise<TreeDir> {
       if (seed.kind === 'copy') {
         transferContent(seed.from.dir, dir, []);
       } else {
-        for (const relativePath of visibleFiles(cwd)) {
-          const to = join(dir, relativePath);
-          mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-          cpSync(join(cwd, relativePath), to, { preserveTimestamps: true, mode: constants.COPYFILE_FICLONE });
-        }
+        copyVisible(cwd, dir);
       }
     }
 
@@ -380,13 +464,15 @@ async function restoreToAnchor(options: OpenTreeOptions, nestedRepos: readonly s
  * неигнорируемое снимается. Поверх возобновление возвращает пути
  * переиспользованных шагов по якорю — так правка, закоммиченная
  * пользователем перед возобновлением, видна, а `node_modules` и сборка
- * остаются на месте.
+ * остаются на месте. `kept` — пути, которые приводить нечем и потому не
+ * трогают (только режим `copy`).
  */
 export function resetToInitial(options: {
   readonly mode: 'worktree' | 'copy';
   readonly dir: TreeDir;
   readonly cwd: string;
   readonly sourceCommits?: Readonly<Record<string, string>>;
+  readonly kept?: readonly string[];
 }): void {
   const { mode, dir, cwd } = options;
   if (mode === 'worktree') {
@@ -402,12 +488,11 @@ export function resetToInitial(options: {
     }
     return;
   }
-  for (const relativePath of visibleFiles(dir.dir)) rmSync(join(dir.dir, relativePath), { force: true });
-  for (const relativePath of visibleFiles(cwd)) {
-    const to = join(dir.dir, relativePath);
-    mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-    cpSync(join(cwd, relativePath), to, { preserveTimestamps: true, mode: constants.COPYFILE_FICLONE });
+  const kept = new Set(options.kept);
+  for (const relativePath of visibleFiles(dir.dir)) {
+    if (!kept.has(relativePath)) rmSync(join(dir.dir, relativePath), { force: true });
   }
+  copyVisible(cwd, dir.dir, kept);
 }
 
 /**

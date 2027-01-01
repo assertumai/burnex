@@ -1,0 +1,8 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "job.finished", "job": "build", "status": "success"},
+    {"kind": "job.finished", "job": "deploy", "status": "success"}
+  ]
+}

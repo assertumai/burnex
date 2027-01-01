@@ -1,0 +1,1 @@
+{ "type": "object", "required": ["slug", "count"], "properties": { "slug": { "type": "string" }, "count": { "type": "integer" } } }

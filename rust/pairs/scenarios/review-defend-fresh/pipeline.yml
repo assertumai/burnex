@@ -1,0 +1,23 @@
+version: 1
+kind: pipeline
+name: review-defend-fresh
+fail_fast: false
+jobs:
+  build:
+    steps:
+      - id: write
+        agent: copilot
+        prompt: Напиши изменение.
+      - id: look
+        review: ./strategy.yml
+        implementer: write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+      - id: plain
+        review: ./plain.yml
+        prompt: Проведи ревью без имплементатора.
+        output_schema: ./schemas/verdict.json
+      - id: broken
+        review: ./broken.yml
+        prompt: Проведи ревью, защита сорвётся.
+        output_schema: ./schemas/verdict.json

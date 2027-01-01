@@ -27,10 +27,10 @@ function menuOf(home: string): Record<string, string[]> {
 describe('ui-nav-menu: меню — содержимое routes.yml', () => {
   it('поставка раскладывает экраны по шести объявленным группам', () => {
     assert.deepEqual(menuOf(tempDir('nav-home-')), {
-      Work: ['screen-home', 'screen-runs', 'screen-pipelines', 'screen-schedule', 'screen-backlog', 'screen-scrum'],
+      Work: ['screen-home', 'screen-runs', 'screen-pipelines', 'screen-schedule', 'screen-backlog', 'screen-scrum', 'screen-canvas'],
       Review: ['screen-decisions', 'screen-proposals'],
       Agents: ['screen-agents', 'screen-review-strategies', 'screen-discussion-strategies'],
-      Workspace: ['screen-projects', 'screen-packages', 'screen-secrets'],
+      Workspace: ['screen-projects', 'screen-packages', 'screen-secrets', 'screen-connections'],
       Customize: ['screen-widgets', 'screen-routes', 'screen-navigation'],
       System: ['screen-system', 'screen-usage', 'screen-cleanup'],
     });
@@ -92,7 +92,7 @@ describe('ui-nav-menu: правка меню пишет в слой только
     const menu = menuOf(home);
     assert.deepEqual(Object.keys(menu).slice(0, 2), ['Work', 'Mine']);
     assert.deepEqual(menu.Mine, ['screen-secrets']);
-    assert.deepEqual(menu.Workspace, ['screen-projects', 'screen-packages']);
+    assert.deepEqual(menu.Workspace, ['screen-projects', 'screen-packages', 'screen-connections']);
     const nav = buildRouteTable({ home }).table.find((route) => route.id === 'screen-secrets')?.nav;
     assert.equal(nav?.title, 'Keys');
     assert.equal(nav?.icon, 'text:🔑');

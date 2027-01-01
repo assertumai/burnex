@@ -1,0 +1,15 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "job.finished", "job": "dialog", "status": "success"},
+    {"kind": "permission.denied", "job": "stream", "step": "read"},
+    {"kind": "job.finished", "job": "stream", "status": "success"},
+    {"kind": "expect.failed", "job": "retry", "step": "improve", "predicate": "matches"},
+    {"kind": "job.finished", "job": "retry", "status": "failed"},
+    {"kind": "expect.failed", "job": "limited", "step": "hit", "predicate": "backend_refusal"},
+    {"kind": "backend.refused", "job": "limited", "step": "hit", "class": "rate_limit"},
+    {"kind": "job.finished", "job": "limited", "status": "budget_exceeded"},
+    {"kind": "job.finished", "job": "after", "status": "skipped"}
+  ]
+}

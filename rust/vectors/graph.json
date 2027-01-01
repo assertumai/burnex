@@ -1,0 +1,1966 @@
+[
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "d",
+    "needs": [
+     "b",
+     "c"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "b",
+      "c"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "c"
+     ]
+    ],
+    [
+     "b",
+     [
+      "d"
+     ]
+    ],
+    [
+     "c",
+     [
+      "d"
+     ]
+    ],
+    [
+     "d",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "b",
+      "a",
+      "c"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "d",
+    "needs": [
+     "b",
+     "c"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "a",
+    "needs": []
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "d",
+    "c",
+    "b",
+    "a"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "d",
+     [
+      "b",
+      "c"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "a",
+     []
+    ]
+   ],
+   "dependents": [
+    [
+     "d",
+     []
+    ],
+    [
+     "c",
+     [
+      "d"
+     ]
+    ],
+    [
+     "b",
+     [
+      "d"
+     ]
+    ],
+    [
+     "a",
+     [
+      "c",
+      "b"
+     ]
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "b",
+      "a",
+      "c"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "a",
+    "c",
+    "b",
+    "d"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "b",
+     "a"
+    ]
+   },
+   {
+    "id": "finish",
+    "needs": "all"
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c"
+   ],
+   "terminal": [
+    "finish"
+   ],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "b",
+      "a"
+     ]
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b",
+      "c"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "c"
+     ]
+    ],
+    [
+     "b",
+     [
+      "c"
+     ]
+    ],
+    [
+     "c",
+     []
+    ],
+    [
+     "finish",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "b",
+      "a"
+     ]
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b",
+      "c"
+     ]
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "redundant_dependency",
+     "job": "c",
+     "detail": [
+      "a"
+     ]
+    }
+   ],
+   "order": [
+    "a",
+    "b",
+    "c",
+    "finish"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "finish",
+    "needs": "all"
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "report",
+    "needs": "all"
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b"
+   ],
+   "terminal": [
+    "finish",
+    "report"
+   ],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "report",
+     [
+      "a",
+      "b"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "finish",
+     []
+    ],
+    [
+     "b",
+     []
+    ],
+    [
+     "report",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b"
+     ]
+    ],
+    [
+     "report",
+     [
+      "a",
+      "b"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "a",
+    "b",
+    "finish",
+    "report"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": [
+     "b"
+    ]
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "d",
+    "needs": []
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     []
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "c"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     []
+    ],
+    [
+     "d",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     []
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "cycle",
+     "job": "a",
+     "detail": [
+      "a",
+      "b"
+     ]
+    },
+    {
+     "kind": "unreachable",
+     "job": "c",
+     "detail": [
+      "a"
+     ]
+    }
+   ],
+   "order": [
+    "d",
+    "a",
+    "b",
+    "c"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": [
+     "a"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "cycle",
+     "job": "a",
+     "detail": [
+      "a"
+     ]
+    }
+   ],
+   "order": [
+    "a"
+   ],
+   "loops": [],
+   "loopOf": [
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": [
+     "b"
+    ]
+   },
+   {
+    "id": "b",
+    "needs": [
+     "c"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "d",
+    "needs": [
+     "c"
+    ]
+   },
+   {
+    "id": "e",
+    "needs": [
+     "d"
+    ]
+   },
+   {
+    "id": "f",
+    "needs": []
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "c"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "c"
+     ]
+    ],
+    [
+     "e",
+     [
+      "d"
+     ]
+    ],
+    [
+     "f",
+     []
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "c"
+     ]
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "b",
+      "d"
+     ]
+    ],
+    [
+     "d",
+     [
+      "e"
+     ]
+    ],
+    [
+     "e",
+     []
+    ],
+    [
+     "f",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "c"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "c"
+     ]
+    ],
+    [
+     "e",
+     [
+      "d",
+      "c"
+     ]
+    ],
+    [
+     "f",
+     []
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "cycle",
+     "job": "a",
+     "detail": [
+      "a",
+      "b",
+      "c"
+     ]
+    },
+    {
+     "kind": "unreachable",
+     "job": "d",
+     "detail": [
+      "c"
+     ]
+    },
+    {
+     "kind": "unreachable",
+     "job": "e",
+     "detail": [
+      "c"
+     ]
+    }
+   ],
+   "order": [
+    "f",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": [
+     "missing"
+    ]
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a",
+     "ghost",
+     "ghost"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "unknown_dependency",
+     "job": "a",
+     "detail": [
+      "missing"
+     ]
+    },
+    {
+     "kind": "unknown_dependency",
+     "job": "b",
+     "detail": [
+      "ghost",
+      "ghost"
+     ]
+    }
+   ],
+   "order": [
+    "a",
+    "b"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "b"
+    ]
+   },
+   {
+    "id": "d",
+    "needs": [
+     "c",
+     "a",
+     "b"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "b"
+     ]
+    ],
+    [
+     "d",
+     [
+      "c",
+      "a",
+      "b"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "d"
+     ]
+    ],
+    [
+     "b",
+     [
+      "c",
+      "d"
+     ]
+    ],
+    [
+     "c",
+     [
+      "d"
+     ]
+    ],
+    [
+     "d",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "b",
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "c",
+      "b",
+      "a"
+     ]
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "redundant_dependency",
+     "job": "d",
+     "detail": [
+      "a",
+      "b"
+     ]
+    }
+   ],
+   "order": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a",
+     "a"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a",
+      "a"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "b"
+     ]
+    ],
+    [
+     "b",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "a",
+    "b"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "finish",
+    "needs": "all"
+   },
+   {
+    "id": "b",
+    "needs": [
+     "finish"
+    ]
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b"
+   ],
+   "terminal": [
+    "finish"
+   ],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "finish"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     []
+    ],
+    [
+     "finish",
+     [
+      "b"
+     ]
+    ],
+    [
+     "b",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "finish",
+     [
+      "a",
+      "b"
+     ]
+    ],
+    [
+     "b",
+     [
+      "finish"
+     ]
+    ]
+   ],
+   "problems": [
+    {
+     "kind": "cycle",
+     "job": "b",
+     "detail": [
+      "b",
+      "finish"
+     ]
+    }
+   ],
+   "order": [
+    "a",
+    "b",
+    "finish"
+   ],
+   "loops": [],
+   "loopOf": [
+    null,
+    null,
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [],
+   "terminal": [],
+   "dependencies": [],
+   "dependents": [],
+   "upstream": [],
+   "problems": [],
+   "order": [],
+   "loops": [],
+   "loopOf": []
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "only",
+    "needs": "all"
+   }
+  ],
+  "loops": [],
+  "trees": [],
+  "expected": {
+   "main": [],
+   "terminal": [
+    "only"
+   ],
+   "dependencies": [
+    [
+     "only",
+     []
+    ]
+   ],
+   "dependents": [
+    [
+     "only",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "only",
+     []
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "only"
+   ],
+   "loops": [],
+   "loopOf": [
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "plan",
+    "needs": []
+   },
+   {
+    "id": "code",
+    "needs": [
+     "plan"
+    ]
+   },
+   {
+    "id": "review",
+    "needs": [
+     "code"
+    ]
+   },
+   {
+    "id": "fix",
+    "needs": [
+     "review"
+    ]
+   },
+   {
+    "id": "ship",
+    "needs": [
+     "fix"
+    ]
+   },
+   {
+    "id": "notify",
+    "needs": "all"
+   }
+  ],
+  "loops": [
+   [
+    "code",
+    "review",
+    "fix"
+   ],
+   [
+    "ship"
+   ]
+  ],
+  "trees": [
+   "code",
+   "fix"
+  ],
+  "expected": {
+   "main": [
+    "plan",
+    "code",
+    "review",
+    "fix",
+    "ship"
+   ],
+   "terminal": [
+    "notify"
+   ],
+   "dependencies": [
+    [
+     "plan",
+     []
+    ],
+    [
+     "code",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "review",
+     [
+      "code"
+     ]
+    ],
+    [
+     "fix",
+     [
+      "review"
+     ]
+    ],
+    [
+     "ship",
+     [
+      "fix"
+     ]
+    ],
+    [
+     "notify",
+     [
+      "plan",
+      "code",
+      "review",
+      "fix",
+      "ship"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "plan",
+     [
+      "code"
+     ]
+    ],
+    [
+     "code",
+     [
+      "review"
+     ]
+    ],
+    [
+     "review",
+     [
+      "fix"
+     ]
+    ],
+    [
+     "fix",
+     [
+      "ship"
+     ]
+    ],
+    [
+     "ship",
+     []
+    ],
+    [
+     "notify",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "plan",
+     []
+    ],
+    [
+     "code",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "review",
+     [
+      "code",
+      "plan"
+     ]
+    ],
+    [
+     "fix",
+     [
+      "review",
+      "code",
+      "plan"
+     ]
+    ],
+    [
+     "ship",
+     [
+      "fix",
+      "review",
+      "code",
+      "plan"
+     ]
+    ],
+    [
+     "notify",
+     [
+      "plan",
+      "code",
+      "review",
+      "fix",
+      "ship"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "plan",
+    "code",
+    "review",
+    "fix",
+    "ship",
+    "notify"
+   ],
+   "loops": [
+    {
+     "members": [
+      "code",
+      "review",
+      "fix"
+     ],
+     "entry": [
+      "code"
+     ],
+     "exit": "fix"
+    },
+    {
+     "members": [
+      "ship"
+     ],
+     "entry": [
+      "ship"
+     ],
+     "exit": null
+    }
+   ],
+   "loopOf": [
+    null,
+    "loop-0",
+    "loop-0",
+    "loop-0",
+    "loop-1",
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "plan",
+    "needs": []
+   },
+   {
+    "id": "code",
+    "needs": [
+     "plan"
+    ]
+   },
+   {
+    "id": "test",
+    "needs": [
+     "plan"
+    ]
+   },
+   {
+    "id": "review",
+    "needs": [
+     "code",
+     "test"
+    ]
+   },
+   {
+    "id": "ship",
+    "needs": [
+     "review"
+    ]
+   }
+  ],
+  "loops": [
+   [
+    "review",
+    "test",
+    "code"
+   ],
+   [
+    "absent",
+    "plan"
+   ]
+  ],
+  "trees": [
+   "test"
+  ],
+  "expected": {
+   "main": [
+    "plan",
+    "code",
+    "test",
+    "review",
+    "ship"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "plan",
+     []
+    ],
+    [
+     "code",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "test",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "review",
+     [
+      "code",
+      "test"
+     ]
+    ],
+    [
+     "ship",
+     [
+      "review"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "plan",
+     [
+      "code",
+      "test"
+     ]
+    ],
+    [
+     "code",
+     [
+      "review"
+     ]
+    ],
+    [
+     "test",
+     [
+      "review"
+     ]
+    ],
+    [
+     "review",
+     [
+      "ship"
+     ]
+    ],
+    [
+     "ship",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "plan",
+     []
+    ],
+    [
+     "code",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "test",
+     [
+      "plan"
+     ]
+    ],
+    [
+     "review",
+     [
+      "code",
+      "plan",
+      "test"
+     ]
+    ],
+    [
+     "ship",
+     [
+      "review",
+      "code",
+      "plan",
+      "test"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "plan",
+    "code",
+    "test",
+    "review",
+    "ship"
+   ],
+   "loops": [
+    {
+     "members": [
+      "code",
+      "test",
+      "review"
+     ],
+     "entry": [
+      "code",
+      "test"
+     ],
+     "exit": "test"
+    },
+    {
+     "members": [
+      "plan"
+     ],
+     "entry": [
+      "plan"
+     ],
+     "exit": null
+    }
+   ],
+   "loopOf": [
+    "loop-1",
+    "loop-0",
+    "loop-0",
+    "loop-0",
+    null
+   ]
+  }
+ },
+ {
+  "jobs": [
+   {
+    "id": "a",
+    "needs": []
+   },
+   {
+    "id": "b",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "c",
+    "needs": [
+     "a"
+    ]
+   },
+   {
+    "id": "d",
+    "needs": [
+     "b"
+    ]
+   },
+   {
+    "id": "e",
+    "needs": [
+     "c",
+     "d"
+    ]
+   }
+  ],
+  "loops": [
+   [
+    "b",
+    "c",
+    "d",
+    "e"
+   ]
+  ],
+  "trees": [],
+  "expected": {
+   "main": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e"
+   ],
+   "terminal": [],
+   "dependencies": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "b"
+     ]
+    ],
+    [
+     "e",
+     [
+      "c",
+      "d"
+     ]
+    ]
+   ],
+   "dependents": [
+    [
+     "a",
+     [
+      "b",
+      "c"
+     ]
+    ],
+    [
+     "b",
+     [
+      "d"
+     ]
+    ],
+    [
+     "c",
+     [
+      "e"
+     ]
+    ],
+    [
+     "d",
+     [
+      "e"
+     ]
+    ],
+    [
+     "e",
+     []
+    ]
+   ],
+   "upstream": [
+    [
+     "a",
+     []
+    ],
+    [
+     "b",
+     [
+      "a"
+     ]
+    ],
+    [
+     "c",
+     [
+      "a"
+     ]
+    ],
+    [
+     "d",
+     [
+      "b",
+      "a"
+     ]
+    ],
+    [
+     "e",
+     [
+      "c",
+      "a",
+      "d",
+      "b"
+     ]
+    ]
+   ],
+   "problems": [],
+   "order": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e"
+   ],
+   "loops": [
+    {
+     "members": [
+      "b",
+      "c",
+      "d",
+      "e"
+     ],
+     "entry": [
+      "b",
+      "c"
+     ],
+     "exit": null
+    }
+   ],
+   "loopOf": [
+    null,
+    "loop-0",
+    "loop-0",
+    "loop-0",
+    "loop-0"
+   ]
+  }
+ }
+]

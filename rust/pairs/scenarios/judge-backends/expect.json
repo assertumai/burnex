@@ -1,0 +1,10 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "job.finished", "job": "each", "status": "success"},
+    {"kind": "expect.failed", "job": "crooked", "step": "shape", "predicate": "judge"},
+    {"kind": "expect.failed", "job": "silent", "step": "words", "predicate": "judge"},
+    {"kind": "backend.refused", "job": "window", "step": "ask", "class": "rate_limit"}
+  ]
+}

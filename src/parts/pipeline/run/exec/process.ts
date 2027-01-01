@@ -1,5 +1,6 @@
 import { createWriteStream } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { execa, type Subprocess } from 'execa';
 
 import type { Masker } from '../journal/mask.js';
@@ -15,6 +16,19 @@ import { createScope } from '../scope.js';
  */
 
 export const DEFAULT_GRACE_MS = 30_000;
+
+/**
+ * Причина обрыва потолком: он прерывает вызов, который его перешёл, а новую
+ * попытку, начатую после, не касается — в отличие от отмены прогона.
+ */
+export const BUDGET_ABORT = 'budget';
+
+/**
+ * Сколько после выхода процесса дочитывается вывод, который ещё держит его
+ * потомок: демон сборки или `npm run dev &` наследует поток и сам его не
+ * закроет, а шаг к этому времени кончился.
+ */
+const DRAIN_MS = 2_000;
 
 export interface ProcessOptions {
   /** Список argv исполняется без оболочки, строка — через оболочку платформы. */
@@ -95,6 +109,7 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
   let forceKilled = false;
   let killTimer: NodeJS.Timeout | undefined;
 
+  const wasStopped = (): boolean => outcome !== 'exited';
   const terminate = (reason: ProcessOutcome): void => {
     if (outcome !== 'exited') return;
     outcome = reason;
@@ -103,7 +118,6 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
       forceKilled = true;
       killGroup(subprocess, 'SIGKILL');
     }, grace);
-    killTimer.unref();
   };
 
   /**
@@ -122,6 +136,8 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
 
   const onAbort = (): void => terminate('canceled');
   options.signal?.addEventListener('abort', onAbort, { once: true });
+  // Отмена, случившаяся до запуска, события уже не даст.
+  if (options.signal?.aborted === true && options.signal.reason !== BUDGET_ABORT) onAbort();
   resources.defer('снятие слушателя отмены процесса', () => {
     options.signal?.removeEventListener('abort', onAbort);
   });
@@ -152,9 +168,28 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
   });
   armStall();
 
+  // Библиотека ждёт не только процесс, но и его потоки: унаследованный
+  // потомком поток держал бы шаг до таймаута.
+  let drainTimer: NodeJS.Timeout | undefined;
+  subprocess.nodeChildProcess.once('exit', () => {
+    clearTimeout(stallTimer);
+    // Потомок, рождённый в сам миг рассылки сигнала группе, его не получил.
+    if (wasStopped()) killGroup(subprocess, 'SIGTERM');
+    drainTimer = setTimeout(() => {
+      subprocess.stdout?.destroy();
+      subprocess.stderr?.destroy();
+    }, DRAIN_MS);
+  });
+  resources.defer('снятие таймера дочитывания вывода', () => {
+    clearTimeout(drainTimer);
+  });
+
   let result: Awaited<Subprocess>;
   try {
     result = await subprocess;
+    // Остановленный процесс уходит вместе с потомками: кто не послушал
+    // SIGTERM, будет добит по истечении отсрочки.
+    while (wasStopped() && groupAlive(subprocess)) await delay(50);
   } finally {
     // Процесс, не сумевший стартовать, доходит сюда исключением: без снятия
     // области его таймеры остались бы взведёнными.
@@ -184,6 +219,17 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
     wallclockMs: Date.now() - started,
     forceKilled,
   };
+}
+
+/** Остался ли кто-нибудь в группе процесса. */
+function groupAlive(subprocess: Subprocess): boolean {
+  if (subprocess.pid === undefined || process.platform === 'win32') return false;
+  try {
+    process.kill(-subprocess.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Убить всю группу процессов, а не только прямого потомка. */
@@ -304,6 +350,11 @@ function collect(
       file?.end();
     });
     stream.on('error', () => {
+      flushPending();
+      file?.end();
+    });
+    // Поток, брошенный недочитанным, конца не даёт — только закрытие.
+    stream.on('close', () => {
       flushPending();
       file?.end();
     });

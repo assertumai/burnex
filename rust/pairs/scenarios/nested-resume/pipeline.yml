@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: nested-resume
+jobs:
+  build:
+    session: per_step
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > part/made.txt; echo lib >> vendor/lib/lib.txt']
+      - id: more
+        run: [sh, -c, 'echo more >> part/made.txt; echo note > note.txt']
+  gate:
+    needs: [build]
+    session: per_step
+    steps:
+      - id: before
+        run: [sh, -c, 'echo before > vendor/lib/before.txt; echo spoiled >> part/inner.txt']
+      - id: pass
+        run: [sh, -c, 'echo late >> part/inner.txt; test -f "$HOME/second"']
+      - id: after
+        run: [sh, -c, 'cat part/made.txt part/inner.txt vendor/lib/before.txt vendor/lib/lib.txt note.txt']

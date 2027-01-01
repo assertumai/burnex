@@ -1,0 +1,48 @@
+{
+ "command": "comment",
+ "cases": [
+  {
+   "name": "комментарий",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12,
+    "body": "Готово к ревью"
+   },
+   "answers": [
+    {
+     "status": 201,
+     "body": {
+      "id": 501,
+      "html_url": "https://github.com/acme/shop/pull/12#issuecomment-501",
+      "body": "Готово к ревью"
+     }
+    }
+   ],
+   "expect_requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/acme/shop/issues/12/comments",
+     "body": {
+      "body": "Готово к ревью"
+     }
+    }
+   ],
+   "expect_output": {
+    "id": 501,
+    "url": "https://github.com/acme/shop/pull/12#issuecomment-501"
+   }
+  },
+  {
+   "name": "пустой текст",
+   "input": {
+    "repo": "acme/shop",
+    "number": 12,
+    "body": ""
+   },
+   "answers": [],
+   "expect_requests": [],
+   "expect_error_contains": "body"
+  }
+ ],
+ "package": "github"
+}

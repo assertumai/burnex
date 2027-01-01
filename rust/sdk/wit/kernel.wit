@@ -1,0 +1,133 @@
+package burnex:kernel@0.2.0;
+
+/// Единственный путь пакета в сеть. Пакет называет подключение, ядро проверяет
+/// права и адрес и само подставляет авторизацию: токена пакет не видит.
+interface http {
+    record request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    fetch: func(connection: string, req: request) -> result<response, string>;
+}
+
+/// Журнал пакета. Вывода в терминал у пакета нет.
+interface log {
+    enum level { debug, info, warn, error }
+
+    write: func(level: level, message: string);
+}
+
+/// Данные пакета между вызовами. Экземпляр пакета живёт один вызов,
+/// всё, что нужно помнить дольше, лежит здесь. Хранилище у каждого пакета своё.
+interface store {
+    get: func(key: string) -> option<string>;
+    set: func(key: string, value: string) -> result<_, string>;
+    delete: func(key: string);
+    keys: func() -> list<string>;
+}
+
+/// События пакета. Ядро передаёт их пакетам, которые на них подписаны, когда вызов
+/// закончится. Имя объявлено в `parts.events` манифеста.
+interface events {
+    emit: func(name: string, payload: string) -> result<_, string>;
+}
+
+/// Программы компьютера. Работают вне песочницы, с правами пользователя, поэтому каждая
+/// названа в `permissions.programs`. Каталог — корень проекта, а без проекта папка пакета.
+interface exec {
+    record output {
+        /// Код завершения; нет, если программу снял сигнал.
+        code: option<s32>,
+        stdout: list<u8>,
+        stderr: list<u8>,
+    }
+
+    run: func(program: string, args: list<string>, stdin: list<u8>) -> result<output, string>;
+}
+
+/// Секреты пользователя, названные в `permissions.secrets`. Токены подключений ядро не выдаёт.
+interface secrets {
+    get: func(name: string) -> result<string, string>;
+}
+
+/// Запрос к endpoint пакета и его ответ.
+interface web {
+    record request {
+        method: string,
+        /// Путь после имени endpoint, без ведущей косой черты.
+        path: string,
+        /// Строка запроса без знака вопроса.
+        query: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+}
+
+/// Пакет с кодом. Имя части приходит первым аргументом; какие части есть,
+/// объявляет манифест, и необъявленную ядро не вызывает.
+world parts {
+    use web.{request, response};
+
+    import http;
+    import log;
+    import store;
+    import events;
+    import exec;
+    import secrets;
+
+    /// Команда: `burnex package <пакет> <команда> [вход]`. Вход и выход — строки, по соглашению JSON.
+    export command: func(name: string, input: string) -> result<string, string>;
+    /// Шаг пайплайна.
+    export step: func(name: string, input: string) -> result<string, string>;
+    /// Endpoint демона: `/api/packages/<пакет>/<имя>`.
+    export endpoint: func(name: string, req: request) -> response;
+}
+
+/// Остальные части — отдельными мирами: пакет экспортирует только те, что объявил в `parts`.
+world checks {
+    /// Проверка для `expect`. Вход — JSON: `params`, `exit_code`, `text` (вывод шага),
+    /// `structured`. Успех — проверка пройдена, ошибка — причина, почему нет.
+    export check: func(name: string, input: string) -> result<_, string>;
+}
+
+world agents {
+    /// Команда запуска агента. Вход — JSON вызова, выход — JSON `{command, env, stdin}`.
+    /// Программа `command[0]` названа в `permissions.programs`.
+    export agent-launch: func(name: string, invocation: string) -> result<string, string>;
+    /// Строка вывода агента — событием JSON; пустая строка — для движка в ней ничего нет.
+    export agent-parse: func(name: string, line: string) -> string;
+}
+
+world secret-sources {
+    /// Источник секретов. Вход — JSON: `params`, `secret`, `env`. Выход — значение.
+    export secret: func(name: string, input: string) -> result<string, string>;
+}
+
+world subscribers {
+    /// Событие другого пакета, `<пакет>/<событие>`, из `permissions.events`.
+    export event: func(name: string, payload: string) -> result<_, string>;
+}
+
+/// Все части сразу: на этом мире стоит SDK, неописанные части отвечают отказом.
+world full {
+    include parts;
+    include checks;
+    include agents;
+    include secret-sources;
+    include subscribers;
+}

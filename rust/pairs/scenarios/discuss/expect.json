@@ -1,0 +1,18 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "discuss.phase", "job": "plan", "step": "talk"},
+    {"kind": "discuss.participant.finished", "job": "plan", "step": "talk", "status": "success"},
+    {"kind": "expect.failed", "job": "plan", "step": "talk", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "plan", "step": "talk", "predicate": "backend"},
+    {"kind": "discuss.participant.finished", "job": "plan", "step": "talk", "status": "failed"},
+    {"kind": "discuss.message", "job": "plan", "step": "talk"},
+    {"kind": "discuss.settled", "job": "plan", "step": "talk", "status": "accepted"},
+    {"kind": "discuss.settled", "job": "plan", "step": "talk", "status": "withdrawn"},
+    {"kind": "discuss.settled", "job": "plan", "step": "talk", "status": "contested"},
+    {"kind": "discuss.finished", "job": "plan", "step": "talk"},
+    {"kind": "job.finished", "job": "plan", "status": "success"},
+    {"kind": "job.finished", "job": "report", "status": "success"}
+  ]
+}

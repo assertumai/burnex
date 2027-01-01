@@ -1,0 +1,12 @@
+version: 1
+kind: pipeline
+name: cancel-until
+jobs:
+  loop:
+    until:
+      max_iterations: 3
+      check:
+        - cmd: touch "$HOME/ready"; sleep 30
+    steps:
+      - id: work
+        run: echo work

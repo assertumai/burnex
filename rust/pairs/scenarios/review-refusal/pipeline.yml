@@ -1,0 +1,26 @@
+version: 1
+kind: pipeline
+name: review-refusal
+fail_fast: false
+jobs:
+  partial:
+    output: { from: look }
+    steps:
+      - id: look
+        review: ./partial.yml
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  none:
+    needs: [partial]
+    steps:
+      - id: look
+        review: ./none.yml
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+      - id: after
+        run: [echo, не дойдёт]
+  report:
+    needs: [partial]
+    steps:
+      - id: echo
+        run: [echo, 'вердикт ${jobs.partial.output.verdict}']

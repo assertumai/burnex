@@ -1,0 +1,10 @@
+version: 1
+kind: pipeline
+name: budget-late
+# Итог агента приходит до потолка, а сам он выходит после: последнего события расхода уже не будет.
+budget: { wallclock: 2s }
+jobs:
+  only:
+    steps:
+      - id: ask
+        prompt: Вопрос ПОСЛЕ

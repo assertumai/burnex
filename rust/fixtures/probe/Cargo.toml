@@ -1,0 +1,16 @@
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+burnex-sdk = { path = "../../sdk" }
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

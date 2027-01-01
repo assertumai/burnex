@@ -1,0 +1,10 @@
+{
+  "code": 130,
+  "status": "canceled",
+  "events": [
+    {"kind": "expect.failed", "job": "first", "step": "slow", "predicate": "canceled"},
+    {"kind": "job.finished", "job": "first", "status": "canceled"},
+    {"kind": "job.finished", "job": "second", "status": "canceled"},
+    {"kind": "job.finished", "job": "cleanup", "status": "success"}
+  ]
+}

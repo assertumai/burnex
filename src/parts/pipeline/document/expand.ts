@@ -595,7 +595,7 @@ const ajv = new Ajv2020({ allErrors: true, strict: false });
 /**
  * Всё, чем располагает типизированный разбор встроенного предиката
  * (design.md, Решение 3) — те же параметры, что раньше принимал `toPredicate`
- * целиком. Один и тот же набор для всех десяти встроенных предикатов, даже
+ * целиком. Один и тот же набор для всех встроенных предикатов, даже
  * когда конкретному не нужна часть полей.
  */
 interface BuiltinPredicateParseContext {
@@ -723,6 +723,18 @@ function parseScriptPredicate(
   };
 }
 
+function isCheckPredicateRaw(raw: Record<string, unknown>): raw is Extract<RawBuiltinPredicate, { check: unknown }> {
+  return 'check' in raw;
+}
+function parseCheckPredicate(raw: Extract<RawBuiltinPredicate, { check: unknown }>): Predicate {
+  // Проверка пакета работает в песочнице ядра на Rust: здесь её кода запустить нечем.
+  return {
+    kind: 'script',
+    path: raw.check,
+    unresolved: { reason: 'check_unavailable', name: raw.check, detail: 'её исполняет только движок на Rust' },
+  };
+}
+
 function isJudgePredicateRaw(raw: Record<string, unknown>): raw is Extract<RawBuiltinPredicate, { judge: unknown }> {
   return 'judge' in raw;
 }
@@ -737,7 +749,7 @@ function parseJudgePredicate(raw: Extract<RawBuiltinPredicate, { judge: unknown 
 }
 
 /**
- * Десять внутренних форм встроенных предикатов — вкладом того же вида, каким
+ * Внутренние формы встроенных предикатов — вкладом того же вида, каким
  * сервис `predicates` ядра принимает плагинный (`native`, design.md, Решение
  * 2). Экспортированы поимённо, а не собраны в одну функцию регистрации:
  * регистрирует их строка встроенного слоя (`src/parts/pipeline/expect/row.ts`).
@@ -753,10 +765,11 @@ export const CHANGED_ONLY_PREDICATE = nativePredicateForm('changed_only', isChan
 export const KNOWLEDGE_VALID_PREDICATE = nativePredicateForm('knowledge_valid', isKnowledgeValidPredicateRaw, parseKnowledgeValidPredicate);
 export const CMD_PREDICATE = nativePredicateForm('cmd', isCmdPredicateRaw, parseCmdPredicate);
 export const SCRIPT_PREDICATE = nativePredicateForm('script', isScriptPredicateRaw, parseScriptPredicate);
+export const CHECK_PREDICATE = nativePredicateForm('check', isCheckPredicateRaw, parseCheckPredicate);
 export const JUDGE_PREDICATE = nativePredicateForm('judge', isJudgePredicateRaw, parseJudgePredicate);
 
 /**
- * Те же десять форм в каноническом порядке строки предикатов
+ * Те же формы в каноническом порядке строки предикатов
  * (`src/parts/pipeline/expect/row.ts`) — для единственного вопроса, который задаётся о
  * предикате **вне** действующего состава: узнал бы он этот ключ, будь его
  * строка включена (`rejectUnknownPredicates` ниже). Обход реестра
@@ -774,6 +787,7 @@ const BUILTIN_PREDICATES_IN_ROW_ORDER: readonly NativePredicate[] = [
   KNOWLEDGE_VALID_PREDICATE,
   CMD_PREDICATE,
   SCRIPT_PREDICATE,
+  CHECK_PREDICATE,
   JUDGE_PREDICATE,
 ];
 
@@ -1319,6 +1333,8 @@ export function describeScriptUnresolved(
         : `Шаг ${uses.name}: раннер файла, объявленного манифестом ${uses.manifestPath}, не определяется ни расширением, ни shebang. Известные расширения: ${unresolved.extensions.join(', ')}`;
     case 'step_not_found':
       return `Переиспользуемый шаг ${unresolved.name} не найден ни в одном слое. Искали: ${unresolved.searched.join(', ')}${describeBroken(unresolved.broken)}`;
+    case 'check_unavailable':
+      return `Проверка ${unresolved.name} недоступна: ${unresolved.detail}`;
     case 'manifest_invalid':
       return `Манифест шага ${unresolved.name} (${unresolved.manifestPath}) некорректен: ${unresolved.detail}`;
     case 'name_mismatch':

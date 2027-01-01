@@ -1,0 +1,58 @@
+version: 1
+kind: pipeline
+name: context
+fail_fast: false
+context:
+  - docs/rules.md
+  - text: Общее правило пайплайна.
+jobs:
+  write:
+    context:
+      - "docs/*.md"
+      - "secret/*.md"
+    steps:
+      - id: first
+        prompt: Первый шаг
+        context:
+          - path: plain.txt
+            mode: reference
+          - "docs/**/*.md"
+          - text: Заметка шага.
+      - id: second
+        prompt: Второй шаг
+        context:
+          - docs/rules.md
+      - id: alone
+        session: other
+        prompt: Третий шаг
+        context_inherit: false
+        context_exclude: ["docs/deep/**"]
+        context:
+          - "docs/**/*.md"
+          - path: "missing/*.md"
+  plain:
+    steps:
+      - id: ask
+        prompt: Без контекста работы
+  heavy:
+    steps:
+      - id: ask
+        prompt: Слишком большой контекст
+        context_max_tokens: 1k
+        context:
+          - path: docs/big.md
+            mode: inline
+      - id: after
+        run: [echo, после]
+  profiled:
+    steps:
+      - id: review
+        agent: strict
+        prompt: Шаг профиля
+        context_inherit: false
+        context_exclude: ["docs/deep/**"]
+      - id: again
+        agent: strict
+        prompt: Тот же профиль, тот же диалог
+      - id: plain
+        prompt: Без профиля

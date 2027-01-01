@@ -1,0 +1,25 @@
+version: 1
+kind: pipeline
+name: resume
+jobs:
+  prepare:
+    outputs: [stamp]
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > made.txt; echo "stamp=one" >> "$BURNEX_JOB_OUTPUTS"']
+      - id: more
+        run: [sh, -c, 'echo more >> made.txt']
+  gate:
+    needs: [prepare]
+    steps:
+      - id: before
+        run: [sh, -c, 'echo "штамп $NEEDS_PREPARE_stamp" > before.txt']
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']
+      - id: after
+        run: [sh, -c, 'cat made.txt before.txt']
+  finish:
+    needs: [gate]
+    steps:
+      - id: done
+        run: [sh, -c, 'ls *.txt | sort | tr "\n" " "']

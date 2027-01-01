@@ -1,0 +1,18 @@
+version: 1
+kind: pipeline
+name: window-wait-cancel
+budget:
+  tokens: 1M
+  on_exceed: wait
+jobs:
+  # Прогон отменяют посреди сна до сброса окна: сон прерывается сразу, шаг отменён.
+  sleeps:
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ЛИМИТ-ВСЕГДА. Сброс через пять секунд, отмена раньше.
+  never:
+    needs: [sleeps]
+    steps:
+      - id: run
+        run: [echo, не-дойдёт]

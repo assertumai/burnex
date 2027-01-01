@@ -71,6 +71,13 @@ const CmdPredicateSchema = z.object({ cmd: z.string() }).strict();
 // Тот же образец, что у `script` шага: пустая строка внутри слоя дала бы сам
 // каталог слоя (см. комментарий у ScriptStepSchema).
 const ScriptPredicateSchema = z.object({ script: z.string().min(1).regex(/\S/) }).strict();
+/** Проверка из пакета, `<пакет>/<имя>`: её код работает в песочнице движка на Rust. */
+const CheckPredicateSchema = z
+  .object({
+    check: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    with: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 const JudgePredicateSchema = z
   .object({
     judge: z.string(),
@@ -98,6 +105,7 @@ export const DEFAULT_NATIVE_PREDICATES: readonly string[] = [
   'knowledge_valid',
   'cmd',
   'script',
+  'check',
   'judge',
 ];
 
@@ -108,7 +116,7 @@ export const DEFAULT_NATIVE_PREDICATES: readonly string[] = [
  * готовых схем (`expandPipeline`), ранний путь печати
  * (`buildPublishedSchemas`) и сообщение команды `burnex schema`.
  *
- * Порядок не сверяется намеренно — и это не упрощение: десять позиций
+ * Порядок не сверяется намеренно — и это не упрощение: позиции
  * объединения `PredicateSchema` фиксированы каноническим порядком всегда
  * (`buildDocumentSchemas`), поэтому перестановка поданного перечня печатает
  * ту же схему, и «входит ли предикат в состав» — единственный вопрос, на
@@ -122,9 +130,9 @@ export function isDefaultNativePredicates(nativePredicates: readonly string[]): 
 }
 
 /**
- * Объявлена перечислением тех же десяти констант в каноническом порядке:
+ * Объявлена перечислением тех же констант в каноническом порядке:
  * `RawPredicate`/`RawBuiltinPredicate` держатся на точном размеченном
- * объединении ровно этих десяти форм, и разбор каждой ветви в `expand.ts`
+ * объединении ровно этих форм, и разбор каждой ветви в `expand.ts`
  * (сужение оператором `in`) опирается именно на него.
  */
 export const BuiltinPredicateSchema = z.union([
@@ -137,6 +145,7 @@ export const BuiltinPredicateSchema = z.union([
   KnowledgeValidPredicateSchema,
   CmdPredicateSchema,
   ScriptPredicateSchema,
+  CheckPredicateSchema,
   JudgePredicateSchema,
 ]);
 
@@ -251,7 +260,9 @@ export const StepManifestSchema = z
     kind: z.literal('step'),
     name: z.string().min(1),
     description: z.string().min(1),
-    file: z.string().min(1).regex(/\S/),
+    /** Файл со своим кодом; у шага пакета в песочнице вместо него `wasm: true`. */
+    file: z.string().min(1).regex(/\S/).optional(),
+    wasm: z.literal(true).optional(),
     params: z.record(z.string(), z.unknown()).optional(),
     output_schema: z.string().optional(),
     runner: z.string().optional(),
@@ -438,12 +449,12 @@ export function buildDocumentSchemas(
   }
 
   /**
-   * Объединение ветвей предиката — десять позиций встроенных предикатов
+   * Объединение ветвей предиката — позиции встроенных предикатов
    * фиксированы всегда, а не отданы порядку и длине `nativePredicates`, тем
    * же приёмом и по той же причине, что у `StepSchema` ниже (design.md,
    * Решение 4): предикат вне состава занимает позицию `z.never()`, а не
    * пропадает из массива. Так `PredicateSchema` остаётся размеченным
-   * объединением ровно этих десяти форм (`z.infer` отбрасывает `never` из
+   * объединением ровно этих форм (`z.infer` отбрасывает `never` из
    * объединения сам), а `RawStep['expect']` и `UntilSchema.check` —
    * `RawPredicate`, на котором стоит сужение оператором `in` в `expand.ts`,
    * а не `unknown`, закрытым приведением на каждом месте разбора.
@@ -462,6 +473,7 @@ export function buildDocumentSchemas(
     nativePredicates.includes('knowledge_valid') ? KnowledgeValidPredicateSchema : z.never(),
     nativePredicates.includes('cmd') ? CmdPredicateSchema : z.never(),
     nativePredicates.includes('script') ? ScriptPredicateSchema : z.never(),
+    nativePredicates.includes('check') ? CheckPredicateSchema : z.never(),
     nativePredicates.includes('judge') ? JudgePredicateSchema : z.never(),
     ...pluginPredicates.map((name) => z.object({ [name]: z.unknown() }).strict()),
   ]);

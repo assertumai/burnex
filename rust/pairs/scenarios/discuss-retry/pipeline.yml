@@ -1,0 +1,28 @@
+version: 1
+kind: pipeline
+name: discuss-retry
+fail_fast: false
+jobs:
+  plan:
+    output: { from: talk }
+    steps:
+      - id: talk
+        discuss: ./strategy.yml
+        prompt: Обсудите подход без споров.
+        output_schema: ./schemas/plan.json
+  silent:
+    needs: [plan]
+    steps:
+      - id: talk
+        discuss: ./silent.yml
+        prompt: Обсудите подход. ВОЗРАЖЕНИЕ-МОЛЧИ.
+        output_schema: ./schemas/plan.json
+  nobody:
+    needs: [silent]
+    steps:
+      - id: talk
+        discuss: ./strategy.yml
+        prompt: СОРВИСЬ, предложений не будет.
+        output_schema: ./schemas/plan.json
+      - id: after
+        run: [echo, не дойдёт]

@@ -1,0 +1,8 @@
+version: 1
+kind: pipeline
+name: package-active
+jobs:
+  only:
+    steps:
+      - id: greet
+        uses: hello

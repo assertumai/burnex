@@ -1,0 +1,988 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "properties": {
+  "version": {
+   "type": "number",
+   "const": 1
+  },
+  "kind": {
+   "type": "string",
+   "const": "config"
+  },
+  "runs": {
+   "type": "object",
+   "properties": {
+    "root": {
+     "type": "string"
+    },
+    "keep": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "defaults": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string"
+    },
+    "model": {
+     "type": "string"
+    },
+    "effort": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "workspace": {
+     "type": "object",
+     "properties": {
+      "mode": {
+       "type": "string",
+       "enum": [
+        "cwd",
+        "worktree",
+        "copy"
+       ]
+      },
+      "path": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false
+    },
+    "session": {
+     "type": "string",
+     "enum": [
+      "shared",
+      "per_step"
+     ]
+    },
+    "concurrency": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    },
+    "fail_fast": {
+     "type": "boolean"
+    },
+    "step_timeout": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "stall_timeout": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "max_wait": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "limits": {
+   "type": "object",
+   "properties": {
+    "tokens": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "cost": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "wallclock": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "concurrency": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    },
+    "attempts": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    },
+    "iterations": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    }
+   },
+   "additionalProperties": false
+  },
+  "env_deny": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "context": {
+   "type": "object",
+   "properties": {
+    "inline_threshold": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "note_max_tokens": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "number"
+      }
+     ]
+    },
+    "deny": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "plugins": {
+   "minItems": 1,
+   "type": "array",
+   "items": {
+    "type": "string",
+    "minLength": 1,
+    "pattern": "\\S",
+    "x-messages": {
+     "\\S": "модуль плагина не может быть пустым"
+    }
+   }
+  },
+  "backends": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "default_model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model_tiers": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string",
+       "pattern": "^[a-z][a-z0-9_-]*$",
+       "x-messages": {
+        "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+       }
+      },
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "string",
+         "minLength": 1,
+         "pattern": "\\S",
+         "x-trim": true
+        },
+        {
+         "type": "object",
+         "properties": {
+          "model": {
+           "type": "string",
+           "minLength": 1,
+           "pattern": "\\S",
+           "x-trim": true
+          },
+          "effort": {
+           "type": "string",
+           "minLength": 1,
+           "pattern": "\\S",
+           "x-trim": true
+          }
+         },
+         "required": [
+          "model"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "concurrency": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+     },
+     "cache_read_weight": {
+      "type": "number",
+      "minimum": 0
+     },
+     "sessions": {
+      "type": "boolean"
+     },
+     "structured_output": {
+      "type": "boolean"
+     },
+     "strict_permissions": {
+      "type": "boolean"
+     },
+     "mcp": {
+      "type": "boolean"
+     },
+     "user_mcp": {
+      "type": "boolean"
+     },
+     "permissions": {
+      "type": "object",
+      "properties": {
+       "mode": {
+        "type": "string"
+       },
+       "allow": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "deny": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "enforce": {
+        "type": "string",
+        "enum": [
+         "inherit",
+         "strict"
+        ]
+       }
+      },
+      "additionalProperties": false
+     },
+     "env": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "credentials": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string",
+       "allOf": [
+        {
+         "pattern": "^[A-Z_][A-Z0-9_]*$",
+         "x-messages": {
+          "^[A-Z_][A-Z0-9_]*$": "имя переменной учётных данных — ЗАГЛАВНЫЕ буквы, цифры и подчёркивание"
+         }
+        },
+        {
+         "pattern": "^(?!BURNEX_|STEPCAST_)"
+        }
+       ],
+       "x-messages": {
+        "^[A-Z_][A-Z0-9_]*$": "имя переменной учётных данных — ЗАГЛАВНЫЕ буквы, цифры и подчёркивание"
+       }
+      },
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "provider": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "provider"
+       ],
+       "additionalProperties": {}
+      }
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "runners": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string",
+    "pattern": "^[A-Za-z0-9_-]+$",
+    "x-messages": {
+     "^[A-Za-z0-9_-]+$": "имя раннера должно состоять из букв, цифр, дефиса и подчёркивания"
+    }
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "command": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true
+      }
+     },
+     "extensions": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^\\.\\S+$",
+       "x-messages": {
+        "^\\.\\S+$": "расширение должно начинаться с точки"
+       }
+      }
+     },
+     "wrapper": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "ui": {
+   "type": "object",
+   "properties": {
+    "port": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    }
+   },
+   "additionalProperties": false
+  },
+  "project": {
+   "type": "object",
+   "properties": {
+    "check": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S",
+     "x-trim": true
+    },
+    "tools": {
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     }
+    },
+    "spec": {
+     "type": "object",
+     "properties": {
+      "dir": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
+      },
+      "rules": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true
+      },
+      "check": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true
+      }
+     },
+     "additionalProperties": false
+    },
+    "knowledge": {
+     "type": "object",
+     "properties": {
+      "provider": {
+       "type": "string",
+       "enum": [
+        "fs",
+        "cmd"
+       ]
+      },
+      "command": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true
+      },
+      "dir": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
+      },
+      "rules": {
+       "type": "string",
+       "minLength": 1,
+       "pattern": "\\S",
+       "x-trim": true,
+       "x-rules": [
+        "relative-path"
+       ]
+      },
+      "index_max_tokens": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      },
+      "spec_index_max_tokens": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      },
+      "unit_max_tokens": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      },
+      "stale_after": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      },
+      "timeout": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "number"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    },
+    "edit_paths": {
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true,
+      "x-rules": [
+       "relative-path"
+      ]
+     }
+    },
+    "nested_repos": {
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "anyOf": [
+       {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S",
+        "x-trim": true,
+        "x-rules": [
+         "relative-path",
+         "no-glob"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "dir": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "x-trim": true,
+          "x-rules": [
+           "relative-path",
+           "no-glob"
+          ]
+         },
+         "check": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "x-trim": true
+         },
+         "tools": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+           "type": "string",
+           "minLength": 1,
+           "pattern": "\\S",
+           "x-trim": true
+          }
+         },
+         "spec": {
+          "type": "object",
+          "properties": {
+           "dir": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "x-trim": true,
+            "x-rules": [
+             "relative-path"
+            ]
+           },
+           "rules": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "x-trim": true,
+            "x-rules": [
+             "relative-path"
+            ]
+           },
+           "tool": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "x-trim": true
+           },
+           "check": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "x-trim": true
+           }
+          },
+          "additionalProperties": false
+         }
+        },
+        "required": [
+         "dir"
+        ],
+        "additionalProperties": false
+       }
+      ]
+     }
+    },
+    "proposals": {
+     "type": "string",
+     "enum": [
+      "queue",
+      "direct"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "agent_policy": {
+   "type": "string",
+   "enum": [
+    "force",
+    "fallback"
+   ]
+  },
+  "agents": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string",
+    "pattern": "^[a-z][a-z0-9_-]*$",
+    "x-messages": {
+     "^[a-z][a-z0-9_-]*$": "имя профиля должно начинаться со строчной буквы и состоять из строчных букв, цифр, дефиса и подчёркивания"
+    }
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "backend": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model_tier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "x-messages": {
+       "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+      }
+     },
+     "effort": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "context": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "inline",
+            "reference",
+            "auto"
+           ]
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "text"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "item_refs": {
+           "type": "string"
+          },
+          "mode": {
+           "type": "string",
+           "enum": [
+            "inline",
+            "reference",
+            "auto"
+           ]
+          }
+         },
+         "required": [
+          "item_refs"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "knowledge": {
+           "anyOf": [
+            {
+             "type": "string",
+             "const": "index"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "scope": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "array",
+                 "items": {
+                  "type": "string"
+                 }
+                }
+               ]
+              },
+              "id": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "array",
+                 "items": {
+                  "type": "string"
+                 }
+                }
+               ]
+              },
+              "budget": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "number"
+                }
+               ]
+              }
+             },
+             "additionalProperties": false
+            }
+           ]
+          }
+         },
+         "required": [
+          "knowledge"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     }
+    },
+    "required": [
+     "backend"
+    ],
+    "additionalProperties": false,
+    "not": {
+     "required": [
+      "model",
+      "model_tier"
+     ]
+    }
+   }
+  },
+  "pipeline_agents": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string",
+    "minLength": 1,
+    "pattern": "^[^.]+$",
+    "x-messages": {
+     "^[^.]+$": "ключ записи выбора не может содержать точку"
+    }
+   },
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "agent": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+     },
+     "model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     },
+     "model_tier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "x-messages": {
+       "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+      }
+     },
+     "effort": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "x-trim": true
+     }
+    },
+    "additionalProperties": false,
+    "minProperties": 1,
+    "not": {
+     "required": [
+      "model",
+      "model_tier"
+     ]
+    }
+   }
+  },
+  "step_agents": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string",
+    "minLength": 1,
+    "pattern": "^[^.]+$",
+    "x-messages": {
+     "^[^.]+$": "ключ записи выбора не может содержать точку"
+    }
+   },
+   "additionalProperties": {
+    "type": "object",
+    "propertyNames": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "^[^.]+$",
+     "x-messages": {
+      "^[^.]+$": "ключ записи выбора не может содержать точку"
+     }
+    },
+    "additionalProperties": {
+     "type": "object",
+     "propertyNames": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^.]+$",
+      "x-messages": {
+       "^[^.]+$": "ключ записи выбора не может содержать точку"
+      }
+     },
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "agent": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+       },
+       "model": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S",
+        "x-trim": true
+       },
+       "model_tier": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "x-messages": {
+         "^[a-z][a-z0-9_-]*$": "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores"
+        }
+       },
+       "effort": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S",
+        "x-trim": true
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1,
+      "not": {
+       "required": [
+        "model",
+        "model_tier"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": false
+}

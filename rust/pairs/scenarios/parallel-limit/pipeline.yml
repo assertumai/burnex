@@ -1,0 +1,26 @@
+version: 1
+kind: pipeline
+name: parallel-limit
+concurrency: 2
+fail_fast: false
+jobs:
+  a:
+    steps:
+      - id: work
+        run: [sh, ./turn.sh, a]
+  b:
+    steps:
+      - id: work
+        run: [sh, ./turn.sh, b]
+  c:
+    steps:
+      - id: work
+        run: [sh, ./turn.sh, c]
+  d:
+    steps:
+      - id: work
+        run: [sh, ./turn.sh, d]
+  e:
+    steps:
+      - id: work
+        run: [sh, ./turn.sh, e]

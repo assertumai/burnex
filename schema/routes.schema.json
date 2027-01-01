@@ -56,6 +56,19 @@
                   "dashboard"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "package_screen": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "package_screen"
+                ],
+                "additionalProperties": false
               }
             ]
           },

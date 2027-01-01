@@ -1,0 +1,12 @@
+version: 1
+kind: pipeline
+name: decision-cancel
+jobs:
+  ship:
+    steps:
+      - id: approve
+        decision:
+          prompt: Выпускаем?
+          outcomes: { ok: continue, no: reject }
+      - id: release
+        run: echo released

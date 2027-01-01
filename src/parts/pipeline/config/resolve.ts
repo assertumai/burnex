@@ -937,7 +937,11 @@ export function resolveConfig(options: ResolveOptions): ResolvedConfig {
   const knowledgeCommand = values.get('project.knowledge.command');
   const knowledgeDir = values.get('project.knowledge.dir');
   const knowledgeRules = values.get('project.knowledge.rules');
-  const runsRoot = expandHome(requireString(values, 'runs.root'), home);
+  // Умолчание считается от домашнего каталога движка: `BURNEX_HOME` переносит и прогоны.
+  const runsRoot =
+    merged.provenance.get('runs.root')?.kind === 'builtin'
+      ? join(homeRoot(home), 'runs')
+      : expandHome(requireString(values, 'runs.root'), home);
   const runners = buildRunners(values, merged.provenance);
   const runnersByExtension = buildRunnersByExtension(runners, merged.provenance, layers);
 

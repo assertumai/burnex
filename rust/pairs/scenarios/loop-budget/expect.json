@@ -1,0 +1,15 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {
+      "kind": "loop.finished"
+    }
+  ],
+  "absent": [
+    {
+      "kind": "step.started",
+      "step": "never"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {
+      "kind": "step.reused",
+      "job": "make",
+      "step": "write"
+    },
+    {
+      "kind": "tree.restored"
+    }
+  ]
+}

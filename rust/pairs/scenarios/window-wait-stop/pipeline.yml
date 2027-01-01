@@ -1,0 +1,46 @@
+version: 1
+kind: pipeline
+name: window-wait-stop
+fail_fast: false
+jobs:
+  # Доля окна перейдена, а момент сброса дальше предела ожидания: остановка вместо сна.
+  far:
+    budget:
+      rate_limit_pct: 10
+      on_exceed: wait
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ДОЛЯ-ДАЛЕКО ПОСЛЕ. Сброс через час.
+  # Доля окна перейдена, момент сброса не сообщён.
+  blind:
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ДОЛЯ-БЕЗ-СРОКА ПОСЛЕ. Когда сброс, неизвестно.
+        budget:
+          rate_limit_pct: 10
+          on_exceed: wait
+  # Режим stop у шага отменяет ожидание, объявленное работой.
+  stops:
+    budget:
+      rate_limit_pct: 10
+      on_exceed: wait
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ДОЛЯ-РАЗ ПОСЛЕ. Шаг останавливается сам.
+        budget:
+          rate_limit_pct: 10
+          on_exceed: stop
+  # Отказ бэкенда без момента сброса при объявленном ожидании: остановка прогона.
+  refused-blind:
+    needs: [far, blind, stops]
+    on: always
+    budget:
+      tokens: 1M
+      on_exceed: wait
+    steps:
+      - id: ask
+        agent: claude
+        prompt: ОКНО. Отказ без срока.

@@ -1,0 +1,19 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "context.denied", "job": "picks", "step": "first", "path": "knowledge/hidden.md"},
+    {"kind": "job.finished", "job": "picks", "status": "success"},
+    {"kind": "context.denied", "job": "budgeted", "step": "ask", "path": "knowledge/hidden.md"},
+    {"kind": "job.finished", "job": "budgeted", "status": "success"},
+    {"kind": "context.downgraded", "job": "tight", "step": "ask", "path": "knowledge/alpha.md"},
+    {"kind": "job.finished", "job": "tight", "status": "success"},
+    {"kind": "job.errored", "job": "unknown"},
+    {"kind": "job.finished", "job": "unknown", "status": "failed"},
+    {"kind": "job.finished", "job": "stales", "status": "success"},
+    {"kind": "expect.failed", "job": "breaks", "step": "write", "predicate": "knowledge_valid"},
+    {"kind": "job.finished", "job": "breaks", "status": "failed"},
+    {"kind": "iteration.finished", "job": "heals", "passed": false, "iteration": 1},
+    {"kind": "job.finished", "job": "heals", "status": "success"}
+  ]
+}

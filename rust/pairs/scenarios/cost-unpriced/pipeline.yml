@@ -1,0 +1,27 @@
+version: 1
+kind: pipeline
+name: cost-unpriced
+fail_fast: false
+budget: { cost: 5 }
+jobs:
+  priced:
+    steps:
+      - id: known
+        agent: codex
+        model: gpt-5
+        prompt: Модель есть в каталоге.
+      - id: claude
+        prompt: Цену сообщает сам бэкенд.
+  unpriced:
+    steps:
+      - id: nameless
+        agent: codex
+        prompt: Модель не названа.
+      - id: unknown
+        agent: cursor-agent
+        model: неведомая
+        prompt: Модели нет в каталоге.
+        attempts: { max: 2 }
+      - id: again
+        agent: codex
+        prompt: Ещё вызов без цены.

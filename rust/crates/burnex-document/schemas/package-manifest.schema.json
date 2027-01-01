@@ -1,0 +1,170 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "oneOf": [
+  {
+   "type": "object",
+   "properties": {
+    "version": {
+     "type": "number",
+     "const": 1
+    },
+    "kind": {
+     "type": "string",
+     "const": "package"
+    },
+    "name": {
+     "type": "string",
+     "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+     "x-messages": {
+      "^[a-z0-9]+(-[a-z0-9]+)*$": "имя пакета — kebab-slug: строчные латинские буквы, цифры и дефисы"
+     }
+    },
+    "description": {
+     "type": "string",
+     "minLength": 1
+    },
+    "package_version": {
+     "type": "string",
+     "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+     "x-messages": {
+      "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$": "версия пакета — semver: MAJOR.MINOR.PATCH"
+     }
+    },
+    "needs": {
+     "type": "object",
+     "properties": {
+      "backends": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      },
+      "mcp": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      },
+      "secrets": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      },
+      "packages": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "version",
+    "kind",
+    "name",
+    "description",
+    "package_version"
+   ],
+   "additionalProperties": false
+  },
+  {
+   "type": "object",
+   "properties": {
+    "version": {
+     "type": "number",
+     "const": 2
+    },
+    "kind": {
+     "type": "string",
+     "const": "package"
+    },
+    "name": {
+     "type": "string",
+     "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+     "x-messages": {
+      "^[a-z0-9]+(-[a-z0-9]+)*$": "имя пакета — kebab-slug: строчные латинские буквы, цифры и дефисы"
+     }
+    },
+    "description": {
+     "type": "string",
+     "minLength": 1
+    },
+    "package_version": {
+     "type": "string",
+     "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+     "x-messages": {
+      "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$": "версия пакета — semver: MAJOR.MINOR.PATCH"
+     }
+    },
+    "kernel": {
+     "type": "string"
+    },
+    "requires": {
+     "type": "object",
+     "properties": {
+      "packages": {
+       "type": "object",
+       "propertyNames": {
+        "type": "string"
+       },
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "backends": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      },
+      "mcp": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "minLength": 1
+       },
+       "x-rules": []
+      }
+     },
+     "additionalProperties": false
+    },
+    "permissions": {},
+    "limits": {},
+    "wasm": {
+     "type": "string"
+    },
+    "commands": {
+     "type": "object",
+     "propertyNames": {
+      "type": "string"
+     },
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "parts": {}
+   },
+   "required": [
+    "version",
+    "kind",
+    "name",
+    "description",
+    "package_version"
+   ],
+   "additionalProperties": false
+  }
+ ]
+}

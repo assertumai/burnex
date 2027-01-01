@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+// Подставной агент для парных прогонов: стоит на месте программы `claude`.
+// Ответ зависит только от запроса и аргументов, поэтому прогон повторяется знак в знак.
+// Слова запроса управляют поведением:
+//   ОТКАЗ  — агент завершается кодом 1;
+//   ПОТОК  — перед итогом идут записи init, сообщения с расходом и чтением файла,
+//            неразборная строка, а итог несёт отказ в правах; ЧИТАЙ-файл называет, какой файл прочитан
+//            (полным путём, как настоящий агент), ОБРАЗЕЦ — вместо файла прочитан образец поиска;
+//   ПОВТОР — ответ «плохо», пока в запросе нет разбора прошлого отказа;
+//   ОКНО   — отказ бэкенда: упор в окно лимита подписки.
+//   ДАЙ-JSON — ответ кончается блоком json по схеме; КРИВОЙ-JSON — JSON без блока, схему не проходит;
+//   ДОЛГО  — после записей потока агент ждёт три секунды: его успевают оборвать по потолку расхода;
+//   ПОСЛЕ  — выдав итог, агент не выходит ещё три секунды: оборванный по итогу, он всегда снят сигналом.
+// Участник шага review или discuss узнаёт свою роль по тексту запроса движка и отвечает JSON её формы
+// (блоком json в конце ответа). Слова роли действуют только в ней:
+//   ревьюер        — находка на каждое слово НАХОДКА-…; СОРВИСЬ — код 1; РАЗ-КРИВО — негодный JSON до разбора отказа;
+//   защитник       — по словам в блоке находки: ПРИМИ — accept, ПОТОМ-ПРИМИ — accept со второго раунда,
+//                    иначе dispute; СЛОМАЙ-ЗАЩИТУ — код 1;
+//   ответ ревьюера — СНИМИ — withdraw, ПОНИЗЬ — revise до minor, МОЛЧИ — ответа на находку нет, иначе maintain;
+//   агрегатор      — вердикт; АГРЕГАТОР-ЕЩЁ — негодный JSON до разбора отказа;
+//   участник обсуждения — предложение; СОРВИСЬ — код 1; возражения: blocking на каждое ВОЗРАЖЕНИЕ-…,
+//                    preference на каждое ПОЖЕЛАНИЕ-… черновика; в защите — СНИМИ, МОЛЧИ как у ревьюера;
+//   автор          — черновик, переносящий слова задания; ЧЕРНОВИК-КРИВО — негодная нумерация до разбора;
+//                    в защите — ПРИМИ, ПОТОМ-ПРИМИ как у защитника;
+//   агрегатор обсуждения — документ с полями движка.
+//   ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ — ответ судьи: блок json с вердиктом { pass, reason }; ВЕРДИКТ-КРИВОЙ — вердикт не по схеме.
+//   КЛЮЧ   — агент называет переменную STUB_API_KEY своего окружения: в ответе (кроме вердикта судьи) и в stderr.
+//   ЛИМИТ-РАЗ — отказ бэкенда упором в окно со сбросом через две секунды, но только на первом вызове в каталоге шага
+//            (отметка — файл в нём); ЛИМИТ-ВСЕГДА — такой же отказ на каждом вызове, сброс через пять секунд;
+//   ДОЛЯ-РАЗ — итог первого вызова в каталоге шага сообщает окно лимита, занятое на 12 %, со сбросом через две секунды;
+//            ДОЛЯ-ДАЛЕКО — на каждом вызове, сброс через час; ДОЛЯ-БЕЗ-СРОКА — на каждом вызове, без момента сброса.
+//   ВСТРЕЧА-ИМЯ-N — агент отвечает, только когда в доме отметились N агентов с этим именем встречи:
+//            идущие по одному не дождутся и отказывают;
+//   БЕЗ-СОСЕДЕЙ — агент отказывает, если застал другого такого же: вызовы обязаны идти по одному;
+//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить; после возобновления не ждёт;
+//            со словом ПОТОК ждёт, выдав записи потока: у оборванной попытки есть расход;
+//   ПИШИ-файл — агент дописывает строку в файл рабочего каталога; НЕ-ПОМНЮ — продолжить сессию нельзя: код 1 без записей.
+// Продолженная сессия (`--resume`) сообщает цену с начала диалога; форк (`--fork-session`) назван в ответе.
+// Переменная STUB_FORK=раз — первый форк в каталоге шага не удаётся: код 1 без записей.
+import { appendFileSync, existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { panelAnswer } from './panel.js';
+
+if (process.argv.includes('--version')) {
+  console.log('0.0.0 (подставной агент парных прогонов)');
+  process.exit(0);
+}
+let prompt = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => (prompt += chunk));
+process.stdin.on('end', async () => {
+  const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
+  const resumed = process.argv.includes('--resume');
+  const forked = process.argv.includes('--fork-session');
+  const lines = [];
+  const meeting = /ВСТРЕЧА-([А-Я]+)-(\d)/.exec(prompt);
+  if (meeting !== null) {
+    const mark = `came-${meeting[1]}-`;
+    writeFileSync(join(process.env.HOME, `${mark}${process.pid}`), '');
+    const deadline = Date.now() + 15_000;
+    while (readdirSync(process.env.HOME).filter((name) => name.startsWith(mark)).length < Number(meeting[2])) {
+      if (Date.now() > deadline) process.exit(1);
+      await sleep(50);
+    }
+  }
+  if (prompt.includes('БЕЗ-СОСЕДЕЙ')) {
+    const busy = join(process.env.HOME, 'busy');
+    if (existsSync(busy)) process.exit(1);
+    writeFileSync(busy, '');
+    await sleep(200);
+    unlinkSync(busy);
+  }
+  if (prompt.includes('НЕ-ПОМНЮ') && resumed) process.exit(1);
+  const written = /ПИШИ-(\S+)/.exec(prompt)?.[1];
+  if (written !== undefined) appendFileSync(written, 'строка агента\n');
+  const wait = async () => {
+    if (!prompt.includes('ГОТОВ-ЖДИ') || existsSync(join(process.env.HOME, 'second'))) return;
+    writeFileSync(join(process.env.HOME, 'ready'), '');
+    await sleep(30_000);
+  };
+  if (!prompt.includes('ПОТОК')) await wait();
+  if (prompt.includes('ПОТОК')) {
+    const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
+    const file = /ЧИТАЙ-(\S+)/.exec(prompt)?.[1];
+    const reading = prompt.includes('ОБРАЗЕЦ') ? { pattern: '**/*.txt' } : { file_path: file === undefined ? 'pipeline.yml' : join(process.cwd(), file) };
+    lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', tools: ['Read'] }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', name: 'Read', input: reading }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'text', text: 'читаю' }] } }));
+    lines.push(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { ...usage, input_tokens: 900 }, content: file === undefined ? [{ type: 'tool_use', name: 'Glob', input: { pattern: '*.md' } }] : [] } }));
+    lines.push('не JSON, а строка журнала');
+  }
+  // Серверы MCP шага: запись init называет их состав, ответ повторяет полученную конфигурацию. Сервер с именем broken* не поднялся.
+  const mcpAt = process.argv.indexOf('--mcp-config');
+  const mcpConfig = mcpAt === -1 ? undefined : process.argv[mcpAt + 1];
+  if (mcpConfig !== undefined) {
+    const servers = Object.keys(JSON.parse(mcpConfig).mcpServers).map((name) => ({ name, status: name.startsWith('broken') ? 'failed' : 'connected' }));
+    lines.push(JSON.stringify({ type: 'system', subtype: 'init', model: 'подставная', mcp_servers: servers }));
+  }
+  let text = `принято: ${first.trim()}${mcpConfig === undefined ? '' : ` | серверы ${mcpConfig}`}`;
+  // Роль участника review и discuss: ответ её формы.
+  const role = panelAnswer(prompt);
+  if (role !== undefined) text = role.fail ? text : `Ответ участника${forked ? ' (форк)' : ''}.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
+  if (prompt.includes('КЛЮЧ')) {
+    text += ` | ключ ${process.env.STUB_API_KEY ?? 'нет'}`;
+    process.stderr.write(`ключ ${process.env.STUB_API_KEY ?? 'нет'}\n`);
+  }
+  if (prompt.includes('ПОВТОР')) text = prompt.includes('Прошлая попытка не прошла') ? 'хорошо' : 'плохо';
+  if (prompt.includes('ДАЙ-JSON')) text = 'Рассуждение {не json}.\n```json\n{"verdict": "ok", "score": 3}\n```';
+  if (prompt.includes('КРИВОЙ-JSON')) text = 'Итог: {"verdict": 5, "inner": {"a": [1, 2]}}';
+  if (prompt.includes('ВЕРДИКТ-ДА')) text = 'Сверено.\n```json\n{"pass": true, "reason": "утверждение верно"}\n```';
+  if (prompt.includes('ВЕРДИКТ-НЕТ')) text = 'Сверено.\n```json\n{"pass": false, "reason": "утверждение неверно"}\n```';
+  if (prompt.includes('ВЕРДИКТ-КРИВОЙ')) text = '```json\n{"pass": "да"}\n```';
+  const result = {
+    type: 'result',
+    subtype: 'success',
+    result: text,
+    total_cost_usd: resumed ? 0.03 : 0.0125,
+    usage: { input_tokens: 1200, output_tokens: 50, cache_read_input_tokens: 300, cache_creation_input_tokens: 0 },
+  };
+  if (prompt.includes('ПОТОК')) {
+    result.permission_denials = [{ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, { tool_name: 'Write', tool_input: 'notes.md' }];
+    result.rate_limits = { five_hour: { used_percentage: 12, resets_at: 1900000000 } };
+  }
+  // Вердикт судьи бэкенд со своей схемой выдаёт структурой; без неё движок берёт его из текста.
+  if (text.startsWith('Сверено.')) result.structured_output = JSON.parse(text.split('\n')[2]);
+  if (prompt.includes('ВЕРДИКТ-КРИВОЙ')) result.structured_output = { pass: 'да' };
+  if (prompt.includes('ОКНО')) {
+    Object.assign(result, { is_error: true, api_error_status: 429, result: 'usage limit reached' });
+  }
+  // Первый ли это вызов с таким словом в каталоге шага: отметку переживает переисполнение шага после сна.
+  const once = (mark) => {
+    const file = join(process.env.BURNEX_STEP_DIR ?? process.cwd(), mark);
+    if (existsSync(file)) return false;
+    writeFileSync(file, '');
+    return true;
+  };
+  if (forked && process.env.STUB_FORK === 'раз' && once('stub-fork-once')) process.exit(1);
+  const limited = (ms) => Object.assign(result, { is_error: true, api_error_status: 429, result: `usage limit reached; resets ${new Date(Date.now() + ms).toISOString()}` });
+  if (prompt.includes('ЛИМИТ-РАЗ') && once('stub-limit-once')) limited(2000);
+  if (prompt.includes('ЛИМИТ-ВСЕГДА')) limited(5000);
+  if (prompt.includes('ДОЛЯ-РАЗ') && once('stub-share-once')) result.rate_limits = { five_hour: { used_percentage: 12, resets_at: Date.now() + 2000 } };
+  if (prompt.includes('ДОЛЯ-ДАЛЕКО')) result.rate_limits = { five_hour: { used_percentage: 12, resets_at: Date.now() + 3600000 } };
+  if (prompt.includes('ДОЛЯ-БЕЗ-СРОКА')) result.rate_limits = { five_hour: { used_percentage: 12 } };
+  lines.push(JSON.stringify(result));
+  const exit = () => process.exit(prompt.includes('ОТКАЗ') || role?.fail === true ? 1 : 0);
+  const finish = () => process.stdout.write(`${JSON.stringify(result)}\n`, () => (prompt.includes('ПОСЛЕ') ? setTimeout(exit, 3000) : exit()));
+  lines.pop();
+  if (lines.length === 0) return finish();
+  await new Promise((done) => process.stdout.write(`${lines.join('\n')}\n`, done));
+  if (prompt.includes('ГОТОВ-ЖДИ')) await sleep(300).then(wait);
+  if (prompt.includes('ДОЛГО')) await sleep(3000);
+  finish();
+});

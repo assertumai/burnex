@@ -38,13 +38,19 @@ const SHARED_IN_REPO = {
   '@burnex/ui': join(ROOT, 'ui', 'src', 'ui', 'index.ts'),
 };
 
-export default defineConfig({
+/**
+ * Вторая страница — документ изолированной рамки (`--mode frame`). Отдельная
+ * сборка, а не второй вход: `viteSingleFile` встраивает в страницу единственный
+ * вход. Идёт после основной и её результат не стирает.
+ */
+export default defineConfig(({ mode }) => ({
   root: 'ui',
   plugins: [react(), viteSingleFile()],
   resolve: { alias: SHARED_IN_REPO },
   build: {
     outDir: '../dist/ui-web',
-    emptyOutDir: true,
+    emptyOutDir: mode !== 'frame',
+    ...(mode === 'frame' ? { rollupOptions: { input: join(ROOT, 'ui', 'widget-frame.html') } } : {}),
     // Ассеты всё равно встраиваются в страницу; отдельные файлы только сбили
     // бы с толку того, кто заглянет в dist.
     assetsInlineLimit: Number.MAX_SAFE_INTEGER,
@@ -107,4 +113,4 @@ export default defineConfig({
       ],
     },
   },
-});
+}));

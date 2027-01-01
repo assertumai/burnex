@@ -1,4 +1,3 @@
-import { execaSync } from 'execa';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 // Сборка для draft 2020-12: схемы пишутся по актуальному стандарту, а
@@ -66,6 +65,9 @@ export interface ScriptPredicateContext {
   readonly stallTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }
+
+/** Предел проверки `cmd` там, где вызывающий своего не назвал. */
+const DEFAULT_CMD_TIMEOUT_MS = 600_000;
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 
@@ -155,24 +157,32 @@ async function evaluateOne(
     }
 
     case 'cmd': {
-      const result = execaSync(predicate.command, {
+      const call = input.script;
+      const result = await runProcess({
+        // Оба потока — одним, в порядке появления.
+        command: `exec 2>&1; ${predicate.command}`,
         cwd: input.cwd,
         env: input.env,
-        extendEnv: false,
-        reject: false,
-        shell: true,
-        all: true,
+        timeoutMs: call?.timeoutMs ?? DEFAULT_CMD_TIMEOUT_MS,
+        ...(call?.signal === undefined ? {} : { signal: call.signal }),
+        ...(call === undefined ? {} : { masker: call.journal.masker }),
       });
-      const passed = result.exitCode === 0;
+      const passed = result.outcome === 'exited' && result.exitCode === 0;
+      const stopped =
+        result.outcome === 'timeout'
+          ? `проверка не завершилась за ${call?.timeoutMs ?? DEFAULT_CMD_TIMEOUT_MS} мс\n`
+          : result.outcome === 'canceled'
+            ? 'прогон отменён\n'
+            : '';
       return {
         predicate: 'cmd',
         passed,
         hard: true,
         expected: predicate.command,
-        actual: result.exitCode,
+        actual: result.outcome === 'exited' ? result.exitCode : null,
         // Вывод сохраняется целиком: он и есть то, что подмешивается
         // следующей попытке при include_failure.
-        ...(passed ? {} : { detail: `${predicate.command}:\n${String(result.all ?? '').trim()}` }),
+        ...(passed ? {} : { detail: `${predicate.command}:\n${stopped}${result.stdout.trim()}` }),
       };
     }
 

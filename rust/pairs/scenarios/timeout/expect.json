@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "expect.failed", "job": "again", "step": "slow", "predicate": "timeout"},
+    {"kind": "job.finished", "job": "again", "status": "success"},
+    {"kind": "job.finished", "job": "once", "status": "failed"},
+    {"kind": "expect.failed", "job": "agent", "step": "slow", "predicate": "timeout", "attempt": 2},
+    {"kind": "job.finished", "job": "agent", "status": "failed"},
+    {"kind": "job.finished", "job": "after", "status": "success"}
+  ],
+  "absent": [{"kind": "step.started", "step": "never"}]
+}

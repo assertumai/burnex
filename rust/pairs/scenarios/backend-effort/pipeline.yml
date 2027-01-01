@@ -1,0 +1,11 @@
+version: 1
+kind: pipeline
+name: backend-effort
+budget: { tokens: 1M }
+jobs:
+  only:
+    steps:
+      - id: ask
+        agent: cursor-agent
+        effort: high
+        prompt: Effort из документа терять нельзя

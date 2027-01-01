@@ -1,0 +1,87 @@
+version: 1
+kind: pipeline
+name: judge
+fail_fast: false
+jobs:
+  command:
+    steps:
+      - id: passes
+        run: [echo, готово]
+        expect:
+          - exit_code: 0
+          - judge: ВЕРДИКТ-ДА. Вывод говорит «готово».
+          - matches: готово
+          - judge: ВЕРДИКТ-НЕТ. Мягкое сомнение.
+            hard: false
+            model: opus
+      - id: rejected
+        run: "echo плохо"
+        attempts: { max: 2 }
+        expect:
+          - judge: ВЕРДИКТ-НЕТ. Вывод хорош.
+            hard: true
+      - id: after
+        run: [echo, после]
+  structural:
+    steps:
+      - id: fails-first
+        run: [echo, вывод]
+        expect:
+          - matches: нет такого
+          - judge: ВЕРДИКТ-ДА. До судьи дело не дойдёт.
+      - id: after
+        run: [echo, после]
+  agent:
+    steps:
+      - id: ask
+        prompt: Вопрос с судьёй
+        expect:
+          - matches: принято
+          - judge: ВЕРДИКТ-ДА. Ответ принят.
+      - id: retried
+        prompt: ПОВТОР. Судья отклонит первую попытку
+        attempts: { max: 2 }
+        expect:
+          - judge: ВЕРДИКТ-НЕТ. Ответ плох.
+            hard: false
+          - matches: хорошо
+          - judge: ВЕРДИКТ-ДА. Ответ хорош.
+            hard: true
+  silent:
+    steps:
+      - id: no-verdict
+        run: [echo, вывод]
+        expect:
+          - judge: Судья ответит не по схеме.
+            hard: true
+      - id: after
+        run: [echo, после]
+  crooked:
+    steps:
+      - id: bad-shape
+        prompt: Вердикт придёт не по схеме
+        expect:
+          - judge: ВЕРДИКТ-КРИВОЙ. Поле pass — строка.
+            hard: true
+            model: sonnet
+          - judge: ОТКАЗ. Судья завершится кодом 1.
+            hard: false
+  loop:
+    until:
+      check:
+        - judge: ВЕРДИКТ-НЕТ. В проверке цикла судья не вызывается.
+        - file_exists: done.txt
+      max_iterations: 2
+    steps:
+      - id: write
+        run: "if [ -f half ]; then touch done.txt; else touch half; fi"
+  window:
+    steps:
+      - id: judge-hits-window
+        run: [echo, вывод]
+        attempts: { max: 3 }
+        expect:
+          - judge: ОКНО. Судья упрётся в окно подписки.
+          - judge: ВЕРДИКТ-ДА. Второго судью не позовут.
+      - id: after
+        run: [echo, после]

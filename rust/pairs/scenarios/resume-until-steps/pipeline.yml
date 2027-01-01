@@ -1,0 +1,22 @@
+version: 1
+kind: pipeline
+name: resume-until-steps
+jobs:
+  grow:
+    session: per_step
+    until:
+      max_iterations: 4
+      check:
+        - cmd: 'test "$(wc -l < grown.txt | tr -d " ")" -ge 3'
+    steps:
+      - id: base
+        run: [sh, -c, 'echo base > base.txt']
+      - id: ask
+        prompt: Вопрос итерации
+      - id: add
+        run: [sh, -c, 'echo строка >> grown.txt; test "$(wc -l < grown.txt | tr -d " ")" -lt 2 || test -f "$HOME/second"']
+  finish:
+    needs: [grow]
+    steps:
+      - id: done
+        run: [sh, -c, 'cat grown.txt base.txt']

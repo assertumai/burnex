@@ -1,0 +1,19 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "backend.degraded", "capability": "sessions", "backend": "copilot"},
+    {"kind": "review.participant.finished", "job": "build", "step": "look", "status": "success"},
+    {"kind": "review.defender", "job": "build", "step": "look"},
+    {"kind": "review.message", "job": "build", "step": "look"},
+    {"kind": "expect.failed", "job": "build", "step": "look", "predicate": "schema"},
+    {"kind": "review.participant.finished", "job": "build", "step": "look", "status": "failed"},
+    {"kind": "review.settled", "job": "build", "step": "look", "status": "contested"},
+    {"kind": "review.settled", "job": "build", "step": "look", "status": "withdrawn"},
+    {"kind": "review.defense.finished", "job": "build", "step": "look"},
+    {"kind": "review.settled", "job": "build", "step": "plain", "status": "accepted"},
+    {"kind": "expect.failed", "job": "build", "step": "broken", "predicate": "output_schema"},
+    {"kind": "expect.failed", "job": "build", "step": "broken", "predicate": "backend"},
+    {"kind": "job.finished", "job": "build", "status": "success"}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 1,
+  "events": [
+    {"kind": "step.reused", "job": "prep", "step": "hello"},
+    {"kind": "job.finished", "job": "prep", "status": "success"},
+    {"kind": "job.finished", "job": "first", "status": "success"},
+    {"kind": "job.finished", "job": "second", "status": "success"},
+    {"kind": "workspace.seeded", "job": "after-side"},
+    {"kind": "job.finished", "job": "side", "status": "success"},
+    {"kind": "job.finished", "job": "after-side", "status": "success"}
+  ]
+}

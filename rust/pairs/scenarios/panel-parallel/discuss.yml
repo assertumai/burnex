@@ -1,0 +1,15 @@
+version: 1
+kind: discussion-strategy
+name: discuss
+rounds: 1
+participants:
+  - id: alpha
+    agent: claude
+  - id: beta
+    agent: claude
+  - id: gamma
+    agent: claude
+author:
+  agent: claude
+aggregator:
+  agent: claude

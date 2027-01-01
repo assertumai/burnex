@@ -1,0 +1,34 @@
+{
+ "inputs": {
+  "skip_review": false,
+  "mode": "fast",
+  "count": 3,
+  "empty": "",
+  "tags": [
+   "a",
+   "b"
+  ],
+  "none": [],
+  "nothing": null,
+  "nested": {
+   "on": true
+  }
+ },
+ "jobs": {
+  "build": {
+   "status": "success",
+   "data": {
+    "size": 10,
+    "items": [
+     "a",
+     "b"
+    ],
+    "same": [
+     "a",
+     "b"
+    ]
+   }
+  }
+ },
+ "zero": 0
+}

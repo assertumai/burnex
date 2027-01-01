@@ -1,0 +1,17 @@
+version: 1
+kind: pipeline
+name: resume-decision-changed
+jobs:
+  ship:
+    session: per_step
+    steps:
+      - id: build
+        run: [sh, -c, 'echo built > built.txt']
+      - id: approve
+        decision:
+          prompt: Выпускаем?
+          outcomes: { ok: continue, no: reject }
+          deadline: 2s
+          on_expire: no
+      - id: release
+        run: [sh, -c, 'cat built.txt; echo released']

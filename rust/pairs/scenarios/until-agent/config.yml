@@ -1,0 +1,3 @@
+version: 1
+context:
+  note_max_tokens: 30

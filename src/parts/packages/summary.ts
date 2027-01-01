@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
-import { describeConflict, listPackagePipelineNames, type PackageEntry, type PackageIndex, type PackageLayer, type ResourceKind } from './index.js';
+import { describeConflict, isActivePackage, listPackagePipelineNames, type PackageEntry, type PackageIndex, type PackageLayer, type ResourceKind } from './index.js';
 import { describePackageFailure, type PackageNeeds } from './manifest.js';
 
 /**
@@ -12,14 +12,15 @@ import { describePackageFailure, type PackageNeeds } from './manifest.js';
  * `GET /api/packages` витрины — им негде разойтись.
  */
 
-export type PackageStatus = 'ok' | 'broken' | 'shadowed';
+/** `inactive` — пакет исправен, но выключен ядром: отключён, ждёт согласия либо ему не хватает другого пакета. */
+export type PackageStatus = 'ok' | 'broken' | 'shadowed' | 'inactive';
 
 export interface PackageSummary {
   readonly name: string;
   readonly layer: PackageLayer;
   readonly dir: string;
   readonly status: PackageStatus;
-  /** Причина поломки; только при `status: 'broken'`. */
+  /** Причина; только при `status: 'broken'` и `'inactive'`. */
   readonly reason?: string;
   /** Слой пакета, затенившего этот; только при `status: 'shadowed'`. */
   readonly shadowedBy?: PackageLayer;
@@ -50,7 +51,7 @@ function isDirectory(path: string): boolean {
   }
 }
 
-const KIND_ORDER: readonly ResourceKind[] = ['pipelines', 'steps', 'scripts', 'plugins', 'widgets', 'dashboards', 'routes'];
+const KIND_ORDER: readonly ResourceKind[] = ['pipelines', 'steps', 'scripts', 'plugins', 'widgets', 'screens', 'dashboards', 'routes'];
 
 /** Состав пакета: имена ресурсов по видам в порядке `ResourceKind`; пустой вид опущен. */
 export type PackageContents = Partial<Record<ResourceKind, readonly string[]>>;
@@ -96,6 +97,7 @@ export function packageContents(packageDir: string): PackageContents {
       .filter((name) => isDirectory(join(packageDir, 'plugins', name)))
       .sort(),
     widgets: namesWithSuffix(join(packageDir, 'widgets'), '.tsx'),
+    screens: namesWithSuffix(join(packageDir, 'screens'), '.tsx'),
     dashboards: namesWithSuffix(join(packageDir, 'dashboards'), '.yml'),
     routes: routeIds(packageDir),
   };
@@ -128,7 +130,7 @@ function unmetNeeds(
   if (needs === undefined) return undefined;
 
   const active = new Set(
-    index.packages.filter((candidate) => candidate.manifest !== undefined && candidate.shadowedBy === undefined).map((candidate) => candidate.name),
+    index.packages.filter(isActivePackage).map((candidate) => candidate.name),
   );
   const missing: Partial<Record<keyof PackageNeeds, readonly string[]>> = {
     ...(needs.packages.some((name) => !active.has(name))
@@ -148,7 +150,7 @@ function unmetNeeds(
 export function summarizePackages(index: PackageIndex, context: NeedsContext = {}): readonly PackageSummary[] {
   return index.packages.map((entry): PackageSummary => {
     const status: PackageStatus =
-      entry.shadowedBy !== undefined ? 'shadowed' : entry.failure !== undefined ? 'broken' : 'ok';
+      entry.shadowedBy !== undefined ? 'shadowed' : entry.failure !== undefined ? 'broken' : entry.inactive !== undefined ? 'inactive' : 'ok';
     const unmet = unmetNeeds(entry, index, context);
     const contents = packageContents(entry.dir);
     return {
@@ -157,6 +159,7 @@ export function summarizePackages(index: PackageIndex, context: NeedsContext = {
       dir: entry.dir,
       status,
       ...(status === 'broken' && entry.failure !== undefined ? { reason: describePackageFailure(entry.failure) } : {}),
+      ...(status === 'inactive' && entry.inactive !== undefined ? { reason: entry.inactive } : {}),
       ...(entry.shadowedBy === undefined ? {} : { shadowedBy: entry.shadowedBy }),
       ...(entry.manifest === undefined
         ? {}
@@ -185,7 +188,7 @@ export interface PackageProblem {
 
 /**
  * Имена, которые приносят два и более действующих пакета одного слоя. Вид
- * `pipelines` пропущен: адрес пайплайна несёт имя пакета, и конфликтовать ему
+ * `pipelines` и `screens` пропущены: их адрес несёт имя пакета, и конфликтовать им
  * нечем. Сломанный и затенённый пакет в поиске не участвуют и конфликта не
  * дают — как в `lookupInPackages`. Порядок: слой project, затем home, внутри —
  * по виду и имени.
@@ -203,7 +206,7 @@ export function packageConflicts(
   for (const layer of ['project', 'home'] as const) {
     const active = summaries.filter((summary) => summary.layer === layer && summary.status === 'ok');
     for (const kind of KIND_ORDER) {
-      if (kind === 'pipelines') continue;
+      if (kind === 'pipelines' || kind === 'screens') continue;
       const owners = new Map<string, string[]>();
       for (const summary of active) {
         for (const id of summary.contents[kind] ?? []) owners.set(id, [...(owners.get(id) ?? []), summary.name]);

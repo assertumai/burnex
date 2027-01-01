@@ -1,8 +1,8 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, openSync, readSync } from 'node:fs';
 
 import { ExitCode } from '../../../../kernel/errors.js';
 import { JOURNAL_FORMAT } from './format.js';
-import { listRunsByKey, readEvents, readManifestSoft, readStatusSoft, readUsageSoft } from './reader.js';
+import { listRunsByKey, readManifestSoft, readStatusSoft, readUsageSoft } from './reader.js';
 import { runPaths, shortRunId } from './paths.js';
 import { atomicWrite } from './writer.js';
 import type { EventInput, JobRecord, RunManifest, RunStatus, UsageReport } from './schema.js';
@@ -37,14 +37,13 @@ export function finalizeInterruptedRun(
     const status = readStatusSoft(paths).status;
     if (status === undefined) return false;
 
-    const events = readEvents(paths);
-    const interrupted = events.find(
-      (event) => event.kind === 'run.interrupted' && event.pid === exit.pid,
-    );
     // `failed` допускается только как промежуточное состояние уже начатого
     // восстановления. Чужой терминальный отказ без нашего события трогать
     // нельзя: runner успел завершить его штатно.
-    if (status.status !== 'running' && interrupted === undefined) return false;
+    if (status.status !== 'running' && status.status !== 'failed') return false;
+    const seen = scanEvents(paths.events, exit.pid);
+    const { interrupted, finished } = seen;
+    if (status.status === 'failed' && interrupted === undefined) return false;
 
     const now = new Date().toISOString();
     const terminalExitCode = exit.exitCode !== null && exit.exitCode !== 0
@@ -80,12 +79,9 @@ export function finalizeInterruptedRun(
     };
 
     const usage = readUsageSoft(paths).summary;
-    const finished = events.find(
-      (event) => event.kind === 'run.finished' && event.status === 'failed',
-    );
     const complete =
       interrupted !== undefined &&
-      finished !== undefined &&
+      finished &&
       status.status === 'failed' &&
       runningJobs.length === 0 &&
       manifest.status === 'failed' &&
@@ -98,7 +94,7 @@ export function finalizeInterruptedRun(
     // разрешает повторному вызову продолжить уже из промежуточного `failed`,
     // но `run.finished` ещё не публикуется: потребитель терминального события
     // должен всегда видеть уже завершённые документы журнала.
-    if (interrupted === undefined) appendRecoveryEvent(paths.events, events, {
+    if (interrupted === undefined) appendRecoveryEvent(paths.events, seen, {
       kind: 'run.interrupted',
       pid: exit.pid,
       exit_code: exit.exitCode,
@@ -108,7 +104,7 @@ export function finalizeInterruptedRun(
     atomicWrite(paths.status, `${JSON.stringify(terminalStatus, null, 2)}\n`);
     atomicWrite(paths.manifest, `${JSON.stringify(terminalManifest, null, 2)}\n`);
     finalizeUsage(paths.usage, usage);
-    if (finished === undefined) appendRecoveryEvent(paths.events, readEvents(paths), {
+    if (!finished) appendRecoveryEvent(paths.events, seen, {
       kind: 'run.finished',
       status: 'failed',
       exit_code: terminalExitCode,
@@ -134,26 +130,68 @@ function finalizeUsage(path: string, usage: UsageReport | undefined): void {
   atomicWrite(path, `${JSON.stringify(terminal, null, 2)}\n`);
 }
 
-function appendRecoveryEvent(
-  path: string,
-  existing: readonly { readonly seq: number }[],
-  input: EventInput,
-): void {
-  let raw = '';
+/** Что восстановлению нужно от событий журнала. */
+interface SeenEvents {
+  /** Номер следующего события. */
+  next: number;
+  /** Файл кончается недописанной строкой. */
+  torn: boolean;
+  /** Событие `run.interrupted` этого процесса. */
+  interrupted?: { readonly ts?: string };
+  finished: boolean;
+}
+
+/**
+ * Журнал читается построчно, а не целиком: он бывает в сотни мегабайт, а демон
+ * живёт долго. Строка, которая не разбирается, пропускается; журнал может
+ * оборваться и до первой записи события.
+ */
+function scanEvents(path: string, pid: number): SeenEvents {
+  const seen: SeenEvents = { next: 0, torn: false, finished: false };
+  const accept = (line: Buffer): void => {
+    let event: { seq?: unknown; kind?: unknown; pid?: unknown; ts?: string; status?: unknown } | null;
+    try {
+      event = JSON.parse(line.toString('utf8'));
+    } catch {
+      return;
+    }
+    if (typeof event?.seq === 'number') seen.next = Math.max(seen.next, event.seq + 1);
+    if (event?.kind === 'run.interrupted' && event.pid === pid) {
+      seen.interrupted ??= event.ts === undefined ? {} : { ts: event.ts };
+    }
+    if (event?.kind === 'run.finished' && event.status === 'failed') seen.finished = true;
+  };
+
+  let handle: number;
   try {
-    raw = readFileSync(path, 'utf8');
-  } catch {
-    // Журнал может оборваться до первой записи события: восстановление
-    // заведёт файл с терминальной парой с нуля.
+    handle = openSync(path, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return seen;
+    throw error;
   }
-  const sequence = existing.reduce((maximum, event) => Math.max(maximum, event.seq), -1) + 1;
-  const line = JSON.stringify({
-    ts: new Date().toISOString(),
-    seq: sequence,
-    ...input,
-  });
-  const boundary = raw !== '' && !raw.endsWith('\n') ? '\n' : '';
-  appendFileSync(path, `${boundary}${line}\n`, {
-    mode: 0o600,
-  });
+  try {
+    const chunk = Buffer.allocUnsafe(1 << 16);
+    let parts: Buffer[] = [];
+    for (let size = readSync(handle, chunk); size > 0; size = readSync(handle, chunk)) {
+      let from = 0;
+      for (let end = chunk.indexOf(10); end !== -1 && end < size; end = chunk.indexOf(10, from)) {
+        accept(Buffer.concat([...parts, chunk.subarray(from, end)]));
+        parts = [];
+        from = end + 1;
+      }
+      if (from < size) parts.push(Buffer.from(chunk.subarray(from, size)));
+    }
+    seen.torn = parts.length > 0;
+    if (seen.torn) accept(Buffer.concat(parts));
+  } finally {
+    closeSync(handle);
+  }
+  return seen;
+}
+
+function appendRecoveryEvent(path: string, seen: SeenEvents, input: EventInput): void {
+  const line = JSON.stringify({ ts: new Date().toISOString(), seq: seen.next, ...input });
+  appendFileSync(path, `${seen.torn ? '\n' : ''}${line}\n`, { mode: 0o600 });
+  seen.next += 1;
+  seen.torn = false;
 }

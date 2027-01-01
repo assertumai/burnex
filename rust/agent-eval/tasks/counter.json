@@ -1,0 +1,37 @@
+{
+ "package": "counter",
+ "command": "next",
+ "cases": [
+  {
+   "name": "первый вызов",
+   "input": {
+    "step": 1
+   },
+   "answers": [],
+   "expect_requests": [],
+   "expect_output": {
+    "count": 1
+   }
+  },
+  {
+   "name": "второй вызов помнит первый",
+   "input": {
+    "step": 5
+   },
+   "answers": [],
+   "expect_requests": [],
+   "expect_output": {
+    "count": 6
+   }
+  },
+  {
+   "name": "шаг не число",
+   "input": {
+    "step": "x"
+   },
+   "answers": [],
+   "expect_requests": [],
+   "expect_error_contains": "step"
+  }
+ ]
+}
