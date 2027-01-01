@@ -3,6 +3,8 @@
 
 use crate::PackageManifest;
 
+/// Пакет «холст»: доски и их экран.
+pub const CANVAS: &str = "canvas";
 /// Пакет «командная строка»: короткие команды и команды пакетов.
 pub const CLI: &str = "cli";
 /// Пакет «интерфейс»: сервер и экраны.
@@ -29,7 +31,7 @@ mod tests {
     #[test]
     fn shipped_packages_are_valid() {
         let packages = shipped();
-        assert_eq!(packages.iter().map(|package| package.name.as_str()).collect::<Vec<_>>(), [CLI, INTERFACE, MARKETPLACE, PIPELINES]);
+        assert_eq!(packages.iter().map(|package| package.name.as_str()).collect::<Vec<_>>(), [CANVAS, CLI, INTERFACE, MARKETPLACE, PIPELINES]);
         for package in &packages {
             package.validate().unwrap();
             assert_eq!(package.package_version.to_string(), env!("CARGO_PKG_VERSION"), "{}", package.name);

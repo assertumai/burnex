@@ -3,6 +3,7 @@
 #[macro_use]
 extern crate burnex_base;
 
+mod canvas;
 mod checks;
 mod connection;
 mod develop;
@@ -55,7 +56,7 @@ burnex — движок пайплайнов для ИИ-агентов
   burnex connection remove <имя>          Удалить подключение и его токен
 
 Короткие команды встроенных пакетов: burnex run, burnex serve, burnex status…
-Встроенные пакеты cli, interface, marketplace и pipelines отключаются как любые другие.
+Встроенные пакеты canvas, cli, interface, marketplace и pipelines отключаются как любые другие.
 ";
 
 fn main() -> ExitCode {
@@ -89,7 +90,7 @@ fn kernel_of(dir: &Path) -> Result<Kernel> {
     };
     let project = Paths::find_project(dir, &home);
     let node_bin = std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from);
-    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(interface::Cli), Box::new(interface::Interface { node_bin: node_bin.clone() }), Box::new(marketplace::Marketplace), Box::new(pipelines::Pipelines { node_bin })]))
+    Ok(Kernel::new(Paths::new(home, project), vec![Box::new(canvas::Canvas), Box::new(interface::Cli), Box::new(interface::Interface { node_bin: node_bin.clone() }), Box::new(marketplace::Marketplace), Box::new(pipelines::Pipelines { node_bin })]))
 }
 
 fn run(args: &[String]) -> Result<i32> {

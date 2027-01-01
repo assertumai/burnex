@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 burnex-backlog = { path = "../burnex-backlog" }
 burnex-base = { path = "../burnex-base" }
+burnex-canvas = { path = "../burnex-canvas" }
 burnex-document = { path = "../burnex-document" }
 burnex-engine = { path = "../burnex-engine" }
 burnex-journal = { path = "../burnex-journal" }

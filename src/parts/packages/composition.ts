@@ -23,6 +23,7 @@ const KERNEL_CONTRACT = '0.2.0';
 
 /** Встроенные пакеты поставки: `rust/crates/burnex-manifest/shipped.json` (сверяет `test/packages-composition.test.ts`). */
 export const SHIPPED_PACKAGES: Readonly<Record<string, string>> = {
+  canvas: '0.1.0',
   cli: '0.1.0',
   interface: '0.1.0',
   marketplace: '0.1.0',
