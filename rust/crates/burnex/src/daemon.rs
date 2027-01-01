@@ -36,20 +36,29 @@ burnex down — остановить интерфейс
 ";
 
 /// Файлы демона в доме Burnex.
-struct Files {
+pub(crate) struct Files {
     pid: PathBuf,
     log: PathBuf,
 }
 
 /// Запись о демоне: кто и на каком порту слушает.
-struct Record {
-    pid: i32,
-    port: u64,
+pub(crate) struct Record {
+    pub pid: i32,
+    pub port: u16,
     started_at: String,
+    /// Каталог проекта, в котором демон поднят; прежние версии его не писали.
+    pub cwd: Option<String>,
+}
+
+impl Record {
+    /// Жив ли демон: номер, доставшийся после перезагрузки чужому процессу, им не считается.
+    pub fn alive(&self) -> bool {
+        is_process_alive(self.pid, burnex_views::reader::date_ms(&self.started_at))
+    }
 }
 
 impl Files {
-    fn of(burnex_home: &Path) -> Self {
+    pub fn of(burnex_home: &Path) -> Self {
         Self { pid: burnex_home.join("ui.pid"), log: burnex_home.join("ui.log") }
     }
 
@@ -57,29 +66,28 @@ impl Files {
         let raw: Value = serde_json::from_str(&fs::read_to_string(&self.pid).ok()?).ok()?;
         // Ноль и отрицательные номера обозначают группы процессов: сигнал по ним ушёл бы не демону.
         let pid = i32::try_from(raw["pid"].as_i64()?).ok().filter(|pid| *pid > 0)?;
-        Some(Record { pid, port: raw["port"].as_u64()?, started_at: raw["started_at"].as_str().unwrap_or_default().to_string() })
+        Some(Record { pid, port: raw["port"].as_u64().and_then(|port| port.try_into().ok())?, started_at: raw["started_at"].as_str().unwrap_or_default().to_string(), cwd: raw["cwd"].as_str().map(str::to_string) })
     }
 
     /// Живой демон. Осиротевшая запись (убит, перезагрузка) стирается и не считается.
-    fn running(&self) -> Option<Record> {
+    pub fn running(&self) -> Option<Record> {
         let record = self.record()?;
-        let since = burnex_views::reader::date_ms(&record.started_at);
-        if is_process_alive(record.pid, since) {
+        if record.alive() {
             return Some(record);
         }
         fs::remove_file(&self.pid).ok();
         None
     }
 
-    /// Остановить демон. `false` — останавливать было нечего.
-    fn stop(&self) -> bool {
+    /// Остановить демон. `None` — останавливать было нечего.
+    pub fn stop(&self) -> Option<Record> {
         let running = self.running();
         if let Some(record) = &running {
             // SAFETY: номер процесса положителен; исчезнувший процесс — тот же исход.
             unsafe { libc::kill(record.pid, libc::SIGTERM) };
         }
         fs::remove_file(&self.pid).ok();
-        running.is_some()
+        running
     }
 
     /// Запустить демон отсоединённым: та же команда с `--foreground`, вывод — в журнал.
@@ -197,15 +205,15 @@ fn plist_text(entry: &Path, cwd: &Path, log: &Path, env: &[(&str, String)]) -> S
 }
 
 /// Перенос `~/.stepcast` → `~/.burnex`; на прежнем месте — ссылка, через неё работает установленный релиз.
-fn migrate_home(user_home: &Path) -> Result<()> {
+/// Возвращает, что сказать человеку; `None` — переносить было нечего.
+pub(crate) fn migrate_home(user_home: &Path) -> Result<Option<String>> {
     let (from, to) = (user_home.join(LEGACY_CABINET_DIR_NAME), user_home.join(CABINET_DIR_NAME));
     if to.exists() || !fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
+        return Ok(None);
     }
     fs::rename(&from, &to)?;
     symlink(CABINET_DIR_NAME, &from)?;
-    println!("домашний каталог {} переименован в {}; на прежнем месте оставлена ссылка для установленного релиза", from.display(), to.display());
-    Ok(())
+    Ok(Some(format!("домашний каталог {} переименован в {}; на прежнем месте оставлена ссылка для установленного релиза", from.display(), to.display())))
 }
 
 fn require_macos(flag: &str) -> Result<()> {
@@ -251,7 +259,9 @@ pub fn up(kernel: &Arc<Kernel>, args: &[String], engine_root: Option<PathBuf>) -
     }
     ensure!(port.is_none() || foreground, "--port работает только вместе с --foreground: порт демона задаёт ui.port конфигурации");
     let user_home = user_home()?;
-    migrate_home(&user_home)?;
+    if let Some(said) = migrate_home(&user_home)? {
+        println!("{said}");
+    }
     // Дом перечитывается: перенос мог его сменить.
     let burnex_home = home_root(&user_home);
     let cwd = std::env::current_dir()?;
@@ -329,7 +339,7 @@ pub fn down(args: &[String]) -> Result<i32> {
     // Оба удаления исполняются: прежняя метка могла остаться рядом с новой.
     let removed = uninstall && (agent.remove(LEGACY_AGENT_LABEL)? | agent.remove(AGENT_LABEL)?);
     let unloaded = !uninstall && agent.unload();
-    let stopped = files.stop();
+    let stopped = files.stop().is_some();
     println!("{}", if stopped || unloaded || removed { "витрина остановлена" } else { "витрина не запущена" });
     if uninstall {
         println!("{}", if removed { "автозапуск удалён" } else { "автозапуск не установлен" });

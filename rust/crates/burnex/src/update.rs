@@ -3,7 +3,6 @@
 //! посреди сборка не должна оставить человека ещё и без интерфейса.
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -12,12 +11,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use burnex_base::Fault;
 use burnex_base::cli::{parse, report};
-use burnex_document::config::resolve::{CABINET_DIR_NAME, LEGACY_CABINET_DIR_NAME, home_root};
-use burnex_journal::alive::is_process_alive;
-use burnex_journal::clock::parse_iso;
+use burnex_document::config::resolve::home_root;
+use burnex_server::update::{latest_tag, strict_tag};
 use burnex_shellviews::system::AGENT_LABEL;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::daemon::{Files, migrate_home};
 
 /// Обновление не удалось; отказ конфигурации и вызова — код 2, как у всех команд.
 const FAILED: i32 = 1;
@@ -114,18 +114,6 @@ impl Step {
     }
 }
 
-/// Номера строгого тега `vX.Y.Z`; пререлизы не в счёт.
-fn strict_tag(tag: &str) -> Option<[u64; 3]> {
-    let parts: Vec<u64> = tag.strip_prefix('v')?.split('.').map(|part| part.parse().ok().filter(|_| part.bytes().all(|byte| byte.is_ascii_digit()))).collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
-/// Последний строгий тег из вывода `git ls-remote --tags --refs`.
-fn latest_tag(listed: &str) -> Option<String> {
-    let tags = listed.lines().filter_map(|line| line.split_whitespace().nth(1)).map(|name| name.strip_prefix("refs/tags/").unwrap_or(name));
-    tags.filter_map(|tag| Some((strict_tag(tag)?, tag))).max_by_key(|(parts, _)| *parts).map(|(_, tag)| tag.to_string())
-}
-
 enum Plan {
     UpToDate(String),
     Steps(Vec<Step>),
@@ -194,52 +182,12 @@ fn plan(install: &Install, wanted: Option<&str>) -> Result<Plan, Fault> {
     }
 }
 
-/// Перенос `~/.stepcast` → `~/.burnex`; на прежнем месте — ссылка, через неё работает установленный релиз.
-fn migrate_home(user_home: &Path) -> Result<()> {
-    let (from, to) = (user_home.join(LEGACY_CABINET_DIR_NAME), user_home.join(CABINET_DIR_NAME));
-    if to.exists() || !fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
-    }
-    fs::rename(&from, &to)?;
-    symlink(CABINET_DIR_NAME, &from)?;
-    eprintln!("burnex: домашний каталог {} переименован в {}; на прежнем месте оставлена ссылка для установленного релиза", from.display(), to.display());
-    Ok(())
-}
-
 /// Программа, которой поднимается обновлённый демон.
 fn new_entry(install: &Install) -> std::io::Result<PathBuf> {
     match install {
         Install::Managed { releases_dir, .. } => Ok(Path::new(releases_dir).join("current/bin/burnex")),
         Install::Checkout { dir } => Some(Path::new(dir).join("rust/target/release/burnex")).filter(|entry| entry.exists()).map_or_else(std::env::current_exe, Ok),
         Install::Npm { .. } => std::env::current_exe(),
-    }
-}
-
-/// Живой отсоединённый демон из `ui.pid`.
-pub(crate) struct Daemon {
-    file: PathBuf,
-    pid: i32,
-    started_at: Option<i64>,
-    pub port: u16,
-    /// Каталог проекта, в котором он поднят.
-    cwd: Option<String>,
-}
-
-impl Daemon {
-    /// Осиротевшая запись стирается и не считается.
-    pub fn running(burnex_home: &Path) -> Option<Self> {
-        let file = burnex_home.join("ui.pid");
-        let record: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
-        // Ноль и отрицательные номера обозначают группы процессов: сигнал по ним ушёл бы не демону.
-        let pid = record["pid"].as_i64().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0)?;
-        let port = record["port"].as_u64().and_then(|port| u16::try_from(port).ok())?;
-        let started_at = record["started_at"].as_str().and_then(parse_iso);
-        // Номер, доставшийся после перезагрузки чужому процессу, демоном не считается.
-        if !is_process_alive(pid, started_at) {
-            fs::remove_file(&file).ok();
-            return None;
-        }
-        Some(Self { file, pid, started_at, port, cwd: record["cwd"].as_str().map(str::to_string) })
     }
 }
 
@@ -262,19 +210,19 @@ fn restart(install: &Install, user_home: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let Some(Daemon { file, pid, started_at, cwd, .. }) = Daemon::running(&home_root(user_home)) else { return Ok(()) };
-    let Some(cwd) = cwd else {
+    let files = Files::of(&home_root(user_home));
+    let Some(running) = files.running() else { return Ok(()) };
+    let Some(cwd) = running.cwd else {
         // Остановленный демон некуда было бы вернуть: каталога проекта в записи прежней версии нет.
         println!("демон витрины поднят прежней версией и работает на старом коде");
         println!("перезапустите витрину: burnex down && burnex up в каталоге проекта");
         return Ok(());
     };
-    // SAFETY: номер процесса положителен; исчезнувший процесс — тот же исход.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
-    fs::remove_file(&file).ok();
     let asked = Instant::now();
-    while is_process_alive(pid, started_at) && asked.elapsed() < EXIT_WAIT {
-        sleep(Duration::from_millis(100));
+    if let Some(stopped) = files.stop() {
+        while stopped.alive() && asked.elapsed() < EXIT_WAIT {
+            sleep(Duration::from_millis(100));
+        }
     }
     let mut up = Command::new(new_entry(install)?);
     up.arg("up").current_dir(&cwd);
@@ -299,7 +247,9 @@ fn failed(error: anyhow::Error) -> Result<i32> {
 pub fn run(node_bin: Option<&Path>, args: &[String]) -> Result<i32> {
     let args = parse("update", args)?;
     let user_home = crate::checks::user_home();
-    migrate_home(&user_home)?;
+    if let Some(said) = migrate_home(&user_home)? {
+        eprintln!("burnex: {said}");
+    }
     // Дом перечитывается: перенос мог его сменить.
     let burnex_home = home_root(&user_home);
     let passport = burnex_home.join("install.json");

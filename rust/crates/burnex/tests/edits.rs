@@ -115,3 +115,21 @@ fn run_of_the_node_engine_is_checked_by_the_command() {
 fn home_json(file: &std::path::Path) -> Value {
     std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
+
+/// Пайплайн домашнего пакета, упавший и возобновлённый с экрана, по-прежнему находит шаги проекта.
+#[test]
+fn a_packaged_pipeline_is_resumed_from_the_screen() {
+    let home = Home::new();
+    home.write("project/.burnex/steps/say/step.yml", "version: 1\nkind: step\nname: say\ndescription: шаг проекта\nfile: ./say.sh\n").write("project/.burnex/steps/say/say.sh", "exit 1\n");
+    home.write(".burnex/packages/demo/package.yml", "version: 1\nkind: package\nname: demo\ndescription: пакет\npackage_version: 0.1.0\n");
+    home.write(".burnex/packages/demo/pipelines/weekly.yml", &PIPELINE.replace("run: [echo, привет]", "uses: say"));
+    let ran = Command::new(env!("CARGO_BIN_EXE_burnex")).args(["run", "demo:weekly"]).current_dir(home.path("project")).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", home.path("")).env("LANG", "C.UTF-8").output().unwrap();
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("прогон "), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    let runs = std::fs::read_dir(home.path(".burnex/runs")).unwrap().flatten().find(|entry| entry.path().is_dir()).unwrap();
+    let key = runs.file_name().into_string().unwrap();
+    home.write(".burnex/runs/added-projects.json", &json!({ key.clone(): { "path": home.path("project") } }).to_string());
+    let run = std::fs::read_dir(runs.path()).unwrap().flatten().find(|entry| entry.file_name() != "latest" && entry.path().join("run.json").exists()).unwrap().file_name().into_string().unwrap();
+    let accepted = home.rust().own("POST", "/api/run/resume", &json!({ "run": format!("{key}/{run}"), "from": "only" }).to_string());
+    assert_eq!(accepted.status, 202, "{}", accepted.body);
+    wait("нового прогона", || std::fs::read_dir(runs.path()).unwrap().flatten().find(|entry| home_json(&entry.path().join("run.json"))["resumed_from"] == run.as_str() && home_json(&entry.path().join("status.json"))["status"] == "failed"));
+}

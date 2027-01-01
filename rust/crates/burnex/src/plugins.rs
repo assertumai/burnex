@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::update::Daemon;
+use crate::daemon::Files;
 
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -199,7 +199,7 @@ fn ask(port: u16) -> std::io::Result<(u16, String)> {
 
 /// Осмотр живого демона: порт, ответ как есть и он же разобранный. `Err` — почему его нет.
 fn of_daemon(burnex_home: &Path) -> Result<(u16, Value, Introspection), String> {
-    let port = Daemon::running(burnex_home).ok_or("демон витрины не запущен")?.port;
+    let port = Files::of(burnex_home).running().ok_or("демон витрины не запущен")?.port;
     let (status, body) = ask(port).map_err(|_| "демон не отвечает: fetch failed")?;
     if !(200..300).contains(&status) {
         return Err(format!("демон ответил кодом {status}"));

@@ -18,12 +18,12 @@ fn numbers(text: &str) -> Option<[u64; 3]> {
 }
 
 /// Номера строгого тега `vX.Y.Z`.
-fn strict_tag(tag: &str) -> Option<[u64; 3]> {
+pub fn strict_tag(tag: &str) -> Option<[u64; 3]> {
     numbers(tag.strip_prefix('v')?)
 }
 
 /// Последний строгий тег из вывода `git ls-remote --tags --refs`; пререлизы пропускаются.
-fn latest_tag(listed: &str) -> Option<String> {
+pub fn latest_tag(listed: &str) -> Option<String> {
     let tags = listed.lines().filter_map(|line| line.split_whitespace().nth(1)).map(|name| name.strip_prefix("refs/tags/").unwrap_or(name));
     tags.filter_map(|tag| Some((strict_tag(tag)?, tag))).max_by_key(|(parts, _)| *parts).map(|(_, tag)| tag.to_string())
 }

@@ -25,7 +25,7 @@ pub mod schedule;
 mod secrets;
 mod shell;
 mod system;
-mod update;
+pub mod update;
 mod widgets;
 
 use anyhow::{Context, Result};

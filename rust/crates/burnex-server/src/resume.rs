@@ -81,7 +81,8 @@ pub fn accept(place: &Place, runs_root: &Path, body: &[u8]) -> Result<Accepted, 
         inputs: &inputs,
         engine_root: &engine_root,
         home: &place.user_home.to_string_lossy(),
-        project_root: None,
+        // Пайплайн пакета лежит вне проекта: его слои ищутся от корня проекта прогона, как у команды `resume`.
+        project_root: source.manifest["pipeline_address"].as_str().and(source.manifest["project_root"].as_str()),
     })
     .map_err(|fault| (StatusCode::BAD_REQUEST, fault.message))?;
     if let Some(what) = unsupported(&expanded) {
