@@ -14,12 +14,18 @@ use std::sync::Arc;
 
 pub mod decide;
 pub mod events;
+mod exec;
 mod files;
 pub mod launch;
+mod models;
+mod picker;
 pub mod recover;
 pub mod resume;
 pub mod schedule;
+mod secrets;
 mod shell;
+mod system;
+mod update;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -55,6 +61,10 @@ struct App {
     place: Option<schedule::Place>,
     /// Наблюдатель потока событий и его слушатели.
     events: Arc<events::Hub>,
+    /// Исходы проб моделей.
+    models: models::Memory,
+    /// Действия над установкой и исход проверки обновления.
+    system: system::Memory,
 }
 
 impl App {
@@ -91,6 +101,11 @@ impl From<Option<String>> for Upstream {
 
 fn fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
     (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+/// Где модели `burnex-project` берут файлы.
+pub(crate) fn project_place(place: &schedule::Place) -> burnex_project::Place {
+    burnex_project::Place { burnex_home: place.burnex_home.clone(), user_home: place.user_home.clone(), engine_root: place.engine_root.clone() }
 }
 
 /// Ответ экрана теми же заголовками, что `sendJson` сервера Node.
@@ -469,11 +484,16 @@ async fn forward(app: &App, method: Method, uri: Uri, headers: HeaderMap, body: 
     response
 }
 
+/// Ответ сервера на Node в JSON; `None` — движок не поднят либо отказал.
+pub(crate) async fn ask_node(app: &App, path: &str) -> Option<Value> {
+    let answer = app.client.get(format!("{}{path}", app.upstream.get()?)).send().await.ok()?.error_for_status().ok()?;
+    serde_json::from_str(&answer.text().await.ok()?).ok()
+}
+
 async fn forward_any(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     forward(&app, method, uri, headers, body).await
 }
 
-/// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
 /// Экран расписаний: модель строит Rust; проект с плагинами или пайплайнами пакетов ведёт Node.
 async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(place) = app.place.clone() {
@@ -493,11 +513,11 @@ async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: Hea
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
     // Проверка читает файлы прогона: вне потока, который обслуживает соединения.
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| decide::accept(&runs_root, &body))).await;
+    let accepted = tokio::task::spawn_blocking(move || decide::accept(&schedule::runs_root(&place), &body)).await;
     let launch = match accepted {
-        Ok(Some(Ok(launch))) => launch,
-        Ok(Some(Err((status, message)))) => return node_fail(status, message),
-        _ => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Ok(launch)) => launch,
+        Ok(Err((status, message))) => return node_fail(status, message),
+        Err(error) => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     };
     launch::launch_detached(&launch);
     node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
@@ -512,15 +532,15 @@ async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: Heade
     }
     let asked = body.clone();
     // Проверка читает журнал и дерево проекта: вне потока, который обслуживает соединения.
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| resume::accept(&place, &runs_root, &asked))).await;
+    let accepted = tokio::task::spawn_blocking(move || resume::accept(&place, &schedule::runs_root(&place), &asked)).await;
     match accepted {
-        Ok(Some(Ok(resume::Accepted::Launch(launch)))) => {
+        Ok(Ok(resume::Accepted::Launch(launch))) => {
             launch::launch_detached(&launch);
             node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
         }
-        Ok(Some(Ok(resume::Accepted::Node))) => forward(&app, method, uri, headers, body).await,
-        Ok(Some(Err((status, message)))) => node_fail(status, message),
-        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Ok(resume::Accepted::Node)) => forward(&app, method, uri, headers, body).await,
+        Ok(Err((status, message))) => node_fail(status, message),
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 
@@ -529,17 +549,21 @@ pub(crate) async fn run_launch(app: Arc<App>, place: schedule::Place, headers: H
     if !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| launch::accept(&place, &runs_root, &body).map(|accepted| (accepted, runs_root)))).await;
+    let accepted = tokio::task::spawn_blocking(move || {
+        let runs_root = schedule::runs_root(&place);
+        launch::accept(&place, &runs_root, &body).map(|accepted| (accepted, runs_root))
+    }).await;
     match accepted {
-        Ok(Some(Ok((accepted, runs_root)))) => {
+        Ok(Ok((accepted, runs_root))) => {
             launch::launch_run(&accepted.launch, runs_root, accepted.project_key);
             node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
         }
-        Ok(Some(Err((status, message)))) => node_fail(status, message),
-        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Err((status, message))) => node_fail(status, message),
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 
+/// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
 pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, place: Option<schedule::Place>) -> Result<Router> {
     let app = Arc::new(App {
         sandbox: Sandbox::new(kernel.clone())?,
@@ -551,6 +575,8 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
         port,
         place,
         events: events::Hub::new(events::POLL),
+        models: models::Memory::default(),
+        system: system::Memory::new(),
     });
     let kernel_routes = Router::new()
         .route("/session", get(session))
@@ -571,6 +597,13 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
         .route("/api/run/decision", post(run_decision).fallback(forward_any))
         .route("/api/design-render", get(files::design_render).fallback(forward_any))
         .route("/api/vendor/mermaid.js", get(files::mermaid_bundle).fallback(forward_any))
+        .route("/api/system", get(system::health).fallback(forward_any))
+        .route("/api/system/update", get(system::update_check).post(system::update).fallback(forward_any))
+        .route("/api/system/autostart", post(system::autostart).fallback(forward_any))
+        .route("/api/system/log", get(system::log).fallback(forward_any))
+        .route("/api/models", get(models::list).fallback(forward_any))
+        .route("/api/secrets", get(secrets::list).fallback(forward_any))
+        .route("/api/projects/pick", post(picker::pick).fallback(forward_any))
         .route("/api/run/resume", post(run_resume).fallback(forward_any))
         .fallback(forward_any)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))

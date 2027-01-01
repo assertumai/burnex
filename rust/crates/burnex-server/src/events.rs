@@ -593,7 +593,7 @@ pub(crate) async fn stream(State(app): Shared, method: Method, uri: Uri, headers
     // Первая сборка читает файлы: вне потока, который обслуживает соединения.
     let opened = tokio::task::spawn_blocking(move || {
         let engine_root = place.engine_root.clone();
-        let env = || Some(Env { runs_root: schedule::runs_root(&place)?, roots: Roots { home: place.user_home.clone(), project_root: project, engine_root: place.engine_root.clone() } });
+        let env = || Some(Env { runs_root: schedule::runs_root(&place), roots: Roots { home: place.user_home.clone(), project_root: project, engine_root: place.engine_root.clone() } });
         let subscription = hub.subscribe(env, &runtime)?;
         let page = burnex_shellviews::assets::dashboard_page(&burnex_shellviews::assets::dashboard_path(&engine_root.to_string_lossy()));
         let run = run_snapshot(&subscription.env.runs_root, &asked);

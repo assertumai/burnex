@@ -283,10 +283,19 @@ pub(crate) fn read_kernel_manifest(dir: &str, package: &str) -> Result<burnex_ma
 
 /// Агенты действующих пакетов: `<пакет>/<имя>`.
 pub fn package_agents(project: Option<&Path>, home: &Path) -> Vec<String> {
+    active_parts(project, home, |parts| &parts.agents)
+}
+
+/// Источники секретов действующих пакетов: `<пакет>/<имя>`.
+pub fn package_secrets(project: Option<&Path>, home: &Path) -> Vec<String> {
+    active_parts(project, home, |parts| &parts.secrets)
+}
+
+fn active_parts(project: Option<&Path>, home: &Path, declared: impl Fn(&burnex_manifest::Parts) -> &std::collections::BTreeMap<String, String>) -> Vec<String> {
     let paths = Paths::new(home, project.map(Path::to_path_buf));
     let Ok(snapshot) = composition(&paths, burnex_manifest::shipped()) else { return Vec::new() };
     let active = snapshot.entries.iter().filter(|(_, entry)| entry.status == Status::Active);
-    active.flat_map(|(name, entry)| entry.package.manifest.parts.agents.keys().map(move |agent| format!("{name}/{agent}"))).collect()
+    active.flat_map(|(name, entry)| declared(&entry.package.manifest.parts).keys().map(move |part| format!("{name}/{part}"))).collect()
 }
 
 /// Где лежит ресурс: слой, пакет и путь.

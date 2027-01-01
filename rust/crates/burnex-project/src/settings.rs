@@ -9,6 +9,7 @@
 use std::cmp::Ordering;
 use std::fs;
 
+use burnex_base::Fault;
 use burnex_base::units::js_trim;
 use burnex_document::config::merge::{Source, describe_source, unflatten};
 use burnex_document::config::resolve::{ProjectFile, ResolveOptions, Resolved, has_foreign_plugins, resolve_config};
@@ -32,10 +33,18 @@ pub fn describe_setting_source(source: Option<&Source>) -> String {
 }
 
 /// Конфигурация дома: файл пользователя без проектного слоя. `None` — её знает только Node.
-pub(crate) fn home_config(place: &Place) -> Option<Resolved> {
-    let options = ResolveOptions { cwd: place.user_home.clone(), home: place.user_home.clone(), global_path: Some(place.burnex_home.join("config.yml")), project: ProjectFile::Skip, ..ResolveOptions::default() };
-    let resolved = resolve_config(&options).ok()?;
+pub fn home_config(place: &Place) -> Option<Resolved> {
+    let resolved = resolve_home(place).ok()?;
     (!has_foreign_plugins(&resolved, &place.user_home)).then_some(resolved)
+}
+
+fn resolve_home(place: &Place) -> Result<Resolved, Fault> {
+    resolve_config(&ResolveOptions { cwd: place.user_home.clone(), home: place.user_home.clone(), global_path: Some(place.burnex_home.join("config.yml")), project: ProjectFile::Skip, ..ResolveOptions::default() })
+}
+
+/// Почему конфигурация дома не разрешается. Такой отказ экран называет сам, Node для него не нужен.
+pub fn home_fault(place: &Place) -> Option<Refusal> {
+    resolve_home(place).err().map(|fault| Refusal::internal(fault.message))
 }
 
 /// Модули, названные ключом `plugins` файла пользователя.

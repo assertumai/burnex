@@ -17,7 +17,7 @@ use burnex_journal::alive::is_process_alive;
 use burnex_kernel::Kernel;
 use burnex_server::launch::detached;
 use burnex_shellviews::exit_log::note_orphan_daemon;
-use burnex_shellviews::system::{AGENT_LABEL, install_manifest, node_platform};
+use burnex_shellviews::system::{AGENT_LABEL, daemon_entry, node_platform};
 use serde_json::{Value, json};
 
 /// Метка агента до переименования: её агент выгружается, иначе рядом поднялся бы второй демон на том же порту.
@@ -196,18 +196,6 @@ fn plist_text(entry: &Path, cwd: &Path, log: &Path, env: &[(&str, String)]) -> S
     )
 }
 
-/// Программа, которой поднимают демон. Установка релизами даёт путь через `current`: тогда
-/// переключение ссылки и есть обновление, а путь в конкретный релиз остался бы на старом коде.
-fn daemon_entry(burnex_home: &Path, engine_root: Option<&Path>) -> Result<PathBuf> {
-    let managed = || {
-        let manifest = install_manifest(burnex_home).ok()?.filter(|manifest| manifest["method"] == "managed")?;
-        let releases = PathBuf::from(manifest["releases_dir"].as_str()?);
-        let inside = engine_root?.canonicalize().ok()?.starts_with(releases.canonicalize().ok()?);
-        Some(releases.join("current/bin/burnex")).filter(|entry| inside && entry.exists())
-    };
-    managed().map_or_else(|| std::env::current_exe().context("не найден путь к программе burnex"), Ok)
-}
-
 /// Перенос `~/.stepcast` → `~/.burnex`; на прежнем месте — ссылка, через неё работает установленный релиз.
 fn migrate_home(user_home: &Path) -> Result<()> {
     let (from, to) = (user_home.join(LEGACY_CABINET_DIR_NAME), user_home.join(CABINET_DIR_NAME));
@@ -287,7 +275,7 @@ pub fn up(kernel: &Arc<Kernel>, args: &[String], engine_root: Option<PathBuf>) -
     }
 
     let files = Files::of(&burnex_home);
-    let entry = daemon_entry(&burnex_home, engine_root.as_deref())?;
+    let entry = daemon_entry(&burnex_home, engine_root.as_deref()).context("не найден путь к программе burnex")?;
     fs::create_dir_all(&burnex_home)?;
     if install {
         // Агент займёт порт сам: отсоединённый демон ему мешал бы.

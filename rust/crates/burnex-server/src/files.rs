@@ -18,17 +18,17 @@ pub(crate) async fn design_render(State(app): Shared, uri: Uri, headers: HeaderM
     let node = |app: std::sync::Arc<crate::App>, uri: Uri, headers: HeaderMap| async move { forward(&app, Method::GET, uri, headers, Default::default()).await };
     let (Some(place), Ok(Query(query))) = (app.place.clone(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else { return node(app, uri, headers).await };
     let rendered = tokio::task::spawn_blocking(move || {
-        let runs_root = schedule::runs_root(&place)?;
-        Some(burnex_views::design_output(&runs_root, &query).map(|found| {
+        let runs_root = schedule::runs_root(&place);
+        burnex_views::design_output(&runs_root, &query).map(|found| {
             let text = burnex_runcmd::render_design(&found.output, &found.format, &place.engine_root);
             (found, text)
-        }))
+        })
     })
     .await;
     match rendered {
-        Ok(Some(Err((status, message)))) => node_fail(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), message),
-        Ok(Some(Ok((_, Some(Err((message, at))))))) => node_fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{message} ({at})")),
-        Ok(Some(Ok((found, Some(Ok(text)))))) => {
+        Ok(Err((status, message))) => node_fail(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), message),
+        Ok(Ok((_, Some(Err((message, at)))))) => node_fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{message} ({at})")),
+        Ok(Ok((found, Some(Ok(text))))) => {
             let html = found.format == "html";
             let filename = format!("{}-{}{}", found.job, found.step, if html { ".html" } else { ".design.md" });
             let kind = if html { "text/html; charset=utf-8" } else { "text/markdown; charset=utf-8" };

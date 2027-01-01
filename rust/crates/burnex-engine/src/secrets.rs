@@ -114,7 +114,7 @@ impl Vault {
 }
 
 /// Строки файла окружения: `ИМЯ=значение`, кавычки вокруг значения снимаются; позднее объявление заменяет раннее.
-pub(crate) fn parse_env_file(path: &Path) -> Vec<(String, String)> {
+pub fn parse_env_file(path: &Path) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
     text.split('\n')
         .filter_map(|raw| {

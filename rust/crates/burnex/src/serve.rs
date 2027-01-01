@@ -193,7 +193,7 @@ async fn serve(kernel: Arc<Kernel>, port: u16, address: Option<String>, daemon: 
         user_home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
         engine_root,
     });
-    let runs_root = place.as_ref().and_then(runs_root);
+    let runs_root = place.as_ref().map(runs_root);
     if let Some(runs_root) = runs_root.clone() {
         // Отказ уборки старту не мешает: экраны прочтут то, что есть.
         match tokio::task::spawn_blocking(move || tidy_runs_root(&runs_root)).await? {

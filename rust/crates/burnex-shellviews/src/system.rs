@@ -1,14 +1,13 @@
 //! Состояние установки для экрана «System» (`src/parts/ui/system.ts`,
 //! `screens/system/server.ts`, `daemon/launchd.ts`, `src/parts/install/`).
 //!
-//! Перенесено чтение: версия и способ установки, сведения о демоне,
-//! состояние автозапуска и хвост журнала действия. Бэкенды, отказы и модели
-//! без цены в `GET /api/system` собирает Node (им нужны реестр адаптеров и
-//! память демона о пробах); действия `POST /api/system/update` и
-//! `POST /api/system/autostart` меняют машину и здесь не исполняются.
+//! Только чтение: версия и способ установки, сведения о демоне, состояние
+//! автозапуска и хвост журнала действия. Бэкенды, отказы и модели без цены
+//! дополняет сервер (`burnex-server/src/system.rs`): ему известны исходы проб,
+//! он же исполняет действия.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use burnex_document::config::resolve::home_root;
@@ -16,7 +15,7 @@ use burnex_document::paths::{basename, join, relative};
 use serde_json::{Map, Value, json};
 
 use crate::exit_log::iso_from_ms;
-use crate::{NOT_PORTED, Reply};
+use crate::Reply;
 
 pub const AGENT_LABEL: &str = "ai.burnex.daemon";
 /// Точки входа агента, не зависящие от релиза: программа на Rust и прежний вход Node.
@@ -165,6 +164,18 @@ pub fn install_manifest(burnex_home: &Path) -> Result<Option<Value>, String> {
     Ok(Some(raw))
 }
 
+/// Программа, которой поднимают демон. Установка релизами даёт путь через `current`: тогда
+/// переключение ссылки и есть обновление, а путь в конкретный релиз остался бы на старом коде.
+pub fn daemon_entry(burnex_home: &Path, engine_root: Option<&Path>) -> std::io::Result<PathBuf> {
+    let managed = || {
+        let manifest = install_manifest(burnex_home).ok()?.filter(|manifest| manifest["method"] == "managed")?;
+        let releases = PathBuf::from(manifest["releases_dir"].as_str()?);
+        let inside = engine_root?.canonicalize().ok()?.starts_with(releases.canonicalize().ok()?);
+        Some(releases.join("current/bin/burnex")).filter(|entry| inside && entry.exists())
+    };
+    managed().map_or_else(std::env::current_exe, Ok)
+}
+
 /// Способ установки: паспорт либо вывод по пути. `Err` — причина словами движка.
 pub fn describe_install(host: &SystemHost) -> Result<(Value, &'static str), String> {
     if let Some(manifest) = install_manifest(Path::new(&host.burnex_home))? {
@@ -221,7 +232,7 @@ fn engine_view(host: &SystemHost) -> Value {
 
 /// Начало ответа `GET /api/system`: `generatedAt`, `engine`, `daemon`,
 /// `autostart`. Остальные поля ответа (`backends`, `backendsError`,
-/// `unattributedRefusals`, `unpriced`) собирает Node.
+/// `unattributedRefusals`, `unpriced`) дополняет сервер.
 pub fn system_view(daemon: &DaemonSelf, host: &SystemHost) -> Value {
     let mut autostart = agent_state(&host.launchd);
     let supported = autostart["supported"] == json!(true);
@@ -263,8 +274,3 @@ pub fn system_log_get(log_dir: &str, kind: Option<&str>, run: Option<&Value>) ->
     Ok(body)
 }
 
-/// `POST /api/system/update` и `POST /api/system/autostart` меняют машину
-/// пользователя (обновление движка, агент launchd): Rust их не исполняет.
-pub fn system_action_post() -> Reply {
-    Err((NOT_PORTED, "Обновление и автозапуск исполняет Node".to_string()))
-}

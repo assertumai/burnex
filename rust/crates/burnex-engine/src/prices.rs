@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-pub(crate) struct Prices {
+pub struct Prices {
     /// Дата, на которую цены верны.
     pub as_of: String,
     entries: HashMap<(String, String), Value>,

@@ -14,7 +14,7 @@ use burnex_document::strategy::StrategyKind;
 use burnex_shellviews::{NOT_PORTED, Roots};
 use serde_json::{Value, json};
 
-use crate::{Shared, forward, node_fail, node_json, own_origin, schedule};
+use crate::{Shared, forward, node_fail, node_json, own_origin, project_place, schedule};
 
 type Answer = Result<Value, (u16, Value)>;
 
@@ -37,7 +37,7 @@ impl Call {
     }
 
     fn project(&self) -> burnex_project::Place {
-        burnex_project::Place { burnex_home: self.place.burnex_home.clone(), user_home: self.place.user_home.clone(), engine_root: self.place.engine_root.clone() }
+        project_place(&self.place)
     }
 }
 
@@ -56,6 +56,11 @@ fn coded(status: u16, body: Value) -> Answer {
 
 fn refused(refusal: burnex_project::Refusal) -> (u16, Value) {
     (refusal.status, json!({ "error": refusal.message }))
+}
+
+/// Настройки не читаются: конфигурация с ошибкой — отказ с её словами, чужой плагин — дело Node.
+fn home_refusal(call: &Call) -> (u16, Value) {
+    burnex_project::settings::home_fault(&call.project()).map_or(NODE, refused)
 }
 
 /// Экран прогонов: отказ несёт тело, которое знает маршрут.
@@ -127,7 +132,7 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
         ("GET", "/api/projects") => |call| Ok(burnex_project::projects::build_projects(&call.runs_root, &call.now())),
         ("POST", "/api/projects") => |call| burnex_project::projects::change_projects(&call.runs_root, "POST", &call.body, &call.now()).map_err(refused),
         ("DELETE", "/api/projects") => |call| burnex_project::projects::change_projects(&call.runs_root, "DELETE", &call.body, &call.now()).map_err(refused),
-        ("GET", "/api/settings") => |call| burnex_project::settings::read_settings(&call.project()).ok_or(NODE),
+        ("GET", "/api/settings") => |call| burnex_project::settings::read_settings(&call.project()).ok_or_else(|| home_refusal(call)),
         ("PUT", "/api/settings") => |call| {
             let input: Value = serde_json::from_str(&call.body).map_err(|_| NODE)?;
             burnex_project::settings::write_settings(&call.project(), &input).ok_or(NODE)?.map_err(refused)
@@ -194,13 +199,13 @@ pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers
     if method != Method::GET && !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
-    let (Some(runs_root), Ok(cwd), Ok(Query(query))) = (schedule::runs_root(&place), std::env::current_dir(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
+    let (Ok(cwd), Ok(Query(query))) = (std::env::current_dir(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
         return forward(&app, method, uri, headers, body).await;
     };
     let call = Call {
         roots: Roots { home: place.user_home.clone(), project_root: app.kernel.paths.project.clone(), engine_root: place.engine_root.clone() },
+        runs_root: schedule::runs_root(&place),
         place,
-        runs_root,
         cwd,
         path: uri.path().to_string(),
         query,
