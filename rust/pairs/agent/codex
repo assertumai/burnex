@@ -6,13 +6,14 @@
 // Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { panelAnswer } from './panel.js';
 
 const args = process.argv.slice(2);
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (prompt += chunk));
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
   const resumed = args[1] === 'resume';
   const thread = resumed ? args[2] : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
@@ -20,6 +21,11 @@ process.stdin.on('end', () => {
   out({ type: 'thread.started', thread_id: thread });
   out({ type: 'item.completed', item: { type: 'command_execution', command: 'ls', aggregated_output: 'pipeline.yml', exit_code: 0 } });
   console.log('строка не по формату');
+  // ГОТОВ-ЖДИ — как у подставного claude: файл `ready` в доме и полминуты ожидания, пока не отменят; после возобновления не ждёт.
+  if (prompt.includes('ГОТОВ-ЖДИ') && !existsSync(join(process.env.HOME, 'second'))) {
+    writeFileSync(join(process.env.HOME, 'ready'), '');
+    await sleep(30_000);
+  }
   if (prompt.includes('ОКНО')) {
     out({ type: 'error', message: JSON.stringify({ status: 429, error: { message: 'usage limit reached' } }) });
     process.exit(1);

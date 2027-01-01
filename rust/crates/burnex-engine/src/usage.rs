@@ -33,6 +33,27 @@ struct Counters {
 }
 
 impl Counters {
+    /// Счётчики попытки по её расходу.
+    fn of(usage: &Value, cache_read_weight: f64) -> Self {
+        let number = |key: &str| usage[key].as_f64().unwrap_or(0.0);
+        let cost = effective_cost(usage);
+        Self {
+            tokens_in: number("tokens_in"),
+            tokens_out: number("tokens_out"),
+            cache_read: number("cache_read"),
+            cache_write: number("cache_write"),
+            billable: (number("tokens_in") + number("tokens_out") + number("cache_write") + number("cache_read") * cache_read_weight + 0.5).floor(),
+            cost_micro_usd: cost.map_or(0.0, |(usd, _)| (usd * 1_000_000.0 + 0.5).floor()),
+            priced: u32::from(cost.is_some()),
+            from_reported: u32::from(cost.is_some_and(|(_, source)| source != "catalog")),
+            from_catalog: u32::from(cost.is_some_and(|(_, source)| source != "reported")),
+            wallclock_ms: number("wallclock_ms"),
+            backend: usage["backend"].as_str().unwrap_or_default().to_string(),
+            model: usage["model"].as_str().map(str::to_string),
+            peak: usage["peak_prefix_tokens"].as_f64(),
+        }
+    }
+
     fn add(&mut self, other: &Self) {
         self.tokens_in += other.tokens_in;
         self.tokens_out += other.tokens_out;
@@ -92,6 +113,9 @@ struct Address {
     /// Номер запечатывания: прежний вызов участника с тем же номером попытки остаётся учтённым.
     seal: u32,
 }
+
+/// Номер запечатывания у расхода, перенесённого из исходного прогона.
+const CARRIED: u32 = u32::MAX;
 
 /// Попытки шагов одной работы, по шагам.
 type StepEntries<'u> = IndexMap<&'u str, Vec<(&'u Address, &'u Counters)>>;
@@ -209,6 +233,9 @@ impl Exceeded {
 #[derive(Default)]
 pub(crate) struct UsageBook {
     attempts: IndexMap<Address, Counters>,
+    /// Расход попыток, оборванных отменой в исходном прогоне, по работе и шагу: в потолки и итоги этого
+    /// прогона он не входит, а в сводке складывается с первой попыткой продолжившего шага.
+    carried: IndexMap<(String, String), Counters>,
     unreported: Vec<&'static str>,
     /// Попытки, цена которых неизвестна.
     unpriced: Vec<Address>,
@@ -230,7 +257,6 @@ impl UsageBook {
 
     /// Записать расход попытки; повторная запись того же адреса заменяет прежнюю.
     pub fn record(&mut self, (job, step, participant): (&str, &str, Option<&str>), job_attempt: Option<u32>, attempt: u32, round: u32, usage: &Value, cache_read_weight: f64) {
-        let number = |key: &str| usage[key].as_f64().unwrap_or(0.0);
         for field in ["tokens_in", "tokens_out", "cache_read", "cache_write"] {
             if usage[field].is_null() && !self.unreported.contains(&field) {
                 self.unreported.push(field);
@@ -240,27 +266,21 @@ impl UsageBook {
             self.unreported.push("peak_prefix_tokens");
         }
         let address = Address { job: job.to_string(), step: step.to_string(), job_attempt, attempt, round, participant: participant.map(str::to_string), past: false, seal: 0 };
-        let cost = effective_cost(usage);
         self.unpriced.retain(|known| *known != address);
-        if cost.is_none() || usage["cost_incomplete"] == true {
+        if effective_cost(usage).is_none() || usage["cost_incomplete"] == true {
             self.unpriced.push(address.clone());
         }
-        let counters = Counters {
-            tokens_in: number("tokens_in"),
-            tokens_out: number("tokens_out"),
-            cache_read: number("cache_read"),
-            cache_write: number("cache_write"),
-            billable: (number("tokens_in") + number("tokens_out") + number("cache_write") + number("cache_read") * cache_read_weight + 0.5).floor(),
-            cost_micro_usd: cost.map_or(0.0, |(usd, _)| (usd * 1_000_000.0 + 0.5).floor()),
-            priced: u32::from(cost.is_some()),
-            from_reported: u32::from(cost.is_some_and(|(_, source)| source != "catalog")),
-            from_catalog: u32::from(cost.is_some_and(|(_, source)| source != "reported")),
-            wallclock_ms: number("wallclock_ms"),
-            backend: usage["backend"].as_str().unwrap_or_default().to_string(),
-            model: usage["model"].as_str().map(str::to_string),
-            peak: usage["peak_prefix_tokens"].as_f64(),
-        };
-        self.attempts.insert(address, counters);
+        self.attempts.insert(address, Counters::of(usage, cache_read_weight));
+    }
+
+    /// Перенести расход попытки, оборванной отменой в исходном прогоне.
+    pub fn carry(&mut self, job: &str, step: &str, usage: &Value, cache_read_weight: f64) {
+        for field in ["tokens_in", "tokens_out", "cache_read", "cache_write"] {
+            if usage[field].is_null() && !self.unreported.contains(&field) {
+                self.unreported.push(field);
+            }
+        }
+        self.carried.insert((job.to_string(), step.to_string()), Counters::of(usage, cache_read_weight));
     }
 
     /// Запечатать расход участника шага: его следующий вызов начинает номера попыток заново,
@@ -409,6 +429,13 @@ impl UsageBook {
         for (address, counters) in &self.attempts {
             jobs.entry(&address.job).or_default().entry(&address.step).or_default().push((address, counters));
         }
+        // Перенесённая попытка читается как первая попытка продолжившего шага; работа без своего расхода её не показывает.
+        let carried: Vec<(Address, &Counters)> = self.carried.iter().map(|((job, step), counters)| (Address { job: job.clone(), step: step.clone(), job_attempt: self.attempts.keys().filter(|address| address.job == *job).filter_map(|address| address.job_attempt).max(), attempt: 1, round: 0, participant: None, past: false, seal: CARRIED }, counters)).collect();
+        for (address, counters) in &carried {
+            if let Some(steps) = jobs.get_mut(address.job.as_str()) {
+                steps.entry(&address.step).or_default().push((address, counters));
+            }
+        }
         let summary = |counters: &Counters| {
             let mut entry = Map::new();
             entry.insert("billable_tokens".into(), json!(Num(counters.billable)));
@@ -422,6 +449,8 @@ impl UsageBook {
             let mut step_reports = Map::new();
             for (step, entries) in steps {
                 let mut step_total = Counters::default();
+                // В итог работы перенесённый расход не входит: его считал исходный прогон.
+                entries.iter().filter(|(address, _)| address.seal != CARRIED).for_each(|(_, counters)| job_total.add(counters));
                 let mut participants: IndexMap<&str, Counters> = IndexMap::new();
                 // Попытки с одним номером — итерации, проходы и повторные вызовы участника — складываются.
                 let mut merged: IndexMap<AttemptSlot, (Counters, bool)> = IndexMap::new();
@@ -473,7 +502,6 @@ impl UsageBook {
                 }
                 entry.insert("attempts".into(), Value::Array(attempts));
                 step_reports.insert(step.to_string(), Value::Object(entry));
-                job_total.add(&step_total);
             }
             let mut entry = summary(&job_total);
             entry.insert("steps".into(), Value::Object(step_reports));

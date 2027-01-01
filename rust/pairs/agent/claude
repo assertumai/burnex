@@ -32,9 +32,11 @@
 //   ВСТРЕЧА-ИМЯ-N — агент отвечает, только когда в доме отметились N агентов с этим именем встречи:
 //            идущие по одному не дождутся и отказывают;
 //   БЕЗ-СОСЕДЕЙ — агент отказывает, если застал другого такого же: вызовы обязаны идти по одному;
-//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить.
+//   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить; после возобновления не ждёт;
+//            со словом ПОТОК ждёт, выдав записи потока: у оборванной попытки есть расход;
+//   ПИШИ-файл — агент дописывает строку в файл рабочего каталога; НЕ-ПОМНЮ — продолжить сессию нельзя: код 1 без записей.
 // Продолженная сессия (`--resume`) сообщает цену с начала диалога.
-import { existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { panelAnswer } from './panel.js';
@@ -67,10 +69,15 @@ process.stdin.on('end', async () => {
     await sleep(200);
     unlinkSync(busy);
   }
-  if (prompt.includes('ГОТОВ-ЖДИ')) {
+  if (prompt.includes('НЕ-ПОМНЮ') && resumed) process.exit(1);
+  const written = /ПИШИ-(\S+)/.exec(prompt)?.[1];
+  if (written !== undefined) appendFileSync(written, 'строка агента\n');
+  const wait = async () => {
+    if (!prompt.includes('ГОТОВ-ЖДИ') || existsSync(join(process.env.HOME, 'second'))) return;
     writeFileSync(join(process.env.HOME, 'ready'), '');
     await sleep(30_000);
-  }
+  };
+  if (!prompt.includes('ПОТОК')) await wait();
   if (prompt.includes('ПОТОК')) {
     const usage = { input_tokens: 400, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
     const file = /ЧИТАЙ-(\S+)/.exec(prompt)?.[1];
@@ -137,5 +144,8 @@ process.stdin.on('end', async () => {
   const finish = () => process.stdout.write(`${JSON.stringify(result)}\n`, () => (prompt.includes('ПОСЛЕ') ? setTimeout(exit, 3000) : exit()));
   lines.pop();
   if (lines.length === 0) return finish();
-  process.stdout.write(`${lines.join('\n')}\n`, () => (prompt.includes('ДОЛГО') ? setTimeout(finish, 3000) : finish()));
+  await new Promise((done) => process.stdout.write(`${lines.join('\n')}\n`, done));
+  if (prompt.includes('ГОТОВ-ЖДИ')) await sleep(300).then(wait);
+  if (prompt.includes('ДОЛГО')) await sleep(3000);
+  finish();
 });

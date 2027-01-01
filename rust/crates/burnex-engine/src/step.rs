@@ -336,6 +336,14 @@ impl Engine<'_> {
         if run.canceled() {
             return Ok(StepDone { status: "unstarted", reason: None, cause: "canceled" });
         }
+        let continuing = match planned {
+            Some(Decision::Continue(previous)) => Some(previous),
+            _ => None,
+        };
+        let source = self.resume.map(|plan| plan.source_run_id.as_str()).unwrap_or_default();
+        if let (Some(previous), StepBody::Agent { agent, session, .. }) = (continuing, &step.body) {
+            self.continue_session(run, step_id, (agent, session), previous, source)?;
+        }
         let root = &run.cwd;
         let tree_before = trail.last.clone();
         // Отпечаток входов: объявленные входы работы, иначе файлы, прочитанные шагом в прошлом прогоне, иначе всё дерево.
@@ -403,9 +411,17 @@ impl Engine<'_> {
         for (key, value) in extra.iter().filter(|(key, _)| *key == "session") {
             record[*key] = value.clone();
         }
-        record["attempts"] = Value::Array(attempts);
+        // Оборванная попытка исходного прогона — первая в записи продолжившего шага.
+        let carried = continuing.and_then(|previous| previous["attempts"].as_array()?.last().cloned()).map(|mut attempt| {
+            attempt["carried_from"] = json!(source);
+            attempt
+        });
+        record["attempts"] = carried.into_iter().chain(attempts).collect();
         for (key, value) in extra.iter().filter(|(key, _)| *key != "session") {
             record[*key] = value.clone();
+        }
+        if continuing.is_some() {
+            record["continued_from"] = json!(source);
         }
         // Выходы, которые шаг добавил или сменил, записываются и в его запись.
         let policy = OutputPolicy { env_deny: self.pipeline.env_deny.clone(), secret_envs: self.pipeline.secrets.iter().map(|secret| secret.env.clone()).collect() };

@@ -361,7 +361,35 @@ pub(crate) fn session_alias(run: &crate::job::JobRun, agent: &str, session: &str
     }
 }
 
+/// Отметка: диалог уже получил контекст работы и выходы её предшественников.
+fn job_mark(run: &crate::job::JobRun, alias: &str) -> String {
+    format!("{alias}\0job:{}#{}", run.job.id, run.attempt.unwrap_or(0))
+}
+
 impl Engine<'_> {
+    /// Продолжить диалог шага, оборванный в исходном прогоне: контекст в нём уже есть, а расход и цена
+    /// сессии на конец оборванной попытки известны.
+    pub(crate) fn continue_session(&self, run: &crate::job::JobRun, step: &str, (agent, session): (&str, &str), previous: &Value, source: &str) -> Result<()> {
+        let id = previous["session"].as_str().unwrap_or_default();
+        let alias = session_alias(run, agent, session);
+        {
+            let mut state = self.state();
+            state.sessions.started.insert(alias.clone(), id.to_string());
+            state.context_sent.insert(job_mark(run, &alias));
+            state.context_sent.insert(alias);
+            state.interrupted.insert(format!("{}/{step}", run.job.id));
+        }
+        self.event(json!({ "kind": "session.continued", "job": run.job.id, "step": step, "session": id, "source": source }))?;
+        let Some(usage) = previous["attempts"].as_array().and_then(|attempts| attempts.last()?.get("usage")) else { return Ok(()) };
+        let weight = self.config.backends.get(usage["backend"].as_str().unwrap_or_default()).map_or(1.0, |config| config.cache_read_weight.0);
+        let mut state = self.state();
+        state.usage.carry(&run.job.id, step, usage, weight);
+        if let Some(cost) = usage["session_cost_usd"].as_f64() {
+            state.sessions.costs.insert(id.to_string(), cost);
+        }
+        Ok(())
+    }
+
     /// Забыть диалог: следующий вызов псевдонима начнёт его заново, с полным контекстом.
     pub(crate) fn forget_session(&self, alias: &str) {
         let mut state = self.state();
@@ -457,10 +485,14 @@ impl Engine<'_> {
             let first = self.state().context_sent.insert(alias.clone()) || !caps.sessions;
             // Контекст работы и выходы предшественников — один раз на работу внутри диалога:
             // вторая работа группы сессий приносит своё знание в уже начатый разговор.
-            let first_in_job = self.state().context_sent.insert(format!("{alias}\0job:{job_id}#{}", run.attempt.unwrap_or(0))) || !caps.sessions;
+            let first_in_job = self.state().context_sent.insert(job_mark(run, &alias)) || !caps.sessions;
             let limits = &self.config.context;
             // Заметку о провале прошлого прогона получает первый вызов агента в работе, названной планом.
-            let noted = if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
+            // Первый вызов продолженного диалога вместо неё узнаёт, что прошлый оборвали.
+            let interrupted = participant.is_none() && self.state().interrupted.remove(&format!("{job_id}/{step_id}"));
+            let noted = if interrupted {
+                Some(crate::note::INTERRUPTED.to_string())
+            } else if self.resume.is_some_and(|plan| plan.failure_note_job.as_ref() == Some(job_id)) { self.state().failure_note.take() } else { None };
             let own: Vec<ContextEntry> = iteration_note.iter().map(|(text, _)| text.clone()).chain(noted).map(|text| ContextEntry::Text { text }).chain(common.context.iter().cloned()).collect();
             // Контекст профиля — один раз на диалог, у каждого профиля свой.
             let profile_level = profile.as_ref().zip(profile_context.as_ref()).filter(|(name, _)| self.state().context_sent.insert(format!("{alias}\0profile:{name}")) || !caps.sessions);
@@ -593,7 +625,8 @@ impl Engine<'_> {
             };
             // Продолжение сессии не состоялось: следующая попытка начнёт диалог заново.
             if number == 1 && resume && matches!(ended, Ended::Exited(code) if code != Some(0)) && stream.init.is_none() {
-                self.state().sessions.started.remove(&alias);
+                self.forget_session(&alias);
+                self.state().context_sent.remove(&job_mark(run, &alias));
             }
             // Структура попытки: из итогового текста по схеме движка либо от бэкенда.
             let mut text_check = None;

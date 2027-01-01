@@ -265,6 +265,8 @@ pub(crate) struct State<'a> {
     pub reported_denials: HashSet<String>,
     /// Диалоги, уже получившие контекст пайплайна и работы.
     pub context_sent: HashSet<String>,
+    /// Шаги, чей продолженный диалог ещё не знает, что его оборвали: «работа/шаг».
+    pub interrupted: HashSet<String>,
     /// Выходы завершившихся работ: работа, путь артефакта, значение.
     pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
@@ -713,7 +715,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), restart_from: None, window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
+        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), interrupted: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), restart_from: None, window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
         trees: Mutex::new(RunTrees::default()),
         slots: slots::Slots::default(),
     };
