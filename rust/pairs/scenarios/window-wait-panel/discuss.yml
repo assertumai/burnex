@@ -1,0 +1,9 @@
+version: 1
+kind: discussion-strategy
+name: discuss
+rounds: 1
+participants:
+  - { id: alpha, agent: claude, focus: 'ДОЛЯ-РАЗ ПОСЛЕ. Доля окна перейдена один раз.' }
+  - { id: beta, agent: claude }
+author: { agent: claude }
+aggregator: { agent: claude }

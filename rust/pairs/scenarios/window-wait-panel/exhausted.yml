@@ -1,0 +1,7 @@
+version: 1
+kind: review-strategy
+name: exhausted
+reviewers:
+  - { id: alpha, agent: claude, focus: 'ЛИМИТ-ВСЕГДА. Окно не откроется.' }
+  - { id: beta, agent: claude }
+aggregator: { agent: claude }
