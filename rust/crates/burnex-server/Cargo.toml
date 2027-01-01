@@ -9,6 +9,7 @@ anyhow.workspace = true
 axum.workspace = true
 burnex-backlog = { path = "../burnex-backlog" }
 burnex-base = { version = "0.1.0", path = "../burnex-base" }
+burnex-canvas = { path = "../burnex-canvas" }
 burnex-document = { version = "0.1.0", path = "../burnex-document" }
 burnex-engine = { path = "../burnex-engine" }
 burnex-journal = { version = "0.1.0", path = "../burnex-journal" }

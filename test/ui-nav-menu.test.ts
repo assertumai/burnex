@@ -27,7 +27,7 @@ function menuOf(home: string): Record<string, string[]> {
 describe('ui-nav-menu: меню — содержимое routes.yml', () => {
   it('поставка раскладывает экраны по шести объявленным группам', () => {
     assert.deepEqual(menuOf(tempDir('nav-home-')), {
-      Work: ['screen-home', 'screen-runs', 'screen-pipelines', 'screen-schedule', 'screen-backlog', 'screen-scrum'],
+      Work: ['screen-home', 'screen-runs', 'screen-pipelines', 'screen-schedule', 'screen-backlog', 'screen-scrum', 'screen-canvas'],
       Review: ['screen-decisions', 'screen-proposals'],
       Agents: ['screen-agents', 'screen-review-strategies', 'screen-discussion-strategies'],
       Workspace: ['screen-projects', 'screen-packages', 'screen-secrets', 'screen-connections'],

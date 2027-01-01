@@ -415,6 +415,7 @@ dependencies = [
  "axum",
  "burnex-backlog",
  "burnex-base",
+ "burnex-canvas",
  "burnex-document",
  "burnex-engine",
  "burnex-journal",

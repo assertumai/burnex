@@ -2,6 +2,7 @@ import type { Context } from 'cordis';
 
 import agents from './agents';
 import backlog from './backlog';
+import canvas from './canvas';
 import cleanup from './cleanup';
 import connections from './connections';
 import decisions from './decisions';
@@ -42,6 +43,7 @@ export const BUILTIN_SCREENS: Readonly<Record<string, ScreenPlugin>> = {
   'screen-packages': packages,
   'screen-backlog': backlog,
   'screen-scrum': scrum,
+  'screen-canvas': canvas,
   'screen-usage': usage,
   'screen-cleanup': cleanup,
   'screen-agents': agents,

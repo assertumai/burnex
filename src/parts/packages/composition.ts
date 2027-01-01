@@ -298,6 +298,15 @@ export function shippedInactive(name: string, homeDir: string): string | undefin
   }
 }
 
+/** Экраны поставки, которые уходят вместе со своим встроенным пакетом. */
+const SCREEN_PACKAGES: Readonly<Record<string, string>> = { 'screen-canvas': 'canvas' };
+
+/** Работает ли экран поставки: его встроенный пакет не отключён. */
+export function screenWorks(id: string, homeDir: string): boolean {
+  const owner = SCREEN_PACKAGES[id];
+  return owner === undefined || shippedInactive(owner, homeDir) === undefined;
+}
+
 /** Прочитать состав. Состояние не читается — не работает ни один пакет: молча вернуть умолчания значило бы включить отключённое. */
 export function readComposition(projectRoot: string | undefined, homeDir: string): PackageComposition {
   let state: KernelState;

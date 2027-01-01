@@ -12,6 +12,7 @@ extern crate burnex_base;
 
 use std::sync::Arc;
 
+mod canvas;
 pub mod decide;
 pub mod events;
 mod files;
@@ -55,6 +56,8 @@ struct App {
     place: Option<schedule::Place>,
     /// Наблюдатель потока событий и его слушатели.
     events: Arc<events::Hub>,
+    /// Открытые на экранах доски холста.
+    canvas: Arc<canvas::Hub>,
 }
 
 impl App {
@@ -159,7 +162,7 @@ fn serves_without_pipelines(method: &Method, path: &str) -> bool {
         // Решение ждёт уже начатый прогон: он обязан завершиться.
         "/api/run/decision" | "/api/events" | "/api/projects" => true,
         "/api/routes" | "/api/screens" | "/api/dashboards" | "/api/packages" => method == Method::GET,
-        _ => path.starts_with("/api/kernel/") || path.starts_with("/api/packages/") || burnex_shellviews::assets::place_of(path) == burnex_shellviews::assets::Place::Page,
+        _ => path.starts_with("/api/kernel/") || path.starts_with("/api/canvas/") || path.starts_with("/api/packages/") || burnex_shellviews::assets::place_of(path) == burnex_shellviews::assets::Place::Page,
     }
 }
 
@@ -551,6 +554,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
         port,
         place,
         events: events::Hub::new(events::POLL),
+        canvas: Arc::default(),
     });
     let kernel_routes = Router::new()
         .route("/session", get(session))
@@ -565,6 +569,7 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
     let screens = shell::PATHS.iter().fold(Router::new(), |router, path| router.route(path, any(shell::screen)));
     Ok(screens
         .nest("/api/kernel", kernel_routes)
+        .nest("/api/canvas", canvas::routes(&app).layer(middleware::from_fn_with_state(app.clone(), guard_kernel)))
         .route("/api/packages/{*parts}", any(package_endpoint))
         .route("/api/events", any(events::stream))
         .route("/api/schedule", get(schedule_screen).fallback(forward_any))

@@ -14,6 +14,7 @@ import { row as routesRow } from './screens/routes/server.js';
 import { row as navigationRow } from './screens/navigation/server.js';
 import { row as runRow } from './screens/run/server.js';
 import { row as runsRow } from './screens/runs/server.js';
+import { row as canvasRow } from './screens/canvas/server.js';
 import { row as scrumRow } from './screens/scrum/server.js';
 import { row as scheduleRow } from './screens/schedule/server.js';
 import { row as projectsRow } from './screens/projects/server.js';
@@ -56,6 +57,7 @@ export const SCREEN_ROWS: readonly BuiltinRow[] = [
   packagesRow,
   backlogRow,
   scrumRow,
+  canvasRow,
   usageRow,
   cleanupRow,
   agentsRow,

@@ -386,6 +386,11 @@ pub(crate) fn build(roots: &Roots) -> Result<Built, Refusal> {
         let value = |key: &str| fields.get(key).map(|(value, _)| value);
         let nav = build_nav(fields);
 
+        // Экран отключённого пакета: ни адреса, ни пункта меню, даже если слой пользователя их правил.
+        if value("target").and_then(|target| target["screen"].as_str()).is_some_and(|screen| !crate::screens::works(roots, screen)) {
+            continue;
+        }
+
         if let Some((Value::Bool(false), source)) = fields.get("enabled") {
             let mut entry = Map::new();
             entry.insert("id".to_string(), json!(id));
@@ -468,6 +473,7 @@ pub fn routes_fingerprint(roots: &Roots) -> String {
     paths.extend(roots.project().map(|project| project_routes_path(&project)));
     paths.extend(index.packages.iter().filter(|entry| entry.manifest.is_ok() && !entry.shadowed).map(|entry| join(&[&entry.dir, ROUTES_FILE_NAME])));
     let mut parts: Vec<String> = paths.iter().map(|path| crate::stat_part(path)).collect();
+    parts.push(crate::stat_part(&crate::screens::kernel_state(roots).to_string_lossy()));
     parts.push(crate::packages::packages_fingerprint(&index));
     parts.join("|")
 }
