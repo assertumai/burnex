@@ -16,6 +16,9 @@ pub fn edit(source: &str, after: &Value) -> Result<String, String> {
     let edited = if before.is_null() {
         let gap = if source.is_empty() || source.ends_with('\n') { "" } else { "\n" };
         Some(format!("{source}{gap}{}", stringify(after, &[])))
+    } else if stringify(&before, &[]) == source {
+        // Файл в том виде, в каком его печатает сам Burnex: беречь нечего, порядок ключей — у правки.
+        Some(stringify(after, &[]))
     } else {
         let lines: Vec<String> = source.lines().map(str::to_string).collect();
         block(&lines, &before, after).map(|lines| lines.join("\n") + "\n")
@@ -241,7 +244,7 @@ fn rewritten(part: &Part, before: &Value, after: &Value) -> Option<Vec<String>> 
         opening.replace_range(dash..part.head, "-");
         return Some(lines);
     }
-    let inline = value.starts_with(['{', '[']) && (after.is_array() || after.is_object());
+    let inline = value.starts_with(['{', '[']) && is_filled(before) && (after.is_array() || after.is_object());
     let printed = match after {
         Value::String(text) if value.starts_with('"') => Value::String(text.clone()).to_string(),
         Value::String(text) if value.starts_with('\'') && !text.contains('\n') => format!("'{}'", text.replace('\'', "''")),

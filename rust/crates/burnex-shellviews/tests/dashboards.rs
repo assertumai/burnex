@@ -162,7 +162,7 @@ fn files_with_own_formatting_are_edited_in_place() {
     };
     let own = "# моя сетка\ncells:\n  # главное\n  - id: a\n    widget: w\n    at: { column: 0, row: 0, width: 1, height: 1 }\n";
     let moved = json!({ "id": "a", "widget": "w", "at": { "column": 2, "row": 0, "width": 1, "height": 1 } });
-    assert_eq!(save(own, json!([moved])), own.replace("column: 0", "column: 2"));
+    assert_eq!(save(own, json!([moved])), format!("{}grid:\n  columns: 12\n", own.replace("column: 0", "column: 2")));
     let both = save(own, json!([moved, cell("b", 4, 4)]));
     assert!(both.starts_with(&own.replace("column: 0", "column: 2")) && both.contains("\n  - id: b\n"), "{both}");
     assert!(save("cells: []\n", json!([cell("b", 4, 4)])).starts_with("cells:\n  - id: b\n"));

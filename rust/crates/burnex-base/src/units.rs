@@ -18,6 +18,10 @@ pub fn js_number(value: f64) -> String {
     }
     // Кратчайшая запись, читаемая обратно в то же число: значащие цифры и порядок.
     let shortest = format!("{:e}", value.abs());
+    // Из двух одинаково коротких записей JavaScript берёт ближнюю, на точной половине — чётную; Rust — верхнюю.
+    let places = shortest.split('e').next().unwrap_or_default().len().saturating_sub(2);
+    let nearest = format!("{:.places$e}", value.abs());
+    let shortest = if nearest.parse() == Ok(value.abs()) { nearest } else { shortest };
     let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let point = exponent.parse::<i32>().unwrap_or(0) + 1;
@@ -393,5 +397,18 @@ mod tests {
     fn columns_are_aligned_and_trailing_space_is_dropped() {
         let rows = vec![vec!["  а".to_string(), "успех".to_string(), String::new()], vec!["  длинная".to_string(), "отказ".to_string(), "причина".to_string()]];
         assert_eq!(format_columns(&rows), vec!["  а        успех", "  длинная  отказ  причина"]);
+    }
+}
+
+#[cfg(test)]
+mod js_number_tests {
+    use super::js_number;
+
+    #[test]
+    fn a_tie_goes_to_the_even_digit() {
+        assert_eq!(js_number(1_798_820_551_294.0 + 0.406_25), "1798820551294.4062");
+        assert_eq!(js_number(5e-324), "5e-324");
+        assert_eq!(js_number(0.1), "0.1");
+        assert_eq!(js_number(100.0), "100");
     }
 }
