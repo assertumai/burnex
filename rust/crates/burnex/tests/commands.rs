@@ -209,16 +209,22 @@ fn a_pipeline_is_named_by_path_by_shipped_name_and_by_package_address() {
     // Адрес ложится в манифест, а возобновление находит слои проекта по нему.
     let manifest = |run: &Path| -> Value { serde_json::from_str(&fs::read_to_string(run.join("run.json")).unwrap()).unwrap() };
     assert_eq!(bed.node(&["run", "tools:build"]).0, Some(0));
+    let by_node = bed.runs();
     assert_eq!(bed.rust(&["run", "tools:build"]).0, Some(0));
-    assert_eq!(bed.rust(&["resume"]).0, Some(0));
+    // Прогон называется явно: два начатых в одну секунду по имени не упорядочены.
+    let run = bed.runs().into_iter().find(|run| !by_node.contains(run)).unwrap();
+    let (code, stdout, stderr) = bed.rust(&["resume", &run.file_name().unwrap().to_string_lossy()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
     let runs = bed.runs();
     assert_eq!(runs.len(), 3);
+    let resumed = runs.iter().find(|known| **known != run && !by_node.contains(known)).unwrap();
+    let (node, rust, resumed) = (manifest(&by_node[0]), manifest(&run), manifest(resumed));
     for key in ["pipeline_file", "pipeline_address", "project_root", "lock_hash"] {
         // Хеш замка у исполнителей свой.
-        let (node, rust, resumed) = (&manifest(&runs[0])[key], &manifest(&runs[1])[key], &manifest(&runs[2])[key]);
+        let (node, rust, resumed) = (&node[key], &rust[key], &resumed[key]);
         assert!(rust == resumed && (key == "lock_hash" || node == rust), "{key}: {node} {rust} {resumed}");
     }
-    assert_eq!(manifest(&runs[1])["pipeline_address"], "tools:build");
+    assert_eq!(rust["pipeline_address"], "tools:build");
 }
 
 #[test]
@@ -725,34 +731,34 @@ fn a_shadow_run_stays_shadow_when_continued() {
         command.current_dir(bed.project()).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", bed.home()).env("BURNEX_NODE_BIN", repo().join("dist/src/bin.js"));
         command
     };
-    let decide = |known: usize, words: &[&str]| {
+    // Ждёт решения только живой прогон: остальные отказывают, и порядок их имён не важен.
+    let decide = |led: &mut std::process::Child, words: &[&str]| {
         for _ in 0..600 {
-            if let Some(run) = bed.runs().get(known) {
-                let id = run.file_name().unwrap().to_string_lossy().into_owned();
-                if binary().args(["decide", &id]).args(words).output().unwrap().status.success() {
-                    return;
+            for run in bed.runs() {
+                if binary().args(["decide", &run.file_name().unwrap().to_string_lossy()]).args(words).output().unwrap().status.success() {
+                    return true;
                 }
+            }
+            if led.try_wait().unwrap().is_some() {
+                return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         panic!("решения так и не спросили: {:?}", bed.runs());
     };
     let mut led = binary().args(["run", "--shadow"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-    decide(0, &["again", "--from", "only/first"]);
-    decide(1, &["ok"]);
+    assert!(decide(&mut led, &["again", "--from", "only/first"]));
+    let first = bed.runs();
+    while bed.runs().len() == first.len() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(decide(&mut led, &["ok"]));
     assert_eq!(led.wait().unwrap().code(), Some(1));
     bed.write("project/ready", "");
-    let mut resumed = binary().args(["resume", "latest"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let second = bed.runs().into_iter().find(|run| !first.contains(run)).unwrap();
+    let mut resumed = binary().args(["resume", &second.file_name().unwrap().to_string_lossy()]).stdout(std::process::Stdio::null()).spawn().unwrap();
     // Решение прошлого прогона могло перенестись: тогда спрашивать не о чем.
-    for _ in 0..600 {
-        if resumed.try_wait().unwrap().is_some() {
-            break;
-        }
-        if let Some(run) = bed.runs().get(2) {
-            binary().args(["decide", &run.file_name().unwrap().to_string_lossy(), "ok"]).output().unwrap();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    decide(&mut resumed, &["ok"]);
     assert_eq!(resumed.wait().unwrap().code(), Some(0));
     assert_eq!(bed.runs().len(), 3);
     for run in bed.runs() {
