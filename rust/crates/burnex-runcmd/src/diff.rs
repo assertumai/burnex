@@ -7,12 +7,15 @@ use std::fs;
 use std::path::Path;
 
 use burnex_document::lock::read_lock;
-use burnex_journal::{RunManifest, RunManifestAnchorKind, RunPaths, RunStatus, StepRecord, find_step_dir};
+use burnex_journal::{RunManifest, RunManifestAnchorKind, RunPaths, RunStatus, StepRecord, find_step_dir, read_manifest, read_status};
+use burnex_lanes::composite::{canonical_nested, split_composite};
+use burnex_lanes::tree::is_worktree;
 use indexmap::IndexMap;
 
-use crate::args::Parsed;
-use crate::git::{git, is_worktree};
-use crate::{Call, Halt, Outcome, Output, Refusal, manifest_of, status_of};
+use burnex_base::Fault;
+use burnex_base::cli::Args;
+use crate::git::git;
+use crate::{Call, Outcome, Output, Place};
 
 fn kind_name(kind: RunManifestAnchorKind) -> &'static str {
     match kind {
@@ -55,7 +58,7 @@ struct Loaded {
 }
 
 fn load(paths: RunPaths) -> Outcome<Loaded> {
-    let (manifest, status) = (manifest_of(&paths)?, status_of(&paths)?);
+    let (manifest, status) = (read_manifest(&paths)?, read_status(&paths)?);
     let lock = read_lock(&paths.dir.join("pipeline.lock.yml").to_string_lossy());
     let layout = lock.readable.then(|| lock.jobs.into_iter().map(|job| (job.id, job.session_group)).collect());
     Ok(Loaded { paths, manifest, status, layout })
@@ -133,22 +136,51 @@ struct Trees<'a> {
     recorded: Option<&'static str>,
     incomparable: Option<String>,
     stores: [std::path::PathBuf; 2],
+    /// Объявленный состав вложенных репозиториев.
+    nested: &'a [String],
+}
+
+/// Изменённые пути между двумя деревьями репозитория `dir`.
+fn tree_paths(dir: &Path, from: &str, to: &str) -> Outcome<Vec<String>> {
+    if !is_worktree(dir) {
+        return Err(Fault::new(format!("Каталог {} не является рабочим деревом git", dir.display())).hint("Состояние такого каталога фиксируется хеш-манифестом, а не git").into());
+    }
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let output = git(dir, &["diff-tree", "-r", "--name-only", "--no-commit-id", from, to])?;
+    Ok(output.split('\n').filter(|line| !line.is_empty()).map(str::to_string).collect())
+}
+
+fn sort_like_js(paths: &mut [String]) {
+    paths.sort_by_cached_key(|path| path.encode_utf16().collect::<Vec<u16>>());
 }
 
 impl Trees<'_> {
-    fn changed_paths(&self, from: &str, to: &str) -> Outcome<Vec<String>> {
+    /// Изменённые пути; `Err` внутри — почему состояния несравнимы.
+    fn changed_paths(&self, from: &str, to: &str) -> Outcome<Result<Vec<String>, String>> {
         if self.today == "git" {
-            // Отказ git здесь движок показывает сырой ошибкой — пусть он её и покажет.
-            let output = git(self.cwd, &["diff-tree", "-r", "--name-only", "--no-commit-id", from, to]).map_err(|_| Halt::Delegate)?;
-            return Ok(output.split('\n').filter(|line| !line.is_empty()).map(str::to_string).collect());
+            return Ok(Ok(tree_paths(self.cwd, from, to)?));
+        }
+        if self.today == "composite" {
+            let ((from_root, from_parts), (to_root, to_parts)) = match split_composite(from, self.nested).and_then(|from| Ok((from, split_composite(to, self.nested)?))) {
+                Ok(pair) => pair,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let mut paths = tree_paths(self.cwd, from_root, to_root)?;
+            for (repo, (from, to)) in canonical_nested(self.nested).iter().zip(from_parts.into_iter().zip(to_parts)) {
+                paths.extend(tree_paths(&self.cwd.join(repo), from, to)?.into_iter().map(|path| format!("{repo}/{path}")));
+            }
+            sort_like_js(&mut paths);
+            return Ok(Ok(paths));
         }
         let read = |id: &str| self.stores.iter().find_map(|store| fs::read(store.join(format!("{id}.manifest"))).ok()).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        let (Some(before), Some(after)) = (read(from), read(to)) else { return Err(Halt::Delegate) };
+        let (Some(before), Some(after)) = (read(from), read(to)) else { return Ok(Err("тело манифеста недоступно".to_string())) };
         let (left, right) = (manifest_entries(&before), manifest_entries(&after));
         let mut paths: Vec<String> = left.iter().filter(|(path, entry)| right.get(*path) != Some(entry)).map(|(path, _)| path.to_string()).collect();
         paths.extend(right.keys().filter(|path| !left.contains_key(*path)).map(|path| path.to_string()));
-        paths.sort_by_cached_key(|path| path.encode_utf16().collect::<Vec<u16>>());
-        Ok(paths)
+        sort_like_js(&mut paths);
+        Ok(Ok(paths))
     }
 
     fn compare(&self, left: &StepRecord, right: &StepRecord) -> Outcome<SourceDiff> {
@@ -166,13 +198,10 @@ impl Trees<'_> {
         if self.recorded.is_none() {
             return Ok(SourceDiff::note(SOURCE, "сравнение деревьев недоступно".to_string()));
         }
-        if self.today == "manifest" {
-            let present = |id: &str| self.stores.iter().any(|store| store.join(format!("{id}.manifest")).exists());
-            if !present(from) || !present(to) {
-                return Ok(SourceDiff::note(SOURCE, "тело манифеста недоступно".to_string()));
-            }
-        }
-        Ok(SourceDiff::lines(SOURCE, self.changed_paths(from, to)?.into_iter().map(|path| format!("  {path}")).collect()))
+        Ok(match self.changed_paths(from, to)? {
+            Ok(paths) => SourceDiff::lines(SOURCE, paths.into_iter().map(|path| format!("  {path}")).collect()),
+            Err(reason) => SourceDiff::note(SOURCE, reason),
+        })
     }
 }
 
@@ -209,22 +238,18 @@ fn tail(run_id: &str) -> String {
     String::from_utf16_lossy(&units[units.len().saturating_sub(6)..])
 }
 
-pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
+pub(crate) fn run(args: &Args, call: &Call, place: &Place, output: &mut Output) -> Outcome<i32> {
     let (Some(first), Some(second)) = (args.positional(0), args.positional(1)) else {
-        return Err(Refusal::new("Нужно указать два прогона").hint("burnex diff <run-a> <run-b>").into());
+        return Err(Fault::new("Нужно указать два прогона").hint("burnex diff <run-a> <run-b>").into());
     };
-    let place = call.place()?;
     let (a, b) = (place.run(Some(first))?, place.run(Some(second))?);
-    // Составной якорь сегодняшнего дерева ведёт движок.
-    if !place.nested_repos().is_empty() {
-        return Err(Halt::Delegate);
-    }
-    let today = if is_worktree(call.cwd) { "git" } else { "manifest" };
+    let nested_repos = place.nested_repos();
+    let today = if !nested_repos.is_empty() { "composite" } else if is_worktree(call.cwd) { "git" } else { "manifest" };
     let stores = [a.dir.join("anchors/manifests"), b.dir.join("anchors/manifests")];
     let (a, b) = (load(a)?, load(b)?);
 
     if a.manifest.project_root != b.manifest.project_root {
-        return Err(Refusal::new("Прогоны относятся к разным проектам и несравнимы").hint(format!("{}\n{}", a.manifest.project_root, b.manifest.project_root)).into());
+        return Err(Fault::new("Прогоны относятся к разным проектам и несравнимы").hint(format!("{}\n{}", a.manifest.project_root, b.manifest.project_root)).into());
     }
 
     let mut notes = Vec::new();
@@ -246,7 +271,7 @@ pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i3
         recorded.filter(|recorded| *recorded != today).map(|recorded| format!("состояния деревьев сняты способом {recorded}, а сегодняшнее дерево фиксируется способом {today} — деревья несравнимы"))
     };
     notes.extend(incomparable.clone());
-    let trees = Trees { cwd: call.cwd, today, recorded, incomparable, stores };
+    let trees = Trees { cwd: call.cwd, today, recorded, incomparable, stores, nested: nested_repos };
 
     // Порядок вывода повторяет порядок исполнения: шаги первого прогона, затем новые шаги второго.
     let mut addresses: Vec<(&str, &str)> = Vec::new();

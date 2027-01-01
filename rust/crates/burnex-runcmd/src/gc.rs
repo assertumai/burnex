@@ -2,22 +2,25 @@
 //! `run.json`, `status.json` и `usage.json`. Перенос `commands/gc.ts` и уборки
 //! из `run/cleanup.ts` (`cleanupRun`).
 //!
-//! Отчёт без ключей и цель `--stats` читают и пишут хранилище расхода
-//! (`usage.sqlite`) — их ведёт движок.
+//! Отчёт без ключей и цель `--stats` работают с хранилищем расхода (`usage.sqlite`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use burnex_base::units::{Amount, format_bytes, parse_duration};
+use burnex_base::units::{Amount, format_bytes, format_columns, parse_duration};
 use burnex_document::paths::{relative, resolve};
 use burnex_journal::clock::{iso, now_ms, parse_iso};
 use burnex_journal::alive::is_run_alive;
-use burnex_journal::{Run, RunPaths, list_runs, project_key, short_run_id};
+use burnex_journal::{Run, RunPaths, UsageRecord, list_runs, project_key, read_manifest, read_status, short_run_id};
+use burnex_lanes::lanes::status_word;
+use burnex_views::ledger::{backfill_usage_store, open_usage_store, remove_usage_records};
+use burnex_views::select::is_failure;
 use indexmap::IndexMap;
 
-use crate::args::Parsed;
+use burnex_base::Fault;
+use burnex_base::cli::Args;
 use crate::git::git;
-use crate::{Call, Halt, Outcome, Output, Refusal, manifest_of, status_of};
+use crate::{Outcome, Output, Place};
 
 /// Размер каталога в байтах; ссылки не считаются, отсутствующий путь — 0.
 fn dir_size(path: &Path) -> u64 {
@@ -40,6 +43,8 @@ fn dir_size(path: &Path) -> u64 {
 struct Candidate {
     run_id: String,
     paths: RunPaths,
+    /// Момент завершения, у незавершённого — запуска.
+    ended_at: String,
     /// Возраст в мс; `None` — момент прогона не разбирается.
     age_ms: Option<i64>,
     size: u64,
@@ -52,8 +57,8 @@ fn dir_time(path: &Path, now: i64) -> String {
 }
 
 fn candidate(paths: RunPaths, run_id: &str, now: i64) -> Candidate {
-    let moment = manifest_of(&paths).ok().map(|manifest| manifest.finished_at.unwrap_or(manifest.started_at)).unwrap_or_else(|| dir_time(&paths.dir, now));
-    Candidate { run_id: run_id.to_string(), age_ms: parse_iso(&moment).map(|at| (now - at).max(0)), size: dir_size(&paths.dir), paths }
+    let moment = read_manifest(&paths).ok().map(|manifest| manifest.finished_at.unwrap_or(manifest.started_at)).unwrap_or_else(|| dir_time(&paths.dir, now));
+    Candidate { run_id: run_id.to_string(), age_ms: parse_iso(&moment).map(|at| (now - at).max(0)), size: dir_size(&paths.dir), ended_at: moment, paths }
 }
 
 fn inside(path: &str, dir: &str) -> bool {
@@ -65,7 +70,7 @@ fn inside(path: &str, dir: &str) -> bool {
 fn adopted_directories(runs_root: &Path, key: &str, run_id: &str) -> IndexMap<String, String> {
     let mut adoptions = Vec::new();
     for other in list_runs(runs_root, key) {
-        let Ok(status) = status_of(&RunPaths::new(runs_root, key, &other)) else { continue };
+        let Ok(status) = read_status(&RunPaths::new(runs_root, key, &other)) else { continue };
         for workspace in status.jobs.into_iter().filter_map(|job| job.workspace) {
             if let Some(from) = workspace.adopted_from {
                 adoptions.push((other.clone(), workspace.path, from));
@@ -157,8 +162,8 @@ fn remove_worktree(repo_dir: &str, path: &str, run_dir: &str) -> Result<(), Stri
 
 /// Рабочие деревья, заведённые прогоном: части раньше корня, по записи на путь.
 fn run_worktrees(paths: &RunPaths, runs_root: &Path, key: &str) -> Vec<(String, String, String)> {
-    let project_root = manifest_of(paths).ok().map(|manifest| manifest.project_root);
-    let jobs = status_of(paths).map(|status| status.jobs).unwrap_or_default();
+    let project_root = read_manifest(paths).ok().map(|manifest| manifest.project_root);
+    let jobs = read_status(paths).map(|status| status.jobs).unwrap_or_default();
     let own = paths.dir.to_string_lossy().into_owned();
     let mut by_path: IndexMap<String, (String, String)> = IndexMap::new();
     for workspace in jobs.into_iter().filter_map(|job| job.workspace).filter(|workspace| workspace.mode == "worktree") {
@@ -206,24 +211,100 @@ fn cleanup_run(paths: &RunPaths, runs_root: &Path, key: &str, run_id: &str) -> O
     Ok(Cleanup { unresolved, preserved })
 }
 
-pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
-    let place = call.place()?;
-    let stats = args.on("stats");
-    if !stats && (args.on("failed") || args.text("project").is_some()) {
-        return Err(Refusal::new("--failed и --project снимают записи хранилища расхода и действуют только вместе с --stats")
+const HINT_REMOVE_FILES: &str = "удаление файлов: burnex gc --older-than <длительность>, например 30d";
+const HINT_REMOVE_STATS: &str = "снятие записей: burnex gc --stats --older-than <срок> | --stats --failed | --stats --project <ключ> (весь проект)";
+
+fn corrupted_note(corrupted: usize) -> String {
+    if corrupted > 0 { format!(", испорченных строк: {corrupted}") } else { String::new() }
+}
+
+/// Хранилище с дописанными прогонами диска.
+fn usage_store(runs_root: &Path) -> Outcome<(Vec<UsageRecord>, usize)> {
+    backfill_usage_store(runs_root).map_err(anyhow::Error::msg)?;
+    let (records, corrupted) = open_usage_store(runs_root).map_err(anyhow::Error::msg)?;
+    Ok((records.into_values().collect(), corrupted))
+}
+
+/// Цель «записи хранилища расхода»: файлов прогонов вызов не касается. Область — проект
+/// каталога запуска либо названный `--project`; названный — сам признак отбора.
+fn stats(args: &Args, place: &Place, output: &mut Output) -> Outcome<i32> {
+    let (mut records, corrupted) = usage_store(&place.runs_root)?;
+    let project = args.text("project").map_or_else(|| project_key(&place.project_root), str::to_string);
+    let threshold = args.text("older-than").map(|text| parse_duration(Amount::Text(text), Some("--older-than"))).transpose()?;
+    let failed = args.on("failed");
+    records.retain(|record| record.project.key == project);
+
+    if !failed && threshold.is_none() && args.text("project").is_none() {
+        if records.is_empty() {
+            output.out("записей хранилища расхода ещё нет, снимать нечего");
+            return Ok(0);
+        }
+        let rows: Vec<Vec<String>> = records.iter().map(|record| vec![format!("  {project}/{}", short_run_id(&record.run_id)), moment_of(record).to_string(), status_word(record.status).to_string()]).collect();
+        format_columns(&rows).into_iter().for_each(|line| output.out(line));
+        output.out(format!("записей: {}{}", records.len(), corrupted_note(corrupted)));
+        output.out(HINT_REMOVE_STATS);
+        return Ok(0);
+    }
+
+    let now = now_ms();
+    records.retain(|record| {
+        let age = parse_iso(moment_of(record)).map(|at| (now - at).max(0) as f64);
+        (!failed || is_failure(&record.status)) && threshold.is_none_or(|threshold| age.is_some_and(|age| age >= threshold))
+    });
+    if records.is_empty() {
+        output.out("нет записей, подходящих под признак отбора");
+        return Ok(0);
+    }
+    let addresses: Vec<String> = records.iter().map(|record| format!("{project}/{}", record.run_id)).collect();
+    let removed = remove_usage_records(&place.runs_root, &addresses).map_err(anyhow::Error::msg)?;
+    addresses.iter().for_each(|address| output.out(format!("снята запись: {address}")));
+    output.out(format!("снято записей: {removed}"));
+    Ok(0)
+}
+
+fn moment_of(record: &UsageRecord) -> &str {
+    record.finished_at.as_deref().unwrap_or(&record.started_at)
+}
+
+/// Отчёт без ключей: что лежит на диске и в хранилище расхода.
+fn report(candidates: &[Candidate], key: &str, place: &Place, output: &mut Output) -> Outcome<i32> {
+    let (records, corrupted) = usage_store(&place.runs_root)?;
+    let count = records.iter().filter(|record| record.project.key == key).count();
+    if candidates.is_empty() && count == 0 {
+        output.out("прогонов ещё не было, убирать нечего");
+        return Ok(0);
+    }
+    if candidates.is_empty() {
+        output.out("каталогов прогонов нет");
+    } else {
+        let rows: Vec<Vec<String>> = candidates.iter().map(|candidate| vec![format!("  {}", short_run_id(&candidate.run_id)), candidate.ended_at.clone(), format_bytes(candidate.size as f64)]).collect();
+        format_columns(&rows).into_iter().for_each(|line| output.out(line));
+        output.out(format!("итого: {}, прогонов {}", format_bytes(candidates.iter().map(|candidate| candidate.size).sum::<u64>() as f64), candidates.len()));
+    }
+    output.out(format!("записей хранилища расхода: {count}{}", corrupted_note(corrupted)));
+    output.out(HINT_REMOVE_FILES);
+    output.out(HINT_REMOVE_STATS);
+    Ok(0)
+}
+
+pub(crate) fn run(args: &Args, place: &Place, output: &mut Output) -> Outcome<i32> {
+    if args.on("stats") {
+        return stats(args, place, output);
+    }
+    if args.on("failed") || args.text("project").is_some() {
+        return Err(Fault::new("--failed и --project снимают записи хранилища расхода и действуют только вместе с --stats")
             .hint("За один вызов gc снимает либо файлы (--older-than), либо записи (--stats) — не то и другое сразу")
             .into());
     }
-    let Some(older_than) = args.text("older-than").filter(|_| !stats) else { return Err(Halt::Delegate) };
-
     let key = project_key(&place.project_root);
     let now = now_ms();
     let candidates: Vec<Candidate> = list_runs(&place.runs_root, &key).iter().map(|run_id| candidate(RunPaths::new(&place.runs_root, &key, run_id), run_id, now)).collect();
+    let Some(older_than) = args.text("older-than") else { return report(&candidates, &key, place, output) };
     if candidates.is_empty() {
         output.out("прогонов ещё не было, убирать нечего");
         return Ok(0);
     }
-    let threshold = parse_duration(Amount::Text(older_than), Some("--older-than")).map_err(Refusal::from)?;
+    let threshold = parse_duration(Amount::Text(older_than), Some("--older-than"))?;
     let selected: Vec<&Candidate> = candidates.iter().filter(|candidate| candidate.age_ms.is_some_and(|age| age as f64 >= threshold)).collect();
     if selected.is_empty() {
         output.out("нет прогонов старше указанного порога");

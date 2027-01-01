@@ -354,7 +354,10 @@ dependencies = [
  "burnex-base",
  "burnex-document",
  "burnex-journal",
+ "burnex-lanes",
+ "burnex-views",
  "indexmap",
+ "rusqlite",
  "serde_json",
  "tempfile",
 ]

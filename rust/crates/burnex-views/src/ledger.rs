@@ -12,8 +12,8 @@ use burnex_journal::UsageRecord;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
-use crate::reader::{Paths, is_run_alive, read_manifest_soft, read_status_soft, read_usage_soft};
-use crate::store::usage_record;
+use crate::reader::{Paths, is_run_alive, list_projects, list_runs, read_manifest_soft, read_status_soft, read_usage_soft};
+use crate::store::{Records, read_usage_store, usage_record};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -240,4 +240,48 @@ pub fn ensure_usage_record(runs_root: &Path, key: &str, run_id: &str) -> Outcome
     let (Some(manifest), Some(status), Some(report)) = (read_manifest_soft(&paths).data, read_status_soft(&paths).data, read_usage_soft(&paths).data) else { return Ok(false) };
     append_usage_record(runs_root, &usage_record(key, &manifest, &status, &report))?;
     Ok(true)
+}
+
+/// Записи хранилища вместе с переносом прежнего файла и число испорченных строк. Корень,
+/// в который нельзя писать, читается как есть.
+pub fn open_usage_store(runs_root: &Path) -> Outcome<(Records, usize)> {
+    if !store_exists(runs_root) {
+        return Ok((Records::new(), 0));
+    }
+    let opened = with_database(runs_root, |db| {
+        let imported: Option<i64> = db.query_row("SELECT corrupted + torn FROM usage_legacy_import WHERE id = 1", [], |row| row.get(0)).optional().map_err(failure)?;
+        let mut corrupted = imported.unwrap_or(0) as usize;
+        let mut records = Records::new();
+        let mut statement = db.prepare("SELECT record FROM usage_records WHERE record IS NOT NULL").map_err(failure)?;
+        for text in statement.query_map([], |row| row.get::<_, String>(0)).map_err(failure)? {
+            match serde_json::from_str::<UsageRecord>(&text.map_err(failure)?) {
+                Ok(record) => drop(records.insert(address_of(&record), record)),
+                Err(_) => corrupted += 1,
+            }
+        }
+        Ok((records, corrupted))
+    });
+    let read_only = |reason: &String| ["readonly database", "Permission denied", "Read-only file system"].iter().any(|sign| reason.contains(sign));
+    match opened {
+        Err(reason) if read_only(&reason) => {
+            let legacy = fs::read_to_string(runs_root.join("usage.ndjson")).unwrap_or_default();
+            let corrupted = legacy.split('\n').filter(|line| !line.trim().is_empty() && serde_json::from_str::<UsageRecord>(line).is_err()).count();
+            Ok((read_usage_store(runs_root)?, corrupted))
+        }
+        opened => opened,
+    }
+}
+
+/// Дописать в хранилище прогоны всех проектов, которых в нём ещё нет. Первый же отказ
+/// записи обход прекращает: причина у всех записей одна, а чтению он не мешает.
+pub fn backfill_usage_store(runs_root: &Path) -> Outcome<()> {
+    let (known, _) = open_usage_store(runs_root)?;
+    for (key, _) in list_projects(runs_root) {
+        for run_id in list_runs(runs_root, &key) {
+            if !known.contains_key(&format!("{key}/{run_id}")) && ensure_usage_record(runs_root, &key, &run_id).is_err() {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }

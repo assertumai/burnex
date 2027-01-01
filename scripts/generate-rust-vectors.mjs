@@ -57,6 +57,7 @@ import { packagedWrapperNames } from '../dist/src/parts/pipeline/domain/package-
 import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
 
+import { renderDesignHtml } from '../dist/src/parts/pipeline/render/designDoc.js';
 import { COMMAND_ROWS } from '../dist/src/parts/cli/rows.js';
 import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
@@ -1668,11 +1669,17 @@ mkdirSync(fileURLToPath(new URL('../rust/crates/burnex-base/schemas/', import.me
 files['../crates/burnex-base/schemas/commands.json'] = Object.fromEntries(
   COMMAND_ROWS.map(({ command }) => [command.name, { description: command.spec.description, positional: command.spec.positional ?? [], flags: command.spec.flags ?? {} }]),
 );
+// Сценарий страницы с диаграммами: второй тег `script` страницы, где бандл Mermaid пуст.
+{
+  const diagram = { id: 'G', title: '', kind: 'mermaid', source: '', decisions: [] };
+  const page = renderDesignHtml({ title: '', summary: '', decisions: [], diagrams: [diagram], risks: [], open_questions: [] }, '');
+  files['../crates/burnex-runcmd/src/mermaid-boot.js'] = page.split('<script></script><script>')[1].split('</script>')[0];
+}
 
 let stale = false;
 for (const [name, content] of Object.entries(files)) {
   const path = fileURLToPath(new URL(`../rust/vectors/${name}`, import.meta.url));
-  const text = `${JSON.stringify(content, null, 1)}\n`;
+  const text = typeof content === 'string' ? content : `${JSON.stringify(content, null, 1)}\n`;
   if (process.argv.includes('--check')) {
     let current;
     try {

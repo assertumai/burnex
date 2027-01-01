@@ -1,26 +1,24 @@
 //! `burnex render design <файл> --format html|openspec [--out <путь>]` — проектный
 //! документ `burnex:design-doc` в офлайн-HTML или OpenSpec `design.md`.
 //! Перенос `commands/render.ts` и `render/designDoc.ts`.
-//!
-//! Движку остаются: HTML документа с диаграммами (в страницу встраиваются бандл
-//! Mermaid и код починки подписей из сборки движка) и документ, не прошедший
-//! схему или разбор JSON (текст отказа принадлежит ajv и V8).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use burnex_document::ajv;
 use burnex_document::paths::{dirname, resolve};
 use burnex_journal::atomic_write;
+use burnex_views::feeds::design_doc_defect;
 use serde_json::Value;
 
-use crate::args::Parsed;
-use crate::{Call, Halt, Outcome, Output, Refusal};
+use burnex_base::{Fault, io_message, parse_json};
+use burnex_base::cli::Args;
+use crate::decide::engine_root;
+use crate::{Call, Outcome, Output};
 
 const FORMATS: [&str; 2] = ["html", "openspec"];
 
-/// Поля, которые дописывает движок поверх тела документа; схема их не знает.
-const ENGINE_FIELDS: [&str; 3] = ["agreed", "unresolved", "changed_by_aggregator"];
+/// Сценарий страницы с диаграммами — выгружен из сборки TypeScript (`npm run vectors:rust`).
+const MERMAID_BOOT: &str = include_str!("mermaid-boot.js");
 
 const STYLE: &str = r#"
 :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6b6b70; --bg: #ffffff; --panel: #f5f5f7; --line: #dcdce0; --accent: #2f5bd3; --warn-bg: #fff4e0; --warn-fg: #7a4b00; --mark-bg: #eef2ff; }
@@ -119,13 +117,38 @@ fn decision_html(decision: &Value, document: &Value) -> String {
     )
 }
 
-/// Страница документа без диаграмм: скриптов в ней нет.
-fn render_html(document: &Value) -> String {
+fn diagram_html(diagram: &Value) -> String {
+    let refs: Vec<String> = words(diagram, "decisions").iter().map(|id| format!("<a href=\"#{}\">{}</a>", anchor(id), escape_html(id))).collect();
+    let refs = if refs.is_empty() { String::new() } else { format!("<p class=\"refs\">Точки решения: {}</p>", refs.join(", ")) };
+    let id = text(diagram, "id");
+    format!("<section class=\"diagram\" id=\"{}\"><h3>{}. {}</h3>{refs}<pre class=\"mermaid\">{}</pre></section>", anchor(id), escape_html(id), escape_html(text(diagram, "title")), escape_html(text(diagram, "source")))
+}
+
+/// Бандл Mermaid внутри тега `script`: закрывающий тег в его тексте экранируется.
+fn embedded(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    while let Some(at) = rest.find("</") {
+        let (before, tag) = rest.split_at(at);
+        out.push_str(before);
+        out.push_str(if tag.get(2..8).is_some_and(|name| name.eq_ignore_ascii_case("script")) { "<\\/" } else { "</" });
+        rest = &tag[2..];
+    }
+    out + rest
+}
+
+/// Страница документа; `mermaid` — бандл, нужный документу с диаграммами: без них скриптов нет.
+fn render_html(document: &Value, mermaid: &str) -> String {
     let notes: String = [(not_agreed_note(document), ""), (changed_note(document), " changed")].into_iter().filter_map(|(note, class)| Some(format!("<p class=\"note{class}\">{}</p>", escape_html(&note?)))).collect();
     let mut sections = vec![
         format!("<h2>Context</h2><p>{}</p>", escape_html(text(document, "summary"))),
         format!("<h2>Decisions</h2>{}", items(document, "decisions").iter().map(|decision| decision_html(decision, document)).collect::<String>()),
     ];
+    let diagrams = items(document, "diagrams");
+    if !diagrams.is_empty() {
+        sections.push(format!("<h2>Diagrams</h2>{}", diagrams.iter().map(diagram_html).collect::<String>()));
+    }
+    let scripts = if diagrams.is_empty() { String::new() } else { format!("<script>{}</script><script>{MERMAID_BOOT}</script>", embedded(mermaid)) };
     let risks: String = items(document, "risks").iter().map(|risk| format!("<li><strong>{}</strong> → {}</li>", escape_html(text(risk, "risk")), escape_html(text(risk, "mitigation")))).collect();
     if !risks.is_empty() {
         sections.push(format!("<h2>Risks / Trade-offs</h2><ul>{risks}</ul>"));
@@ -136,7 +159,7 @@ fn render_html(document: &Value) -> String {
     }
     let title = escape_html(text(document, "title"));
     format!(
-        "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n<h1>{title}</h1>\n{notes}\n{}\n</main>\n\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n<h1>{title}</h1>\n{notes}\n{}\n</main>\n{scripts}\n</body>\n</html>\n",
         sections.join("\n"),
     )
 }
@@ -192,86 +215,59 @@ fn render_openspec(document: &Value) -> String {
     format!("{}\n", trim_end_newlines(&lines.join("\n")))
 }
 
-/// Схема документа из поставки движка.
-fn schema(call: &Call) -> Option<Value> {
-    let bin = PathBuf::from(call.env.get("BURNEX_NODE_BIN")?).canonicalize().ok()?;
-    let root = bin.ancestors().find(|dir| dir.join("package.json").is_file())?;
-    serde_json::from_str(&fs::read_to_string(root.join("schema/design-doc.schema.json")).ok()?).ok()
+/// Отрисовать проверенный документ; `engine` — корень поставки, где лежит бандл Mermaid.
+fn draw(document: &Value, format: &str, engine: Option<&Path>) -> Result<String, Fault> {
+    if format == "openspec" {
+        return Ok(render_openspec(document));
+    }
+    if items(document, "diagrams").is_empty() {
+        return Ok(render_html(document, ""));
+    }
+    let path = engine.unwrap_or(Path::new("")).join("dist/vendor/mermaid.min.js");
+    let bundle = fs::read(&path).map_err(|_| Fault::new(format!("Бандл Mermaid не найден: {}", path.display())).hint("Сборка пакета неполна — пересоберите burnex (npm run build), шаг копирования кладёт его в dist/vendor/"))?;
+    Ok(render_html(document, &String::from_utf8_lossy(&bundle)))
 }
 
 /// Прочитать документ и проверить его форму.
-fn read_document(path: &str, call: &Call) -> Outcome<Value> {
+fn read_document(path: &str) -> Outcome<Value> {
     if !Path::new(path).exists() {
-        return Err(Refusal::new(format!("Файл документа не найден: {path}")).file(path).into());
+        return Err(Fault::new(format!("Файл документа не найден: {path}")).file(Some(path)).into());
     }
-    let document: Value = fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).ok_or(Halt::Delegate)?;
-    let Some(record) = document.as_object() else { return Err(Halt::Delegate) };
-    let body: Value = record.iter().filter(|(key, _)| !ENGINE_FIELDS.contains(&key.as_str())).map(|(key, field)| (key.clone(), field.clone())).collect::<serde_json::Map<String, Value>>().into();
-    let schema = schema(call).ok_or(Halt::Delegate)?;
-    if !ajv::validate(&schema, &body).is_empty() {
-        return Err(Halt::Delegate);
+    let parsed = fs::read(path).map_err(|error| io_message(&error, "open", path)).and_then(|bytes| parse_json(&String::from_utf8_lossy(&bytes)));
+    let document = parsed.map_err(|reason| Fault::new(format!("Файл документа не разбирается как JSON: {reason}")).file(Some(path)))?;
+    match design_doc_defect(&document) {
+        Some((message, at)) => Err(Fault::new(message).at(Some(&at)).file(Some(path)).hint("Рендер принимает документ формы burnex:design-doc — выход шага discuss с output_schema: burnex:design-doc").into()),
+        None => Ok(document),
     }
-    let fail = |message: String, at: &str| {
-        Halt::Refuse(Refusal { message, at: Some(at.to_string()), file: Some(path.to_string()), hint: Some("Рендер принимает документ формы burnex:design-doc — выход шага discuss с output_schema: burnex:design-doc".to_string()) })
-    };
-    if record.get("agreed").is_some_and(|agreed| !agreed.is_boolean()) {
-        return Err(fail("Поле agreed — не boolean".to_string(), "agreed"));
-    }
-    for key in ["unresolved", "changed_by_aggregator"] {
-        if record.get(key).is_some_and(|list| !list.as_array().is_some_and(|list| list.iter().all(Value::is_string))) {
-            return Err(fail(format!("Поле {key} — не массив строк"), key));
-        }
-    }
-    Ok(document)
 }
 
 /// Рендер итога шага для экрана (`GET /api/design-render`): документ уже разобран, `format` — `html` либо
-/// `openspec`. `None` — документ ведёт движок: не объект, не прошёл схему, HTML с диаграммами.
-/// Отказ — текст и место в документе.
+/// `openspec`. Отказ — текст и место в документе. `None` — в поставке нет бандла Mermaid.
 pub fn render_design(document: &Value, format: &str, engine_root: &Path) -> Option<Result<String, (String, String)>> {
-    let record = document.as_object()?;
-    let body: Value = record.iter().filter(|(key, _)| !ENGINE_FIELDS.contains(&key.as_str())).map(|(key, field)| (key.clone(), field.clone())).collect::<serde_json::Map<String, Value>>().into();
-    let schema: Value = serde_json::from_str(&fs::read_to_string(engine_root.join("schema/design-doc.schema.json")).ok()?).ok()?;
-    if !ajv::validate(&schema, &body).is_empty() {
-        return None;
-    }
-    if record.get("agreed").is_some_and(|agreed| !agreed.is_boolean()) {
-        return Some(Err(("Поле agreed — не boolean".to_string(), "agreed".to_string())));
-    }
-    for key in ["unresolved", "changed_by_aggregator"] {
-        if record.get(key).is_some_and(|list| !list.as_array().is_some_and(|list| list.iter().all(Value::is_string))) {
-            return Some(Err((format!("Поле {key} — не массив строк"), key.to_string())));
-        }
-    }
-    match format {
-        "openspec" => Some(Ok(render_openspec(document))),
-        "html" if items(document, "diagrams").is_empty() => Some(Ok(render_html(document))),
-        _ => None,
+    match design_doc_defect(document) {
+        Some(defect) => Some(Err(defect)),
+        None => draw(document, format, Some(engine_root)).ok().map(Ok),
     }
 }
 
-pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
+pub(crate) fn run(args: &Args, call: &Call, output: &mut Output) -> Outcome<i32> {
     let kind = args.positional(0);
     if kind != Some("design") {
-        return Err(Refusal::new(format!("неизвестный вид рендера «{}», ожидался один из: design", kind.unwrap_or_default())).into());
+        return Err(Fault::new(format!("неизвестный вид рендера «{}», ожидался один из: design", kind.unwrap_or_default())).into());
     }
     let Some(file) = args.positional(1) else {
-        return Err(Refusal::new("не указан файл документа").hint("burnex render design <файл> --format html|openspec").into());
+        return Err(Fault::new("не указан файл документа").hint("burnex render design <файл> --format html|openspec").into());
     };
     let format = match args.text("format") {
         Some(format) if FORMATS.contains(&format) => format,
         other => {
             let message = other.map_or_else(|| "не указан --format".to_string(), |format| format!("неизвестный формат «{format}»"));
-            return Err(Refusal::new(message).hint(format!("--format принимает: {}", FORMATS.join(", "))).into());
+            return Err(Fault::new(message).hint(format!("--format принимает: {}", FORMATS.join(", "))).into());
         }
     };
     let cwd = call.cwd.to_string_lossy();
-    let document = read_document(&resolve(&cwd, file), call)?;
-    let rendered = match format {
-        "openspec" => render_openspec(&document),
-        _ if !items(&document, "diagrams").is_empty() => return Err(Halt::Delegate),
-        _ => render_html(&document),
-    };
+    let document = read_document(&resolve(&cwd, file))?;
+    let rendered = draw(&document, format, engine_root(call).as_deref())?;
     match args.text("out").filter(|out| !out.is_empty()) {
         Some(out) => {
             let target = resolve(&cwd, out);

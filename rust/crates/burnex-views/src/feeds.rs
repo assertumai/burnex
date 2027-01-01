@@ -738,8 +738,8 @@ fn phases_of(log: &DiscussLog, started: bool, participants: usize, aggregated: b
 }
 
 /// Первое замечание схемы `burnex:design-doc` к документу и его место.
-fn design_doc_error(output: &Value) -> Option<String> {
-    let Some(record) = output.as_object() else { return Some("Документ — не JSON-объект ((корень))".to_string()) };
+pub fn design_doc_defect(output: &Value) -> Option<(String, String)> {
+    let Some(record) = output.as_object() else { return Some(("Документ — не JSON-объект".to_string(), "(корень)".to_string())) };
     let engine_fields = ["agreed", "unresolved", "changed_by_aggregator"];
     let body: Map<String, Value> = record.iter().filter(|(key, _)| !engine_fields.contains(&key.as_str())).map(|(key, field)| (key.clone(), field.clone())).collect();
     let schema: Value = serde_json::from_str(include_str!("../../../../schema/design-doc.schema.json")).unwrap_or(Value::Null);
@@ -761,15 +761,15 @@ fn design_doc_error(output: &Value) -> Option<String> {
             segments.extend(extra.cloned());
         }
         let at = if segments.is_empty() { "(корень)".to_string() } else { segments.join(".") };
-        return Some(format!("Документ не соответствует схеме burnex:design-doc: {} ({at})", remark.message));
+        return Some((format!("Документ не соответствует схеме burnex:design-doc: {}", remark.message), at));
     }
     if record.get("agreed").is_some_and(|agreed| !agreed.is_boolean()) {
-        return Some("Поле agreed — не boolean (agreed)".to_string());
+        return Some(("Поле agreed — не boolean".to_string(), "agreed".to_string()));
     }
     for key in ["unresolved", "changed_by_aggregator"] {
         let listed = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(Value::is_string));
         if record.get(key).is_some_and(|value| !listed(value)) {
-            return Some(format!("Поле {key} — не массив строк ({key})"));
+            return Some((format!("Поле {key} — не массив строк"), key.to_string()));
         }
     }
     None
@@ -908,7 +908,7 @@ pub fn read_discuss_feed(paths: &Paths, job: &str, step: &str, pass: Option<u64>
 
     let output = step_dir.and_then(|dir| read_json(&dir.join("output.json")));
     let aggregated = output.is_some() || aggregator_done;
-    let document_error = output.as_ref().and_then(design_doc_error);
+    let document_error = output.as_ref().and_then(design_doc_defect).map(|(message, at)| format!("{message} ({at})"));
 
     let mut out = Map::new();
     out.insert("rounds".into(), strategy.as_ref().and_then(|strategy| strategy.rounds.as_ref()).map_or(json!(1), |rounds| json_number(rounds.0)));
