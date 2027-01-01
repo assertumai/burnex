@@ -271,6 +271,12 @@ impl Fixture {
         }
         let service: Vec<String> = Self::listing(&self.project().join(".git")).into_iter().filter(|name| name.contains("lock") || name.contains("recovery") || name.contains("break")).collect();
         state.push(("служебные файлы .git".into(), service.join("\n")));
+        // Git перечисляет деревья по пути, а в пути интеграционного — случайное имя: порядок двух таких ничего не значит.
+        for (_, listed) in state.iter_mut().filter(|(name, _)| name.ends_with("worktree list --porcelain")) {
+            let mut trees: Vec<&str> = listed.trim_end().split("\n\n").collect();
+            trees.sort_unstable();
+            *listed = trees.join("\n\n");
+        }
         state
     }
 
