@@ -14,7 +14,7 @@ use burnex_base::units::js_number;
 use burnex_journal::{alive::is_process_alive, clock};
 use serde_json::{Value, json};
 
-use crate::text::{Fail, Kind, Res, dirname, join, node_io_message, resolve};
+use crate::text::{Fail, Kind, Res, dirname, join, resolve};
 
 /// Вспомогательный `.break` живёт мгновения; старше этого — остаток упавшего процесса.
 const STALE_BREAK: Duration = Duration::from_secs(10);
@@ -87,7 +87,7 @@ fn create_new(path: &str) -> std::io::Result<fs::File> {
 }
 
 fn internal(error: &std::io::Error, call: &str, path: &str) -> Fail {
-    Fail::new(node_io_message(error, call, path)).kind(Kind::Internal)
+    Fail::new(burnex_base::io_message(error, call, path)).kind(Kind::Internal)
 }
 
 /// Снять брошенный lock. Под вспомогательным `.break` владелец перечитывается и

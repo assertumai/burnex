@@ -523,17 +523,20 @@ fn owners_are_judged_by_runs() {
     pair.run(&["finish", "of-dead-run", "--status", "failed", "--reason", "r", "--owner", "run:resumed-run"]);
 }
 
-/// Конфигурацию и плагины Node собирает до любой команды: её отказ он печатает
-/// сам, поэтому такой вызов этот крейт не берёт.
+/// Отказ конфигурации звучит до разбора доводов; чужой плагин ведёт только Node.
 #[test]
-fn broken_config_and_plugins_are_left_to_node() {
-    for config in ["no_such_key: 1\n", "plugins:\n  - ./plugin.js\n", "runs: [\n"] {
-        let sandbox = Sandbox::new();
-        sandbox.write("backlog.md", QUEUE);
-        sandbox.write(".burnex/config.yml", config);
-        assert_eq!(sandbox.ours("", &["list"], None).code, None, "{config}");
-        assert_eq!(sandbox.ours("", &["bogus"], None).code, None, "{config}");
+fn broken_config_is_refused_and_plugins_are_left_to_node() {
+    for args in [&["list"][..], &["bogus"], &["list", "--bogus"]] {
+        let pair = Pair::new(|sandbox| {
+            sandbox.write("backlog.md", QUEUE);
+            sandbox.write(".burnex/config.yml", "no_such_key: 1\n");
+        });
+        assert_eq!(pair.run(args).code, Some(2), "{args:?}");
     }
+    let sandbox = Sandbox::new();
+    sandbox.write("backlog.md", QUEUE);
+    sandbox.write(".burnex/config.yml", "plugins:\n  - ./plugin.js\n");
+    assert_eq!(sandbox.ours("", &["list"], None).code, None);
     // Конфигурация каталога выше рабочего не читается — как у Node.
     let pair = Pair::new(|sandbox| {
         sandbox.write("sub/backlog.md", QUEUE);
@@ -543,13 +546,12 @@ fn broken_config_and_plugins_are_left_to_node() {
 }
 
 #[test]
-fn unreadable_moment_is_left_to_node() {
-    let sandbox = Sandbox::new();
-    sandbox.write("backlog.md", &item("odd", "in_progress", "started_at: вчера вечером"));
-    let before = sandbox.snapshot();
-    assert_eq!(sandbox.ours("", &["pick"], None), Outcome { code: None, stdout: String::new(), stderr: String::new(), files: before });
-    // Остальные действия момента не читают.
-    assert_eq!(sandbox.ours("", &["list"], None).code, Some(0));
+fn moment_of_another_form_is_read_as_node_reads_it() {
+    // Местное время давно прошло, будущее ещё держит пункт, а не момент — не держит.
+    for moment in ["вчера вечером", "2020-01-02 10:00", "2020-01-02T10:00", "2999-01-02 10:00:05", "2999-01-02T10:00"] {
+        let pair = Pair::new(|sandbox| sandbox.write("backlog.md", &item("odd", "in_progress", &format!("started_at: {moment}"))));
+        assert_eq!(pair.run(&["pick"]).stdout.contains("odd"), !moment.starts_with("2999"), "{moment}");
+    }
 }
 
 fn lane_file(sandbox: &Sandbox, lane: &str, slug: &str) {

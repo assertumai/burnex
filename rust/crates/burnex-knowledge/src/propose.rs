@@ -6,25 +6,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use burnex_base::Fault;
+use burnex_base::cli::parse;
 use burnex_document::config::resolve::has_foreign_plugins;
-use burnex_journal::{RunManifest, RunPaths, find_project_root, read_document};
+use burnex_journal::{RunPaths, find_project_root, read_manifest};
 
-use crate::cli::{CommandSpec, FlagKind, Io, Place, fault_lines, parse_args};
+use crate::cli::{Io, Place};
 use crate::proposals::{ProposalOrigin, ProposeInput, propose_entry, write_proposal_target_direct};
-use crate::text::{js_trim, node_read_error, read_text};
-
-const SPEC: CommandSpec = CommandSpec {
-    name: "propose",
-    description: "предложить правку файла кабинета проекта: burnex propose <цель> --from <файл> — единственный писатель очереди",
-    positional: &["target"],
-    flags: &[("from", FlagKind::Text, "файл с содержимым предложения — без него читается стандартный ввод"), ("reason", FlagKind::Text, "причина предложения, необязательна")],
-};
+use crate::text::{js_trim, read_text};
 
 /// Содержимое предложения: файл, названный `--from`, либо стандартный ввод.
 fn resolve_content(place: &Place, from: Option<&str>) -> Result<String, Fault> {
     if let Some(from) = from {
         let path = burnex_document::paths::resolve(&place.cwd.to_string_lossy(), from);
-        return read_text(Path::new(&path)).map_err(|error| Fault::new(format!("Файл содержимого не читается: {path}: {}", node_read_error(&error, &path))).file(Some(&path)));
+        return read_text(Path::new(&path)).map_err(|error| Fault::new(format!("Файл содержимого не читается: {path}: {}", burnex_base::io_message(&error, "open", &path))).file(Some(&path)));
     }
     match (place.stdin)().filter(|text| !text.is_empty()) {
         Some(text) => Ok(text),
@@ -34,33 +28,28 @@ fn resolve_content(place: &Place, from: Option<&str>) -> Result<String, Fault> {
 
 /// Проект, чья очередь принимает предложение: внутри шага — по каталогу прогона
 /// и манифесту, который несёт настоящий корень проекта независимо от режима
-/// рабочей директории шага; вне прогона — каталог запуска. `None` — манифест
-/// есть, но этим читателем не разбирается: отказ словами прежнего движка даёт он сам.
-fn resolve_project_root(place: &Place) -> Result<Option<PathBuf>, Fault> {
+/// рабочей директории шага; вне прогона — каталог запуска.
+fn resolve_project_root(place: &Place) -> Result<PathBuf, Fault> {
     let Some(run_dir) = place.engine_env("RUN_DIR").filter(|dir| !js_trim(dir).is_empty()) else {
-        return Ok(Some(find_project_root(place.cwd)));
+        return Ok(find_project_root(place.cwd));
     };
     let paths = RunPaths { dir: PathBuf::from(burnex_document::paths::normalize(run_dir).trim_end_matches('/')) };
-    let manifest = paths.manifest();
-    if !manifest.exists() {
-        return Err(Fault::new("Манифест прогона не найден").file(Some(&manifest.to_string_lossy())));
-    }
-    Ok(read_document::<RunManifest>(&paths, &manifest).ok().map(|manifest| PathBuf::from(manifest.project_root)))
+    Ok(PathBuf::from(read_manifest(&paths)?.project_root))
 }
 
-/// `Ok(None)` — вызов целиком не исполнен, пусть ведёт прежний движок.
+/// `Ok(None)` — в проекте чужой плагин на JS: вызов целиком ведёт Node.
 pub(crate) fn run(rest: &[String], place: &Place, io: &mut Io) -> Result<Option<i32>> {
     if place.startup()?.is_none() {
         return Ok(None);
     }
-    let args = parse_args(&SPEC, rest)?;
+    let args = parse("propose", rest)?;
     let outcome = (|| -> Result<Option<String>> {
         let Some(target) = args.positional.first() else {
             return Err(Fault::new("Не названа цель: burnex propose <цель> --from <файл>").into());
         };
         let content = resolve_content(place, args.text("from"))?;
         let origin = ProposalOrigin { run: place.engine_env("RUN_ID").map(str::to_string), job: place.engine_env("JOB").map(str::to_string), step: place.engine_env("STEP").map(str::to_string) };
-        let Some(project_root) = resolve_project_root(place)? else { return Ok(None) };
+        let project_root = resolve_project_root(place)?;
         let resolved = place.config(&project_root)?;
         if has_foreign_plugins(&resolved, &project_root) {
             return Ok(None);
@@ -81,7 +70,7 @@ pub(crate) fn run(rest: &[String], place: &Place, io: &mut Io) -> Result<Option<
         // Отказ команды печатается в стандартный вывод, как диагностика lint.
         Err(error) => match error.downcast_ref::<Fault>() {
             Some(fault) => {
-                fault_lines(fault).iter().for_each(|line| io.out(line));
+                fault.lines().iter().for_each(|line| io.out(line));
                 Ok(Some(crate::cli::CONFIG_ERROR))
             }
             None => Err(error),

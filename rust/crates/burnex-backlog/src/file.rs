@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::edit::with_fields;
 use crate::lock::{LockWait, with_backlog_lock};
 use crate::parse::{Entry, parse};
-use crate::text::{Fail, Kind, Res, dirname, flatten, join, node_io_message, read_text, utf16_len};
+use crate::text::{Fail, Kind, Res, dirname, flatten, join, read_text, utf16_len};
 
 /// Длина причины отказа, после которой она урезается.
 pub const REASON_LIMIT: usize = 500;
@@ -18,7 +18,7 @@ pub const REASON_LIMIT: usize = 500;
 pub fn read_backlog_file(path: &str) -> Res<String> {
     read_text(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => Fail::new(format!("Файл очереди не найден: {path}")).file(path).kind(Kind::Missing),
-        _ => Fail::new(format!("Не удалось прочитать файл очереди: {}", node_io_message(&error, "open", path))).file(path),
+        _ => Fail::new(format!("Не удалось прочитать файл очереди: {}", burnex_base::io_message(&error, "open", path))).file(path),
     })
 }
 
@@ -39,7 +39,7 @@ pub fn read_archived_entries(file: &str) -> Res<Vec<Entry>> {
     match read_text(&path) {
         Ok(text) => parse_backlog_file(&path, &text),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(Fail::new(format!("Не удалось прочитать архив очереди: {}", node_io_message(&error, "open", &path))).file(&path)),
+        Err(error) => Err(Fail::new(format!("Не удалось прочитать архив очереди: {}", burnex_base::io_message(&error, "open", &path))).file(&path)),
     }
 }
 
@@ -49,7 +49,7 @@ pub fn write_backlog_file(path: &str, content: &str) -> Res<()> {
     let mode = fs::metadata(path).ok().map(|meta| meta.permissions().mode() & 0o777);
     burnex_journal::atomic_write(Path::new(path), content).map_err(|error| Fail::new(format!("{error:#}")).kind(Kind::Internal))?;
     if let Some(mode) = mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| Fail::new(node_io_message(&error, "chmod", path)).kind(Kind::Internal))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| Fail::new(burnex_base::io_message(&error, "chmod", path)).kind(Kind::Internal))?;
     }
     Ok(())
 }

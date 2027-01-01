@@ -39,15 +39,17 @@ fn tail_keeps_the_end_of_foreign_output() {
 }
 
 #[test]
-fn moment_is_read_only_in_forms_with_zone() {
+fn moment_is_read_in_iso_forms() {
     // Значения — `Date.parse` тех же строк.
     assert_eq!(parse_moment("2020-01-01T00:00:00.000Z"), Some(1_577_836_800_000));
     assert_eq!(parse_moment("2020-01-01"), Some(1_577_836_800_000));
     assert_eq!(parse_moment("2020-01-01T03:00:00+03:00"), Some(1_577_836_800_000));
     assert_eq!(parse_moment("2019-12-31T19:30-04:30"), Some(1_577_836_800_000));
     assert_eq!(parse_moment("2024-02-29T23:59:59.999Z"), Some(1_709_251_199_999));
-    // Без пояса JavaScript берёт местное время; прочее — не ISO 8601.
-    for unsupported in ["2020-01-01T00:00:00", "2023-02-29", "1 января 2020", "2020-01-01 00:00:00Z", "2020-01-01T24:00:00Z", "2020-1-1", ""] {
+    assert_eq!(parse_moment("2020-01-01 00:00:00Z"), Some(1_577_836_800_000));
+    // Без пояса время местное: от UTC оно отстоит не дальше суток.
+    assert!(parse_moment("2020-01-01T00:00:00").is_some_and(|moment| (moment - 1_577_836_800_000).abs() < 86_400_000));
+    for unsupported in ["2023-02-29", "1 января 2020", "2020-01-01T24:00:00Z", "2020-1-1", ""] {
         assert_eq!(parse_moment(unsupported), None, "{unsupported}");
     }
 }

@@ -87,17 +87,6 @@ pub(crate) fn errno_name(error: &std::io::Error) -> String {
     }
 }
 
-/// Сообщение отказа чтения словами Node: `ENOENT: no such file or directory, open '<путь>'`.
-pub(crate) fn node_read_error(error: &std::io::Error, path: &str) -> String {
-    match error.raw_os_error() {
-        Some(libc::ENOENT) => format!("ENOENT: no such file or directory, open '{path}'"),
-        Some(libc::EISDIR) => "EISDIR: illegal operation on a directory, read".to_string(),
-        Some(libc::EACCES) => format!("EACCES: permission denied, open '{path}'"),
-        Some(libc::ENOTDIR) => format!("ENOTDIR: not a directory, open '{path}'"),
-        _ => format!("{}: {error}, open '{path}'", errno_name(error)),
-    }
-}
-
 /// Ключи объекта в порядке JavaScript: сначала номера по возрастанию, затем остальные как вставлены.
 pub(crate) fn js_key_order(keys: Vec<String>) -> Vec<String> {
     let index = |key: &str| key.parse::<u32>().ok().filter(|number| number.to_string() == key && *number != u32::MAX);

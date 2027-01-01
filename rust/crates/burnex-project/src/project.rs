@@ -7,14 +7,14 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::Result;
-use burnex_base::Fault;
+use burnex_base::cli::{parse, report};
+use burnex_base::{Fault, io_message, parse_json};
 use burnex_base::units::js_trim;
 use burnex_document::config::resolve::{ResolveOptions, has_foreign_plugins, resolve_config};
 use burnex_document::config::typed::{Config, SpecPractice};
 use burnex_document::schema::explain;
 use serde_json::{Map, Value, json};
 
-use crate::cli::{Flag, parse, report};
 use crate::pipelines::js_keys;
 
 /// Схема `burnex:backlog-slots` — та же, что `BacklogSlotsResponseSchema`.
@@ -94,12 +94,12 @@ pub fn resolve_item_repo(config: &Config, slug: &str, repos: &[&str]) -> Result<
     Ok(Value::Object(repo))
 }
 
-/// Дополнить документ дорожек репозиториями. `Err(None)` — документ не разбирается как JSON.
-pub fn with_repos(config: &Config, text: &str) -> Result<Value, Option<Fault>> {
+/// Дополнить документ дорожек репозиториями.
+pub fn with_repos(config: &Config, text: &str) -> Result<Value, Fault> {
     if js_trim(text).is_empty() {
-        return Err(Some(Fault::new("Пуст стандартный ввод: ожидался документ дорожек backlog pick --lanes")));
+        return Err(Fault::new("Пуст стандартный ввод: ожидался документ дорожек backlog pick --lanes"));
     }
-    let document: Value = serde_json::from_str(text).map_err(|_| None)?;
+    let document = parse_json(text).map_err(|error| Fault::new(format!("Документ дорожек не разбирается как JSON: {error}")))?;
     // Пункт дорожки может быть пуст (`null`): схема описывает заполненный, пустой при проверке опускается.
     let mut checked = document.clone();
     for lane in checked.get_mut("lanes").and_then(Value::as_object_mut).into_iter().flat_map(Map::values_mut) {
@@ -108,7 +108,7 @@ pub fn with_repos(config: &Config, text: &str) -> Result<Value, Option<Fault>> {
         }
     }
     if let Some(failure) = explain(&SLOTS, &checked) {
-        return Err(Some(Fault::new(format!("Документ дорожек не соответствует схеме burnex:backlog-slots: {}", failure.message)).at(failure.at.as_deref())));
+        return Err(Fault::new(format!("Документ дорожек не соответствует схеме burnex:backlog-slots: {}", failure.message)).at(failure.at.as_deref()));
     }
     let mut document = ordered(&SLOTS, &document);
     for lane in document["lanes"].as_object_mut().into_iter().flat_map(Map::values_mut) {
@@ -116,48 +116,54 @@ pub fn with_repos(config: &Config, text: &str) -> Result<Value, Option<Fault>> {
             continue;
         }
         let repos: Vec<&str> = lane["item"]["repos"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let repo = resolve_item_repo(config, lane["item"]["slug"].as_str().unwrap_or_default(), &repos).map_err(Some)?;
+        let repo = resolve_item_repo(config, lane["item"]["slug"].as_str().unwrap_or_default(), &repos)?;
         lane["repo"] = repo;
     }
     Ok(document)
 }
 
-/// Исполнить `project`. `None` — вызов ведёт движок: ошибка в аргументах, проект с плагинами,
-/// конфигурация, которая не разрешилась, файл дорожек с негодным JSON.
+/// Исполнить `project`. `None` — в проекте чужой плагин на JS: вызов ведёт Node.
 pub fn run(args: &[String], cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
-    let Some(parsed) = parse(args, &[("file", Flag::Text)], 1) else { return Ok(None) };
-    let action = parsed.positional.first().map(String::as_str).unwrap_or_default();
-    if action != "repos" {
-        return Ok(Some(report(&Fault::new(format!("неизвестное действие «{action}» у команды project, ожидалось одно из repos")))));
-    }
-    let root = burnex_journal::find_project_root(cwd);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let Ok(resolved) = resolve_config(&ResolveOptions { cwd: root.clone(), home, global_path: Some(burnex_home.join("config.yml")), ..ResolveOptions::default() }) else { return Ok(None) };
-    if has_foreign_plugins(&resolved, &root) {
-        return Ok(None);
+    let config_of = |cwd: &Path| resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: home.clone(), global_path: Some(burnex_home.join("config.yml")), ..ResolveOptions::default() });
+    // Конфигурация каталога запуска разрешается до разбора доводов, проекта — после него.
+    let root = burnex_journal::find_project_root(cwd);
+    match config_of(cwd) {
+        Ok(resolved) if has_foreign_plugins(&resolved, cwd) => return Ok(None),
+        Ok(_) => {}
+        Err(fault) => return Ok(Some(report(&fault))),
     }
-    let from_file = parsed.texts.get("file").map(|file| burnex_document::paths::resolve(&cwd.to_string_lossy(), file));
-    let text = match &from_file {
-        // Причину, по которой файл не читается, называет движок.
-        Some(path) => match std::fs::read(path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(_) => return Ok(None),
-        },
-        None if std::io::stdin().is_terminal() => String::new(),
-        None => {
-            let mut bytes = Vec::new();
-            std::io::stdin().read_to_end(&mut bytes)?;
-            String::from_utf8_lossy(&bytes).into_owned()
+    let document = (|| -> Result<Option<Value>, Fault> {
+        let parsed = parse("project", args)?;
+        let action = parsed.positional(0).unwrap_or_default();
+        if action != "repos" {
+            return Err(Fault::new(format!("неизвестное действие «{action}» у команды project, ожидалось одно из repos")));
         }
-    };
-    match with_repos(&resolved.config, &text) {
-        Ok(document) => {
+        let resolved = config_of(&root)?;
+        if has_foreign_plugins(&resolved, &root) {
+            return Ok(None);
+        }
+        let text = match parsed.text("file") {
+            Some(file) => {
+                let path = burnex_document::paths::resolve(&cwd.to_string_lossy(), file);
+                std::fs::read(&path).map_err(|error| Fault::new(format!("Не удалось прочитать файл {path}: {}", io_message(&error, "open", &path))).file(Some(&path)))?
+            }
+            None => {
+                let mut bytes = Vec::new();
+                if !std::io::stdin().is_terminal() {
+                    std::io::stdin().read_to_end(&mut bytes).map_err(|error| Fault::new(error.to_string()))?;
+                }
+                bytes
+            }
+        };
+        with_repos(&resolved.config, &String::from_utf8_lossy(&text)).map(Some)
+    })();
+    match document {
+        Ok(Some(document)) => {
             println!("{}", serde_json::to_string_pretty(&document)?);
             Ok(Some(0))
         }
-        Err(Some(fault)) => Ok(Some(report(&fault))),
-        // Текст ошибки разбора JSON у движка свой: файл он перечитает сам, стандартный ввод уже прочитан.
-        Err(None) if from_file.is_some() => Ok(None),
-        Err(None) => Ok(Some(report(&Fault::new(format!("Документ дорожек не разбирается как JSON: {}", serde_json::from_str::<Value>(&text).err().map(|error| error.to_string()).unwrap_or_default()))))),
+        Ok(None) => Ok(None),
+        Err(fault) => Ok(Some(report(&fault))),
     }
 }

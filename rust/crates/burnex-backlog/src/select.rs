@@ -98,12 +98,11 @@ pub fn unmet_needs<'a>(entry: &'a Entry, statuses: &'a HashMap<String, String>) 
     entry.needs().iter().map(|slug| (slug.as_str(), statuses.get(slug).map_or(MISSING_STATUS, String::as_str))).filter(|(_, status)| *status != "done").collect()
 }
 
-/// Момент `started_at`, как его понял бы `Date.parse`, — только для записи
-/// ISO 8601 с поясом (`Z` либо `±ЧЧ:ММ`) или одной даты. `None` — запись, о
-/// которой этот разбор судить не берётся: решать должен Node.
+/// Момент `started_at`, как его понимает `Date.parse`, в записях, которые ставят движок и
+/// человек: одна дата либо дата и время, с поясом или по местным часам. `None` — момента нет.
 pub fn parse_moment(text: &str) -> Option<i64> {
     let digits = |part: &str, length: usize| (part.len() == length && part.bytes().all(|byte| byte.is_ascii_digit())).then(|| part.parse::<i64>().ok()).flatten();
-    let (date, time) = match text.split_once('T') {
+    let (date, time) = match text.split_once(['T', ' ']) {
         Some((date, time)) => (date, time),
         // Только дата — полночь UTC.
         None => (text, "00:00:00.000Z"),
@@ -115,15 +114,15 @@ pub fn parse_moment(text: &str) -> Option<i64> {
     if parts.next().is_some() || !(1..=12).contains(&month) || day < 1 || day > month_days[month as usize - 1] {
         return None;
     }
-    // Пояс обязателен: без него JavaScript берёт местное время, которого здесь не узнать.
-    let (clock, offset_ms) = match time.strip_suffix('Z') {
-        Some(clock) => (clock, 0),
-        None => {
-            let index = time.rfind(['+', '-'])?;
+    // Смещение от UTC; без пояса время местное.
+    let (clock, offset_ms) = match (time.strip_suffix('Z'), time.rfind(['+', '-'])) {
+        (Some(clock), _) => (clock, Some(0)),
+        (None, Some(index)) => {
             let (hours, minutes) = time[index + 1..].split_once(':')?;
             let sign = if time[index..].starts_with('-') { -1 } else { 1 };
-            (&time[..index], sign * (digits(hours, 2)? * 60 + digits(minutes, 2)?) * 60_000)
+            (&time[..index], Some(sign * (digits(hours, 2)? * 60 + digits(minutes, 2)?) * 60_000))
         }
+        (None, None) => (time, None),
     };
     let (clock, millis) = match clock.split_once('.') {
         Some((clock, millis)) => (clock, digits(millis, 3)?),
@@ -138,8 +137,14 @@ pub fn parse_moment(text: &str) -> Option<i64> {
     if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let utc = burnex_journal::clock::parse_iso(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"))?;
-    Some(utc - offset_ms)
+    let naive = burnex_journal::clock::parse_iso(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"))?;
+    match offset_ms {
+        Some(offset_ms) => Some(naive - offset_ms),
+        None => {
+            let local = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::from_millisecond(naive).ok()?);
+            Some(jiff::tz::TimeZone::system().to_ambiguous_timestamp(local).compatible().ok()?.as_millisecond())
+        }
+    }
 }
 
 /// Отбор с его часами и судом о владельцах. Судья — готовые ответы по строке
@@ -167,7 +172,7 @@ impl Selection<'_> {
             }
         }
         let Some(started) = entry.data.started_at.as_deref().filter(|started| !started.is_empty()) else { return true };
-        // Запись, которую разбор не понял, сюда не доходит: такой вызов отдан Node.
+        // Момент, который не разбирается, пункта не держит.
         parse_moment(started).is_none_or(|started_ms| (self.now_ms - started_ms) as f64 >= self.stale_ms)
     }
 

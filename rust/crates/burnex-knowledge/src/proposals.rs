@@ -155,7 +155,7 @@ pub fn read_proposals_dir(project: &Path) -> Result<ProposalsRead> {
     let mut read = ProposalsRead::default();
     for file in list_proposal_files(&dir).unwrap_or_default() {
         let path = dir.join(&file);
-        let text = crate::text::read_text(&path).map_err(|error| anyhow::anyhow!("Error: {}", crate::text::node_read_error(&error, &path.to_string_lossy())))?;
+        let text = crate::text::read_text(&path).map_err(|error| anyhow::anyhow!("Error: {}", burnex_base::io_message(&error, "open", &path.to_string_lossy())))?;
         let raw: Value = match serde_json::from_str(&text) {
             Ok(raw) => raw,
             Err(error) => {
