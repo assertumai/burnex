@@ -58,7 +58,6 @@ export class BoardSync {
   #listeners = new Set<() => void>();
   #view: View = { objects: undefined, title: '', saving: false, online: true, deleted: false, canUndo: false, canRedo: false };
   #retry: ReturnType<typeof setTimeout> | undefined;
-  #closed = false;
 
   constructor(
     readonly address: Address,
@@ -71,12 +70,6 @@ export class BoardSync {
   };
 
   get = (): View => this.#view;
-
-  /** Перестать повторять отправку: страницу закрыли. */
-  close(): void {
-    this.#closed = true;
-    clearTimeout(this.#retry);
-  }
 
   #publish(patch: Partial<View> = {}): void {
     this.#view = {
@@ -183,7 +176,7 @@ export class BoardSync {
 
   async #pump(): Promise<void> {
     // Без снимка отправлять рано: после обрыва он покажет, что уже записано.
-    if (this.#sending || this.#closed || this.#server === undefined) return;
+    if (this.#sending || this.#server === undefined) return;
     const batch = this.#pending.find((candidate) => candidate.seq === undefined);
     if (batch === undefined) return;
     this.#sending = true;

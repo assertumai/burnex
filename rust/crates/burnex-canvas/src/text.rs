@@ -179,9 +179,11 @@ pub fn markdown_rows(text: &str, limit: f64) -> Vec<Row> {
         let fence = trimmed.starts_with("```");
         let special = code || fence || heading || rule || item.is_some() || trimmed.is_empty() || trimmed.starts_with('>') || trimmed.starts_with('|');
         if special && !paragraph.is_empty() {
-            add(inline(&std::mem::take(&mut paragraph), Style::default()), DOC_FONT, 0.0, 6.0, None);
+            add(inline(&std::mem::take(&mut paragraph), Style::default()), DOC_FONT, 0.0, 8.0, None);
         }
         if fence {
+            // Поля блока кода: на экране он стоит на своей подложке.
+            add(vec![], 8.0, 0.0, 6.0, None);
             code = !code;
         } else if code {
             add(vec![Run { text: line.to_string(), style: mono }], 12.5, 10.0, 0.0, None);
@@ -189,17 +191,17 @@ pub fn markdown_rows(text: &str, limit: f64) -> Vec<Row> {
             let font = [22.0, 18.0, 16.0, 14.0, 14.0, 14.0][hashes - 1];
             add(inline(trimmed[hashes..].trim(), Style { bold: true, ..Style::default() }), font, 0.0, 10.0, None);
         } else if rule {
-            add(vec![Run { text: "―".repeat(3), style: Style::default() }], 8.0, 0.0, 4.0, Some("―rule".into()));
+            add(vec![Run { text: "―".repeat(3), style: Style::default() }], 8.0, 0.0, 12.0, Some("―rule".into()));
         } else if let Some((mark, body)) = item {
             let depth = (line.len() - line.trim_start().len()) / 2;
             add(inline(body, Style::default()), DOC_FONT, depth as f64 * 16.0, 3.0, Some(mark));
         } else if let Some(quote) = trimmed.strip_prefix('>') {
-            add(inline(quote.trim(), Style { italic: true, ..Style::default() }), DOC_FONT, 14.0, 3.0, None);
+            add(inline(quote.trim(), Style { italic: true, ..Style::default() }), DOC_FONT, 14.0, 8.0, None);
         } else if trimmed.starts_with('|') {
             // Строка-разделитель шапки таблицы ничего не показывает.
             if trimmed.chars().any(|sign| !"|-: ".contains(sign)) {
                 let cells: Vec<&str> = trimmed.trim_matches('|').split('|').map(str::trim).collect();
-                add(inline(&cells.join("  │  "), Style::default()), 13.0, 0.0, 3.0, None);
+                add(inline(&cells.join("  │  "), Style::default()), 13.0, 0.0, 9.0, None);
             }
         } else if !trimmed.is_empty() {
             if !paragraph.is_empty() {

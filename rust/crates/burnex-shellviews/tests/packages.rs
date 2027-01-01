@@ -24,7 +24,7 @@ fn manifest(name: &str, rest: &str) -> String {
 fn screens_of_the_shipped_composition() {
     let world = World::new();
     let reply = world.agree("screens_get", false, None, &screens);
-    assert_eq!(reply["body"]["screens"].as_array().unwrap().len(), 22);
+    assert_eq!(reply["body"]["screens"].as_array().unwrap().len(), 23);
     world.write("home/.burnex/config.yml", "version: 1\n");
     world.agree("screens_get", false, None, &screens);
 }

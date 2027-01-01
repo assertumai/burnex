@@ -286,8 +286,8 @@ fn switched_off_pipelines_finish_begun_runs_and_leave_the_interface() {
         let view: Value = serde_json::from_str(&get(&stage, path).1).unwrap();
         view[list].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(ids("/api/routes", "routes"), ["screen-home", "screen-packages", "screen-connections", "screen-projects"]);
-    assert_eq!(ids("/api/screens", "screens"), ["screen-packages", "screen-connections", "screen-projects"]);
+    assert_eq!(ids("/api/routes", "routes"), ["screen-home", "screen-packages", "screen-canvas", "screen-canvas-board", "screen-connections", "screen-projects"]);
+    assert_eq!(ids("/api/screens", "screens"), ["screen-packages", "screen-canvas", "screen-connections", "screen-projects"]);
     assert_eq!(get(&stage, "/api/kernel/packages").0, 200);
     read_until(&mut events, None);
     let mut reduced = subscribe(stage.port);

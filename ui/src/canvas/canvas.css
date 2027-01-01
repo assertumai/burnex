@@ -73,7 +73,7 @@
 .cv-md a { color: var(--primary); text-decoration: underline; }
 
 .cv-editor { position: absolute; }
-.cv-editor textarea { display: block; width: 100%; height: 100%; resize: none; border: 0; outline: 2px solid var(--ring); border-radius: 4px; padding: 13px; background: var(--card); color: var(--foreground); font: inherit; line-height: 1.35; user-select: text; -webkit-user-select: text; }
+.cv-editor textarea { color-scheme: light dark; display: block; width: 100%; height: 100%; resize: none; border: 0; outline: 2px solid var(--ring); border-radius: 4px; padding: 13px; background: var(--card); color: var(--foreground); font: inherit; line-height: 1.35; user-select: text; -webkit-user-select: text; }
 .cv-editor[data-doc] textarea { font-family: var(--mono); font-size: 13px; }
 
 /* Поверх доски, в точках экрана: от масштаба не зависит. */
@@ -92,7 +92,7 @@
 .cv-tools, .cv-panel, .cv-zoom { position: absolute; display: flex; gap: 2px; padding: 4px; background: var(--popover); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--popover-shadow); z-index: 5; }
 .cv-tools { left: 12px; top: 50%; transform: translateY(-50%); flex-direction: column; }
 .cv-zoom { right: 12px; bottom: 12px; align-items: center; font-size: .8rem; }
-.cv-panel { left: 50%; top: 12px; transform: translateX(-50%); align-items: center; max-width: calc(100% - 140px); flex-wrap: wrap; }
+.cv-panel { left: 50%; top: 12px; width: max-content; transform: translateX(-50%); align-items: center; max-width: calc(100% - 140px); flex-wrap: wrap; }
 .cv-tool { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 6px; border: 0; border-radius: 7px; background: none; color: var(--foreground); cursor: pointer; font: inherit; font-size: .8rem; }
 .cv-tool:hover:not(:disabled) { background: var(--muted); }
 .cv-tool[aria-pressed='true'] { background: var(--accent); color: var(--accent-foreground); }

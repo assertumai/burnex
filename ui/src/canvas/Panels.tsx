@@ -79,14 +79,14 @@ export function StylePanel({
   const of = (...kinds: readonly CanvasObject['type'][]): [string, CanvasObject][] => chosen.filter(([, object]) => kinds.includes(object.type));
   const set = (targets: readonly [string, CanvasObject][], fields: Readonly<Record<string, unknown>>): void => onCommit(targets.map(([id, object]) => change(id, object, fields)));
   const [colored, sized, shapes, lines] = [chosen.filter(([, object]) => object.type !== 'image'), of('sticky', 'text', 'shape'), of('shape'), of('connector')];
-  const color = shared(colored.map(([, object]) => object.color ?? 'none'));
+  const color = shared(colored.map(([, object]) => object.color ?? (object.type === 'sticky' ? 'yellow' : 'none')));
   const authors = [...new Set(chosen.map(([, object]) => object.by ?? 'unknown'))];
 
   return (
     <div className="cv-panel" role="toolbar" aria-label="Style">
       {colored.length === 0 ? null : (
         <>
-          <button type="button" className="cv-swatch" aria-label="No color" title="No color" aria-pressed={color === 'none'} style={{ background: 'var(--card)', borderColor: 'var(--border)' }} onClick={() => set(colored, { color: null })} />
+          <button type="button" className="cv-swatch" aria-label="No color" title="No color" aria-pressed={color === 'none'} style={{ background: 'var(--card)', borderColor: 'var(--muted-foreground)' }} onClick={() => set(colored, { color: null })} />
           {Object.keys(PALETTE).map((name) => {
             const { fill, line } = tone(name, dark);
             return <button key={name} type="button" className="cv-swatch" aria-label={name} title={name} aria-pressed={color === name} style={{ background: fill, borderColor: line }} onClick={() => set(colored, { color: name })} />;
