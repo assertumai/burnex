@@ -1,13 +1,34 @@
 //! Состав экранов: `GET /api/screens` (`src/parts/ui/shell/row.ts`,
 //! `screens/*/declaration.ts`, порядок — `SCREEN_ROWS` из `src/parts/ui/rows.ts`).
 
-use burnex_document::config::resolve::{ProjectFile, ResolveOptions, has_foreign_plugins, resolve_config};
+use std::path::PathBuf;
+
+use burnex_document::config::resolve::{ProjectFile, ResolveOptions, has_foreign_plugins, home_root, resolve_config};
 use serde_json::{Value, json};
 
 use crate::{NOT_PORTED, Reply, Roots};
 
+/// Экран пакета `canvas`: уходит из состава вместе с пакетом.
+const CANVAS_SCREEN: &str = "screen-canvas";
+
+/// Состояние пакетов, которое пишет ядро: от него зависит состав экранов и адресов.
+pub(crate) fn kernel_state(roots: &Roots) -> PathBuf {
+    home_root(&roots.home).join("kernel/packages.json")
+}
+
+/// Работает ли экран поставки. Нечитаемое состояние отключает его: то же правило, что у ядра.
+pub(crate) fn works(roots: &Roots, id: &str) -> bool {
+    if id != CANVAS_SCREEN {
+        return true;
+    }
+    match std::fs::read(kernel_state(roots)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).is_ok_and(|state| state["packages"]["canvas"]["enabled"] != false),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Экраны поставки в порядке строк состава: `id`, заголовок, параметры.
-const SCREENS: [(&str, &str, &[&str]); 22] = [
+const SCREENS: [(&str, &str, &[&str]); 23] = [
     ("screen-home", "Home", &[]),
     ("screen-runs", "Runs", &[]),
     ("screen-run", "Run", &["projectKey", "runId"]),
@@ -17,6 +38,7 @@ const SCREENS: [(&str, &str, &[&str]); 22] = [
     ("screen-packages", "Packages", &[]),
     ("screen-backlog", "Backlog", &[]),
     ("screen-scrum", "Board", &[]),
+    (CANVAS_SCREEN, "Canvas", &["projectKey", "board"]),
     ("screen-usage", "Usage", &["period"]),
     ("screen-cleanup", "Cleanup", &[]),
     ("screen-agents", "Agents", &["tab"]),
@@ -41,15 +63,15 @@ pub(crate) fn is_shipped_row(id: &str) -> bool {
 }
 
 /// Экраны, которым движок пайплайнов не нужен: их ведут ядро и пакет интерфейса.
-pub(crate) const WITHOUT_PIPELINES: [&str; 3] = ["screen-packages", "screen-connections", "screen-projects"];
+pub(crate) const WITHOUT_PIPELINES: [&str; 4] = [CANVAS_SCREEN, "screen-packages", "screen-connections", "screen-projects"];
 
 /// Состав экранов при отключённых пайплайнах. Плагины дома в него не входят: их ведёт движок.
-pub fn without_pipelines() -> Value {
-    json!({ "screens": shipped(|id| WITHOUT_PIPELINES.contains(&id)) })
+pub fn without_pipelines(roots: &Roots) -> Value {
+    json!({ "screens": shipped(roots, |id| WITHOUT_PIPELINES.contains(&id)) })
 }
 
-fn shipped(keep: impl Fn(&str) -> bool) -> Vec<Value> {
-    SCREENS.iter().filter(|(id, ..)| keep(id)).map(|(id, title, params)| json!({ "id": id, "title": title, "params": params, "builtin": true })).collect()
+fn shipped(roots: &Roots, keep: impl Fn(&str) -> bool) -> Vec<Value> {
+    SCREENS.iter().filter(|(id, ..)| keep(id) && works(roots, id)).map(|(id, title, params)| json!({ "id": id, "title": title, "params": params, "builtin": true })).collect()
 }
 
 /// Состав строк демона над домашним слоем без кода плагинов: `Ok(None)` —
@@ -68,7 +90,7 @@ pub(crate) fn home_kernel(roots: &Roots) -> Result<Option<String>, (u16, String)
 /// `GET /api/screens`: действующий состав экранов и причина отказа сборки.
 pub fn screens_get(roots: &Roots) -> Reply {
     let build_error = home_kernel(roots)?;
-    let mut body = json!({ "screens": shipped(|_| true) });
+    let mut body = json!({ "screens": shipped(roots, |_| true) });
     if let Some(reason) = build_error {
         body["buildError"] = json!(reason);
     }

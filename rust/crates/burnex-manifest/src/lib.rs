@@ -9,7 +9,7 @@ pub use connection::{Auth, Connection, ConnectionsFile, TokenSource, is_host};
 pub use integration::Integration;
 pub use package::{FileAccess, FileMode, Kind, Limits, Needs, PackageManifest, Parts, Permissions, Requires, KERNEL_WORDS, RESERVED_NAMES, split_address};
 
-pub use shipped::{CLI, INTERFACE, MARKETPLACE, PIPELINES, shipped, shipped_package};
+pub use shipped::{CANVAS, CLI, INTERFACE, MARKETPLACE, PIPELINES, shipped, shipped_package};
 
 /// Имя пакета, подключения и части: строчные латинские буквы, цифры и дефисы.
 pub fn is_slug(name: &str) -> bool {

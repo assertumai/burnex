@@ -1,5 +1,6 @@
 import type { JSX, ReactNode } from 'react';
 
+import { declaration as canvasDeclaration } from '../../../src/parts/ui/screens/canvas/declaration.ts';
 import { declaration as agentsDeclaration } from '../../../src/parts/ui/screens/agents/declaration.ts';
 import { declaration as reviewStrategiesDeclaration } from '../../../src/parts/ui/screens/review-strategies/declaration.ts';
 import { declaration as discussionStrategiesDeclaration } from '../../../src/parts/ui/screens/discussion-strategies/declaration.ts';
@@ -124,6 +125,11 @@ export const SECTIONS: readonly SectionGroup[] = [
         target: screenTarget(scrumDeclaration.id),
         title: scrumDeclaration.title,
         description: 'One project’s queue in columns; drag a card to change its status or start a pipeline.',
+      },
+      {
+        target: screenTarget(canvasDeclaration.id),
+        title: canvasDeclaration.title,
+        description: 'Infinite boards for diagrams, mockups and documents that you and your agents edit together.',
       },
     ],
   },

@@ -23,6 +23,7 @@ const KERNEL_CONTRACT = '0.2.0';
 
 /** Встроенные пакеты поставки: `rust/crates/burnex-manifest/shipped.json` (сверяет `test/packages-composition.test.ts`). */
 export const SHIPPED_PACKAGES: Readonly<Record<string, string>> = {
+  canvas: '0.1.0',
   cli: '0.1.0',
   interface: '0.1.0',
   marketplace: '0.1.0',
@@ -295,6 +296,15 @@ export function shippedInactive(name: string, homeDir: string): string | undefin
   } catch (error) {
     return `состояние пакетов не читается: ${(error as Error).message}`;
   }
+}
+
+/** Экраны поставки, которые уходят вместе со своим встроенным пакетом. */
+const SCREEN_PACKAGES: Readonly<Record<string, string>> = { 'screen-canvas': 'canvas' };
+
+/** Работает ли экран поставки: его встроенный пакет не отключён. */
+export function screenWorks(id: string, homeDir: string): boolean {
+  const owner = SCREEN_PACKAGES[id];
+  return owner === undefined || shippedInactive(owner, homeDir) === undefined;
 }
 
 /** Прочитать состав. Состояние не читается — не работает ни один пакет: молча вернуть умолчания значило бы включить отключённое. */

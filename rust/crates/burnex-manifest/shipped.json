@@ -2,6 +2,16 @@
   {
     "version": 2,
     "kind": "package",
+    "name": "canvas",
+    "description": "Холст: бесконечная доска, на которой вместе работают человек и агенты",
+    "package_version": "0.1.0",
+    "commands": {
+      "canvas": "Доски проекта: burnex canvas --help"
+    }
+  },
+  {
+    "version": 2,
+    "kind": "package",
     "name": "cli",
     "description": "Командная строка: короткие команды и команды пакетов",
     "package_version": "0.1.0",

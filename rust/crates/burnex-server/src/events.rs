@@ -25,6 +25,7 @@ use axum::http::header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
 use burnex_document::config::resolve::home_root;
+use burnex_manifest::{CANVAS, PIPELINES};
 use burnex_shellviews::plugins::{PagePlugin, page_plugins};
 use burnex_shellviews::widgets::{project_widgets, widgets_fingerprint};
 use burnex_shellviews::{NOT_PORTED, Roots};
@@ -358,7 +359,7 @@ pub struct Sent {
     screens: Option<Arc<str>>,
 }
 
-fn event(out: &mut String, name: &str, data: &str) {
+pub(crate) fn event(out: &mut String, name: &str, data: &str) {
     out.push_str("event: ");
     out.push_str(name);
     out.push_str("\ndata: ");
@@ -593,15 +594,17 @@ pub(crate) async fn stream(State(app): Shared, method: Method, uri: Uri, headers
     let mut sent = Sent::default();
     let mut first = build.as_deref().map(build_event).unwrap_or_default();
     first.push_str(&render(&subscription.frame, &mut sent, run.as_deref()));
-    let switched = pipelines_switched(app.clone(), true);
+    let switched = switched(app.clone(), [PIPELINES].as_slice());
     let connection = Connection { first: Some(first), frames: subscription.frames, sent, runs_root: subscription.env.runs_root, query };
     event_stream(futures_util::stream::unfold(connection, next_block).take_until(Box::pin(switched)))
 }
 
-/// Пайплайны отключили или включили при открытом соединении: оно закрывается, страница
+/// Пакет отключили или включили при открытом соединении: оно закрывается, страница
 /// переподключается сама и получает другой состав.
-async fn pipelines_switched(app: Arc<crate::App>, working: bool) {
-    while app.pipelines().is_ok() == working {
+async fn switched(app: Arc<crate::App>, packages: &[&str]) {
+    let working = || packages.iter().map(|name| app.kernel.require_builtin(name).is_ok()).collect::<Vec<_>>();
+    let before = working();
+    while working() == before {
         tokio::time::sleep(POLL).await;
     }
 }
@@ -615,12 +618,12 @@ async fn stream_without_pipelines(app: Arc<crate::App>, place: schedule::Place) 
         event(&mut first, "routes", &json!({ "routes": routes["routes"], "navGroups": routes["navGroups"] }).to_string());
     }
     event(&mut first, "plugins", r#"{"plugins":[]}"#);
-    event(&mut first, "screens", &burnex_shellviews::screens::without_pipelines().to_string());
+    event(&mut first, "screens", &burnex_shellviews::screens::without_pipelines(&roots).to_string());
     let once = futures_util::stream::once(async move { Ok::<_, Infallible>(Bytes::from(first)) });
-    event_stream(once.chain(futures_util::stream::pending()).take_until(Box::pin(pipelines_switched(app, false))))
+    event_stream(once.chain(futures_util::stream::pending()).take_until(Box::pin(switched(app, [CANVAS, PIPELINES].as_slice()))))
 }
 
-fn event_stream(blocks: impl futures_util::Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
+pub(crate) fn event_stream(blocks: impl futures_util::Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
     let mut response = Response::new(Body::from_stream(blocks));
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, "text/event-stream; charset=utf-8".parse().expect("постоянный заголовок"));

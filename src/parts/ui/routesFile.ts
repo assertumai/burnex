@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { isBurnexError, BurnexError } from '../../kernel/errors.js';
 import { findPackageRoot } from '../pipeline/domain/package-schema.js';
 import { describeSchemaFailure } from '../../kernel/schema-failure.js';
+import { screenWorks } from '../packages/composition.js';
 import { buildPackageIndex, resourceLayers, type PackageResourcePath } from '../packages/index.js';
 import {
   isReservedPath,
@@ -484,6 +485,10 @@ export function buildRouteTable(options: RouteBuildOptions): RouteBuildResult {
   const disabled: DisabledRouteEntry[] = [];
 
   for (const row of merged) {
+    // Экран отключённого пакета: ни адреса, ни пункта меню, даже если слой пользователя их правил.
+    const target = row.fields.target?.value;
+    if (target !== undefined && 'screen' in target && !screenWorks(target.screen, homeBurnexDir)) continue;
+
     const enabledField = row.fields.enabled;
     if (enabledField !== undefined && !enabledField.value) {
       // Отключённая строка не проверяется на путь, цель и конфликты: её нет в

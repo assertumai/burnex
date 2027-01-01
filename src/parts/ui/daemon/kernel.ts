@@ -11,6 +11,7 @@ import { UI_ROWS, UI_SHELL_ROW } from '../rows.js';
 import { NO_ROUTES, type ActiveScreen, type ApiRoutes, type ApiService, type ScreensService } from '../screens/registry.js';
 import type { ActivePluginRow } from '../plugins.js';
 import { homeRoot } from '../../../kernel/dirs.js';
+import { screenWorks } from '../../packages/composition.js';
 
 /**
  * Единственная точка получения действующего ядра демона (`ui-daemon`,
@@ -246,7 +247,7 @@ export async function currentDaemonKernel(
     // Запасное ядро собрано из тех же `UI_ROWS`, поэтому сервисы у него есть
     // всегда; пустой состав — ответ на случай, которого быть не может, но
     // который не имеет права стать `TypeError` в долгоживущем процессе.
-    screens: services?.screens.active ?? new Map(),
+    screens: new Map([...(services?.screens.active ?? [])].filter(([id]) => screenWorks(id, homeRoot(home)))),
     api: services?.api ?? NO_ROUTES,
     buildError,
     fallback,

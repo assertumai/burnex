@@ -191,7 +191,7 @@ pub(crate) const PATHS: &[&str] = &[
 fn model_without_pipelines(method: &Method, path: &str) -> Option<Model> {
     match (method.as_str(), path) {
         ("GET", "/api/routes") => Some(|call| worded(burnex_shellviews::routes::without_pipelines(&call.roots))),
-        ("GET", "/api/screens") => Some(|_| Ok(burnex_shellviews::screens::without_pipelines())),
+        ("GET", "/api/screens") => Some(|call| Ok(burnex_shellviews::screens::without_pipelines(&call.roots))),
         _ => model_of(method, path),
     }
 }

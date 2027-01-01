@@ -287,10 +287,10 @@ async fn serve(home: &Path) -> u16 {
     port
 }
 
-/// Читать поток, пока не наберётся `count` событий.
+/// Читать поток, пока не наберётся `count` событий целиком: кусок чтения рвёт событие где угодно.
 async fn read_events(answer: &mut reqwest::Response, count: usize) -> String {
     let mut text = String::new();
-    while text.matches("event: ").count() < count {
+    while text.matches("event: ").count() < count || !text.ends_with("\n\n") {
         let chunk = tokio::time::timeout(Duration::from_secs(10), answer.chunk()).await.expect("событие не пришло").unwrap().expect("поток закрыт");
         text.push_str(&String::from_utf8_lossy(&chunk));
     }
@@ -316,7 +316,6 @@ async fn route_streams_with_node_headers_and_follows_changes() {
     let expected = ["overview", "backlog", "widgets", "proposals", "routes", "dashboards", "run", "plugins", "screens"];
     assert_eq!(names(&first)[usize::from(built)..], expected);
     assert_eq!(data_of(&first, "run")["runId"], json!(RUN));
-    assert!(first.ends_with("\n\n"));
 
     // Правка очереди доходит тактом: обзор, очередь и снимок наблюдаемого прогона.
     fs::write(project.join("archived.md"), "# Архив\n").unwrap();

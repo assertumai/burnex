@@ -1604,7 +1604,7 @@ export interface ConnectionsOverview {
 const KERNEL_ABSENT = 'The kernel does not answer. Connections are served by the Rust kernel: open the dashboard through `burnex serve`.';
 
 /** Ответ ядра. Без переднего сервера запрос попадает движку на Node, и тот отдаёт не JSON или отказ без поля `error`. */
-async function kernelJson<T>(response: Response): Promise<T> {
+export async function kernelJson<T>(response: Response): Promise<T> {
   if (response.headers.get('content-type')?.includes('application/json') !== true) throw new Error(KERNEL_ABSENT);
   const data = (await response.json()) as T & { error?: string };
   if (!response.ok) throw new Error(data.error ?? KERNEL_ABSENT);
@@ -1614,11 +1614,11 @@ async function kernelJson<T>(response: Response): Promise<T> {
 let kernelSession: Promise<string> | undefined;
 
 /** Изменяющий запрос к ядру несёт токен сеанса; страница берёт его один раз. */
-async function kernelWrite(method: string, path: string, body?: unknown): Promise<Response> {
+export async function kernelWrite(method: string, path: string, body?: unknown): Promise<Response> {
   return kernelSend(method, path, body === undefined ? undefined : { type: 'application/json', data: JSON.stringify(body) });
 }
 
-async function kernelSend(method: string, path: string, body?: { readonly type?: string; readonly data: BodyInit }): Promise<Response> {
+export async function kernelSend(method: string, path: string, body?: { readonly type?: string; readonly data: BodyInit }): Promise<Response> {
   kernelSession ??= fetch('/api/kernel/session').then(async (response) => (await kernelJson<{ token: string }>(response)).token);
   let token: string;
   try {

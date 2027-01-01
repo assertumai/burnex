@@ -12,6 +12,10 @@ npm, в коде и документах называется «поставко
 
 Образец — [`examples/packages/hello/`](../examples/packages/hello).
 
+Часть возможностей самого Burnex — тоже пакеты, встроенные: их список печатает
+`burnex package list`, а отключает любой из них `burnex package disable <имя>`.
+Например, [холст](canvas.md) — встроенный пакет `canvas`.
+
 ## Раскладка
 
 ```
