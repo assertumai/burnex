@@ -165,8 +165,7 @@ export class BoardSync {
     void this.#pump();
   }
 
-  #names(ids: readonly string[]): string {
-    const objects = this.#view.objects ?? {};
+  #names(ids: readonly string[], objects: Objects = this.#view.objects ?? {}): string {
     const name = (id: string): string => {
       const text = objects[id]?.text?.split('\n')[0]?.trim();
       return text === undefined || text === '' ? id : `“${text.length > 40 ? `${text.slice(0, 40)}…` : text}”`;
@@ -231,7 +230,7 @@ export class BoardSync {
         ? `The change was not saved: ${error.message}`
         : real.length === 0
           ? undefined
-          : `${this.#names([...new Set(real.map((conflict) => conflict.id))])} changed at the same time by ${real[0]?.current?.by ?? 'someone else'}; your change was not applied.${saved.length > 0 ? ' Your text is kept in a copy.' : ''}`;
+          : `${this.#names([...new Set(real.map((conflict) => conflict.id))], Object.fromEntries(real.flatMap(({ id, current }) => (current === null ? [] : [[id, current]]))))} changed at the same time by ${real[0]?.current?.by ?? 'someone else'}; your change was not applied.${saved.length > 0 ? ' Your text is kept in a copy.' : ''}`;
     this.#publish({ online: true, ...(reason === undefined ? {} : { notice: reason }) });
   }
 

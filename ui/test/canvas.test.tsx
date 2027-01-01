@@ -156,7 +156,7 @@ describe('холст: сведение с сервером', () => {
     await settle();
     assert.equal(text(sync, 'a'), 'agent text');
     assert.ok(Object.values(sync.get().objects ?? {}).some((object) => object.text === 'human text'));
-    assert.match(sync.get().notice ?? '', /claude/);
+    assert.match(sync.get().notice ?? '', /^“agent text” changed at the same time by claude/);
   });
 
   it('обрыв связи: правка ждёт снимка и не исчезает', async () => {
