@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 burnex-base = { path = "../burnex-base" }
 burnex-document = { path = "../burnex-document" }
+regress = "0.12.0"
 # float_roundtrip: отпечаток файла (`mtimeMs`) из тела запроса обязан читаться ровно тем же числом, что в Node.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true

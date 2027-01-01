@@ -14,6 +14,7 @@ pub mod exit_log;
 pub mod packages;
 pub mod routes;
 pub mod screens;
+pub mod shared;
 pub mod system;
 pub mod widgets;
 mod zod;
