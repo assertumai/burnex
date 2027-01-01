@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "backend.degraded", "backend": "cursor-agent", "capability": "effort", "detail": "effort/dropped: effort low из defaults.effort не передаётся"},
+    {"kind": "budget.cost_unpriced", "backend": "antigravity"},
+    {"kind": "job.finished", "job": "antigravity", "status": "success"},
+    {"kind": "job.finished", "job": "text", "status": "success"}
+  ]
+}

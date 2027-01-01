@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "status": "success",
+  "first_code": 130,
+  "events": [
+    {"kind": "step.reused", "job": "prepare", "step": "make"},
+    {"kind": "step.reused", "job": "chat", "step": "one"},
+    {"kind": "session.continued", "job": "chat", "step": "two"},
+    {"kind": "job.finished", "job": "chat", "status": "success"},
+    {"kind": "job.finished", "job": "after", "status": "success"}
+  ]
+}

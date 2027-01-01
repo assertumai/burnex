@@ -146,31 +146,18 @@ fn check(place: &Place, expanded: &ExpandedPipeline) -> Vec<Diagnostic> {
 }
 
 /// Прогон исполнителем на Rust: проверки те же, что перед прогоном у движка.
-fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, call: RunCall) -> Result<Option<i32>> {
+fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, call: RunCall, chain: &mut Chain) -> Result<Option<i32>> {
     let RunCall { target, inputs, env, agent, strict, dry_run, quiet, shadow, schedule } = call;
     let target = target.unwrap_or_else(|| default_target(place.cwd));
     let found = locate(place, &target)?;
     let expanded = expand_target(place, &found, &inputs)?;
-    // Бэкенд без адаптера — отказ движка после записи прогона: такой прогон ведёт он; строгий режим отказывает сам.
-    // Пробный запуск адаптеров не требует — как у движка.
-    if !dry_run && let Some(name) = burnex_engine::missing_adapter(&expanded, &place.resolved.config, &adapters(place.resolved)) {
-        if !strict {
-            return Ok(None);
-        }
-        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
-    }
-    // Схему, которую проверяет только движок, он проверяет и в пробном запуске.
-    if !strict && burnex_document::uses::foreign_schema(&expanded.pipeline).is_some() {
-        return Ok(None);
-    }
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
     // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
-    // Прогон Rust возобновляет только Rust: по умолчанию он берёт лишь то, что сумеет и возобновить.
-    if !strict && !dry_run && burnex_engine::resume::unsupported(&expanded, &place.resolved.config).is_some() {
+    if !strict && !dry_run && burnex_engine::unsupported(&expanded).is_some() {
         return Ok(None);
     }
     // Строгий режим отвечает за исполнителя и в пробном запуске: неумение — отказ.
-    if strict && let Some(what) = burnex_engine::unsupported(&expanded, &place.resolved.config) {
+    if strict && let Some(what) = burnex_engine::unsupported(&expanded) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Запустите прогон без BURNEX_EXECUTOR=rust".to_string()))));
     }
     // До записи прогона и при пробном запуске: отказ не оставляет после себя каталога журнала.
@@ -190,14 +177,11 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, call: RunCal
         return Ok(Some(CONFIG_ERROR));
     }
     if dry_run {
-        if strict && let Some(what) = burnex_engine::resume::unsupported(&expanded, &place.resolved.config) {
-            println!("предупреждение: возобновить такой прогон исполнитель на Rust не сможет: {what}");
-        }
         println!("ok: {target} — проверка пройдена, прогон не запускался");
         return Ok(Some(0));
     }
     let origin = Origin { env, agent, address: found.address, shadow, trigger };
-    launch(place, burnex_home, node_bin, &expanded, None, origin, quiet).map(Some)
+    launch(place, burnex_home, node_bin, &expanded, None, origin, quiet, chain).map(Some)
 }
 
 impl ScheduleFlags {
@@ -355,17 +339,14 @@ fn describe_plugin(plugin: &Value) -> String {
 }
 
 /// Возобновление прогона, который вёл исполнитель на Rust.
-fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, source: burnex_engine::resume::Source, call: (&Map<String, Value>, Option<&str>, bool)) -> Result<Option<i32>> {
-    use burnex_engine::resume::{plan, unsupported};
+fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, source: burnex_engine::resume::Source, call: (&Map<String, Value>, Option<&str>, bool), chain: &mut Chain) -> Result<Option<i32>> {
+    use burnex_engine::{resume::plan, unsupported};
     let Place { resolved, cwd, engine, .. } = *place;
     let (overrides, from, dry_run) = call;
     let Resumed { source, expanded } = expand_source(place, source, overrides)?;
     let diagnostics = check(place, &expanded);
-    if let Some(what) = unsupported(&expanded, &resolved.config) {
+    if let Some(what) = unsupported(&expanded) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
-    }
-    if let Some(name) = burnex_engine::missing_adapter(&expanded, &resolved.config, &adapters(resolved)) {
-        return Ok(Some(refuse(format!("Адаптер бэкенда {name} не предоставлен ни встроенно, ни плагином"), Some("Плагин, дающий адаптер, объявляется ключом plugins (docs/plugins.md)".to_string()))));
     }
     let plan = plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()).map_err(plan_refusal)?;
     // Возобновление идёт по нынешним файлам: на ошибках проверки оно отказывает, как `run`.
@@ -385,8 +366,13 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, source: b
         return Ok(Some(refuse(message, hint)));
     }
     let named = |key: &str| source.manifest[key].as_str().map(str::to_string);
-    let origin = Origin { env, agent: named("agent_override"), address: named("pipeline_address"), shadow: false, trigger: None };
-    launch(place, burnex_home, node_bin, &expanded, Some(&plan), origin, false).map(Some)
+    // Продолжение пробного прогона — тоже пробное: иначе записанное действие совершилось бы без слова человека.
+    let shadow = source.manifest["mode"] == "shadow";
+    if shadow {
+        burnex_engine::shadow::check_declarations(&expanded.pipeline)?;
+    }
+    let origin = Origin { env, agent: named("agent_override"), address: named("pipeline_address"), shadow, trigger: None };
+    launch(place, burnex_home, node_bin, &expanded, Some(&plan), origin, false, chain).map(Some)
 }
 
 /// Записи манифеста о встроенных плагинах бэкендов: имя, версия и модуль в поставке движка.
@@ -395,16 +381,45 @@ fn plugin_records(resolved: &Resolved, node_bin: &Path) -> Vec<Value> {
     resolved.shipped_plugins.iter().filter_map(|module| module.rsplit('/').next()).map(|name| serde_json::json!({ "name": name, "version": "0.1.0", "source": modules.join(name).join("index.js").to_string_lossy() })).collect()
 }
 
+/// Цепочка прогонов одной команды: решение `restart` просит следующий.
+#[derive(Default)]
+struct Chain {
+    /// Просьба остановиться — одна на всю цепочку. Первый SIGINT или SIGTERM просит, второй обрывает процесс, как обычно.
+    cancel: Option<Arc<AtomicBool>>,
+    /// Каталог прогона, который решено перезапустить, и шаг, с которого.
+    restart: Option<(PathBuf, String)>,
+}
+
+impl Chain {
+    fn cancel(&mut self) -> Result<Arc<AtomicBool>> {
+        if let Some(cancel) = &self.cancel {
+            return Ok(Arc::clone(cancel));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            signal_hook::flag::register_conditional_default(signal, Arc::clone(&cancel))?;
+            signal_hook::flag::register(signal, Arc::clone(&cancel))?;
+        }
+        self.cancel = Some(Arc::clone(&cancel));
+        Ok(cancel)
+    }
+
+    /// Следующий прогон цепочки. Просьбу остановиться поднял сам перезапуск: она исполнена и снимается.
+    fn next(&mut self) -> Option<(PathBuf, String)> {
+        let next = self.restart.take()?;
+        if let Some(cancel) = &self.cancel {
+            cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(next)
+    }
+}
+
 /// Запустить прогон раскрытого пайплайна.
-fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>, origin: Origin, quiet: bool) -> Result<i32> {
+#[allow(clippy::too_many_arguments)]
+fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &ExpandedPipeline, resume: Option<&burnex_engine::resume::Plan>, origin: Origin, quiet: bool, chain: &mut Chain) -> Result<i32> {
     let Place { resolved, cwd, .. } = *place;
     let runs_root = runs_root(resolved, burnex_home)?;
-    // Первый SIGINT или SIGTERM просит прогон остановиться; второй обрывает процесс, как обычно.
-    let cancel = Arc::new(AtomicBool::new(false));
-    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-        signal_hook::flag::register_conditional_default(signal, Arc::clone(&cancel))?;
-        signal_hook::flag::register(signal, Arc::clone(&cancel))?;
-    }
+    let cancel = chain.cancel()?;
     let plugins = plugin_records(resolved, node_bin);
     let outcome = burnex_engine::run_pipeline(burnex_engine::RunOptions {
         expanded,
@@ -414,6 +429,7 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         cwd,
         engine_root: &place.engine.to_string_lossy(),
         plugins,
+        adapters: &adapters(resolved),
         runs_root: &runs_root,
         bin_path: &node_bin.to_string_lossy(),
         base_env: std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).filter(|(name, _)| name != "BURNEX_EXECUTOR").collect(),
@@ -436,12 +452,15 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
             Ok(CONFIG_ERROR)
         }
         // Предстартовый отказ — диагностика с местом и кодом ошибки конфигурации, как у проверки пайплайна.
-        outcome => outcome.or_else(|error| error.downcast::<burnex_base::Fault>().map(refuse_at)),
+        Err(error) => error.downcast::<burnex_base::Fault>().map(refuse_at),
+        Ok(finished) => {
+            chain.restart = finished.restart;
+            Ok(finished.exit_code)
+        }
     }
 }
 
-/// `None` — схему пайплайна проверит только движок.
-fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> std::result::Result<Option<i32>, Fault> {
+fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> std::result::Result<i32, Fault> {
     let cwd = place.cwd;
     let legacy = !cwd.join(".burnex").exists() && cwd.join(".stepcast").exists();
     let target = target.unwrap_or_else(|| default_target(cwd));
@@ -449,11 +468,8 @@ fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> s
     // Без раскрытия проверять нечего: такая ошибка одна, и печатается она диагностикой.
     let expanded = match expand_target(place, &found, inputs) {
         Ok(expanded) => expanded,
-        Err(fault) => return Ok(Some(refuse_at(fault))),
+        Err(fault) => return Ok(refuse_at(fault)),
     };
-    if burnex_document::uses::foreign_schema(&expanded.pipeline).is_some() {
-        return Ok(None);
-    }
     let mut diagnostics = check(place, &expanded);
     if legacy {
         diagnostics.push(Diagnostic {
@@ -469,10 +485,10 @@ fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> s
     let warnings = diagnostics.len() - errors;
     if has_errors(&diagnostics) {
         println!("{target}: ошибок {errors}, предупреждений {warnings}");
-        return Ok(Some(CONFIG_ERROR));
+        return Ok(CONFIG_ERROR);
     }
     println!("{}", if warnings == 0 { format!("ok: {target}") } else { format!("ok: {target} (предупреждений {warnings})") });
-    Ok(Some(0))
+    Ok(0)
 }
 
 /// Значение так, как его печатает `String(value)` в JavaScript.
@@ -656,31 +672,42 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, command: &str, args: &[S
     let (engine, node_bin) = supply(node_bin)?;
     let user_home = user_home();
     let place = Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine };
-    match call {
-        Call::Lint { target, inputs } => Ok(lint(&place, target, &inputs)?),
+    let mut chain = Chain::default();
+    let done = match call {
+        Call::Lint { target, inputs } => Ok(Some(lint(&place, target, &inputs)?)),
         Call::Run(call) => {
             let own = match call.agent.as_deref().map(|agent| resolve_with_agent(&cwd, burnex_home, agent)).transpose() {
                 Ok(own) => own,
                 Err(fault) => return Ok(Some(refuse(fault.message, fault.hint))),
             };
-            run_pipeline(&Place { resolved: own.as_ref().unwrap_or(&resolved), ..place }, burnex_home, node_bin, call)
+            run_pipeline(&Place { resolved: own.as_ref().unwrap_or(&resolved), ..place }, burnex_home, node_bin, call, &mut chain)
         }
-        Call::Resume { run, inputs, from, dry_run } => {
-            let outcome = (|| {
-                let source = read_source(&resolved, &cwd, burnex_home, run.as_deref())?;
-                if !source.led_by_rust() {
-                    return Ok(None);
-                }
-                // Возобновление идёт с агентом исходного прогона: собственного флага у `resume` нет.
-                let own = source.manifest["agent_override"].as_str().map(|agent| resolve_with_agent(&cwd, burnex_home, agent)).transpose()?;
-                resume_pipeline(&Place { resolved: own.as_ref().unwrap_or(&resolved), ..place }, burnex_home, node_bin, source, (&inputs, from.as_deref(), dry_run))
-            })();
-            outcome.or_else(|error| Ok(Some(refuse_at(error.downcast::<Fault>()?))))
-        }
+        Call::Resume { run, inputs, from, dry_run } => resume(&place, burnex_home, node_bin, run.as_deref(), (&inputs, from.as_deref(), dry_run), &mut chain),
         Call::Config { flags, pipeline } => Ok(Some(config(&Place { resolved: &resolve_at(&cwd, burnex_home, flags)?, ..place }, node_bin, pipeline)?)),
         Call::Context(wanted) => crate::context::run(&place, burnex_home, wanted).map(Some),
         Call::Schema { .. } => unreachable!("схема записана выше"),
+    };
+    let Ok(Some(mut code)) = done else { return done };
+    // Решение человека перезапустило прогон: возобновляется он тут же, с агентом своего манифеста и без ленты хода.
+    while let Some((run_dir, from)) = chain.next() {
+        let run = run_dir.file_name().unwrap_or_default().to_string_lossy();
+        code = resume(&place, burnex_home, node_bin, Some(&run), (&Map::new(), Some(&from), false), &mut chain)?.unwrap_or(CONFIG_ERROR);
     }
+    Ok(Some(code))
+}
+
+/// Возобновить прогон. `None` — его вёл Node, он его и возобновляет.
+fn resume(place: &Place, burnex_home: &Path, node_bin: &Path, run: Option<&str>, call: (&Map<String, Value>, Option<&str>, bool), chain: &mut Chain) -> Result<Option<i32>> {
+    let mut lead = || {
+        let source = read_source(place.resolved, place.cwd, burnex_home, run)?;
+        if !source.led_by_rust() {
+            return Ok(None);
+        }
+        // Возобновление идёт с агентом исходного прогона: собственного флага у `resume` нет.
+        let own = source.manifest["agent_override"].as_str().map(|agent| resolve_with_agent(place.cwd, burnex_home, agent)).transpose()?;
+        resume_pipeline(&Place { resolved: own.as_ref().unwrap_or(place.resolved), ..*place }, burnex_home, node_bin, source, call, chain)
+    };
+    lead().or_else(|error: anyhow::Error| Ok(Some(refuse_at(error.downcast::<Fault>()?))))
 }
 
 #[cfg(test)]

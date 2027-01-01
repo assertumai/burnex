@@ -1,0 +1,16 @@
+{
+  "code": 1,
+  "status": "failed",
+  "events": [
+    {"kind": "step.finished", "job": "cursor", "step": "mode", "status": "success"},
+    {"kind": "job.errored", "job": "cursor", "detail": "Бэкенд cursor-agent не применяет permissions.allow"},
+    {"kind": "job.errored", "job": "cursor-mode", "detail": "Бэкенд cursor-agent не знает режима доступа plan"},
+    {"kind": "job.errored", "job": "copilot-mode", "detail": "Бэкенд copilot не применяет permissions.mode (plan)"},
+    {"kind": "job.errored", "job": "copilot-rules", "detail": "Бэкенд copilot не применяет permissions.deny"},
+    {"kind": "step.finished", "job": "antigravity", "step": "mode", "status": "success"},
+    {"kind": "job.errored", "job": "antigravity", "detail": "Бэкенд antigravity не применяет permissions.deny"},
+    {"kind": "job.errored", "job": "antigravity-mode", "detail": "Бэкенд antigravity не знает режима доступа enabled"},
+    {"kind": "job.errored", "job": "codex-mode", "detail": "Бэкенд codex не знает режима доступа plan"},
+    {"kind": "job.errored", "job": "long-prompt", "detail": "Промпт шага не помещается в аргумент запуска copilot: предел 128 KiB вместе с --prompt="}
+  ]
+}

@@ -8,7 +8,7 @@ use burnex_base::Fault;
 use burnex_base::units::{format_columns, format_tokens};
 use burnex_document::model::{ContextEntry, Job, Pipeline, StepBody};
 use burnex_document::paths::resolve;
-use burnex_engine::context::{Assembled, Sources, assemble, has_range, item_ref_paths};
+use burnex_engine::context::{Assembled, Sources, assemble, item_ref_paths};
 use serde_json::{Map, Value};
 
 use crate::checks::{Place, default_target, expand, runs_root};
@@ -65,12 +65,6 @@ pub fn run(place: &Place, burnex_home: &Path, wanted: Wanted) -> Result<i32> {
     let inherited: [(&str, &[ContextEntry]); 2] = if common.context_inherit { [("pipeline", &pipeline.context), ("job", &job.context)] } else { [("pipeline", &[]), ("job", &[])] };
     let mut levels: Vec<(String, &[ContextEntry])> = profile.iter().map(|(name, entries)| (format!("profile:{name}"), &entries[..])).collect();
     levels.extend(inherited.into_iter().chain([("step", &common.context[..])]).map(|(level, entries)| (level.to_string(), entries)));
-    if let Some(pattern) = levels.iter().flat_map(|(_, entries)| *entries).find_map(|entry| match entry {
-        ContextEntry::Path { path, .. } if has_range(path) => Some(path),
-        _ => None,
-    }) {
-        return Err(Fault::new(format!("Диапазон в шаблоне контекста не раскрывается: {pattern}")).hint("Перечислите значения: {1,2,3} вместо {1..3}").into());
-    }
 
     let outputs = upstream_outputs(&runs_root(place.resolved, burnex_home)?, cwd, pipeline, job)?;
     let known = !outputs.is_empty();

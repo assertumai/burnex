@@ -1,0 +1,50 @@
+version: 1
+kind: pipeline
+name: resume-defend
+fail_fast: false
+jobs:
+  claude:
+    steps:
+      - id: write
+        agent: claude
+        prompt: Напиши изменение claude.
+  codex:
+    steps:
+      - id: write
+        agent: codex
+        prompt: Напиши изменение codex.
+  cursor:
+    steps:
+      - id: write
+        agent: cursor-agent
+        prompt: Напиши изменение cursor.
+  gate:
+    needs: [claude, codex, cursor]
+    steps:
+      - id: pass
+        run: [sh, -c, 'test -f "$HOME/second"']
+  # Сессия имплементатора осталась в исходном прогоне: её защищает форк, а без форка — свежий агент с его отчётом.
+  look-claude:
+    needs: [gate, claude]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: claude.write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  look-codex:
+    needs: [gate, codex]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: codex.write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  look-cursor:
+    needs: [gate, cursor]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: cursor.write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json

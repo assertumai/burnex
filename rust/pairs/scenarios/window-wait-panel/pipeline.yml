@@ -1,0 +1,30 @@
+version: 1
+kind: pipeline
+name: window-wait-panel
+fail_fast: false
+budget: { tokens: 1M, on_exceed: wait }
+jobs:
+  # Ревьюер упёрся в окно один раз: пережидает и исполняется заново, соседей это не касается.
+  refused-once:
+    steps:
+      - id: look
+        review: ./refused.yml
+        prompt: Проведи ревью.
+        output_schema: ./schema.json
+  # Долю окна прогон измерил сам — у автора обсуждения.
+  share-once:
+    needs: [refused-once]
+    budget: { rate_limit_pct: 10, on_exceed: wait }
+    steps:
+      - id: talk
+        discuss: ./discuss.yml
+        prompt: Обсудите подход.
+        output_schema: ./plan.json
+  # Предел ожидания исчерпан: ожидание вырождается в остановку.
+  exhausted:
+    needs: [share-once]
+    steps:
+      - id: look
+        review: ./exhausted.yml
+        prompt: Проведи ревью.
+        output_schema: ./schema.json

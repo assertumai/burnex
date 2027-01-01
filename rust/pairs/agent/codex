@@ -1,23 +1,40 @@
 #!/usr/bin/env node
 // Подставной агент на месте программы `codex`: поток записей `codex exec --json`.
-// Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429.
+// Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429;
+// ДАЙ-JSON — ответ одним JSON по схеме; ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ, ВЕРДИКТ-КРИВОЙ — вердикт судьи тем же видом.
 // Расход продолженного диалога — сумма с его начала, как у codex-cli 0.177: счёт ходов лежит в $HOME.
+// Форк (`exec fork <нить>`) получает нить `fork-<нить>`; STUB_FORK=раз — первый форк в каталоге шага не удаётся.
 // Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { panelAnswer } from './panel.js';
 
 const args = process.argv.slice(2);
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (prompt += chunk));
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
   const resumed = args[1] === 'resume';
-  const thread = resumed ? args[2] : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
+  const forked = args[1] === 'fork';
+  const thread = resumed ? args[2] : forked ? `fork-${args[2]}` : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
   const out = (record) => console.log(JSON.stringify(record));
+  if (forked && process.env.STUB_FORK === 'раз') {
+    const mark = join(process.env.BURNEX_STEP_DIR, 'stub-fork-once');
+    if (!existsSync(mark)) {
+      writeFileSync(mark, '');
+      process.exit(1);
+    }
+  }
   out({ type: 'thread.started', thread_id: thread });
   out({ type: 'item.completed', item: { type: 'command_execution', command: 'ls', aggregated_output: 'pipeline.yml', exit_code: 0 } });
   console.log('строка не по формату');
+  // ГОТОВ-ЖДИ — как у подставного claude: файл `ready` в доме и полминуты ожидания, пока не отменят; после возобновления не ждёт.
+  if (prompt.includes('ГОТОВ-ЖДИ') && !existsSync(join(process.env.HOME, 'second'))) {
+    writeFileSync(join(process.env.HOME, 'ready'), '');
+    await sleep(30_000);
+  }
   if (prompt.includes('ОКНО')) {
     out({ type: 'error', message: JSON.stringify({ status: 429, error: { message: 'usage limit reached' } }) });
     process.exit(1);
@@ -26,7 +43,10 @@ process.stdin.on('end', () => {
     out({ type: 'turn.failed', error: { message: 'модель недоступна' } });
     process.exit(1);
   }
-  out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=')).map((arg) => ` | ${arg}`).join('')}` } });
+  const json = prompt.includes('ВЕРДИКТ-ДА') ? { pass: true, reason: 'утверждение верно' } : prompt.includes('ВЕРДИКТ-НЕТ') ? { pass: false, reason: 'утверждение неверно' } : prompt.includes('ВЕРДИКТ-КРИВОЙ') ? { pass: 'да' } : prompt.includes('ДАЙ-JSON') ? { verdict: 'ok', score: 3 } : panelAnswer(prompt)?.answer;
+  const settings = args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=') || (arg.startsWith('service_tier=') && !arg.includes('default')));
+  if (json !== undefined) out({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(json) } });
+  else out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${settings.map((arg) => ` | ${arg}`).join('')}` } });
   const ledger = join(process.env.HOME, `.codex-turns-${thread}`);
   const turns = (resumed && existsSync(ledger) ? Number(readFileSync(ledger, 'utf8')) : 0) + 1;
   writeFileSync(ledger, String(turns));

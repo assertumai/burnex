@@ -1,0 +1,7 @@
+{
+  "code": 2,
+  "status": "none",
+  "printed": ["BURNEX_CODEX_SERVICE_TIER: неизвестный тариф turbo; допустимы standard, fast, flex"],
+  "events": [{"kind": "run.started"}],
+  "absent": [{"kind": "job.started"}]
+}

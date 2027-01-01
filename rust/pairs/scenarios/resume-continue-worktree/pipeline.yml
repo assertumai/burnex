@@ -1,0 +1,21 @@
+version: 1
+kind: pipeline
+name: resume-continue-worktree
+workspace: { mode: worktree }
+jobs:
+  prepare:
+    steps:
+      - id: look
+        run: [sh, -c, 'ls | sort']
+  chat:
+    needs: [prepare]
+    attempts: { max: 2 }
+    steps:
+      - id: one
+        run: [echo, до]
+      - id: two
+        prompt: Вопрос ГОТОВ-ЖДИ
+      - id: three
+        prompt: Ещё вопрос ПИШИ-log.txt
+      - id: show
+        run: [sh, -c, 'cat log.txt']

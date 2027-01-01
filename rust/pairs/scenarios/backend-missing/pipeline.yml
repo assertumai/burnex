@@ -1,0 +1,10 @@
+version: 1
+kind: pipeline
+name: backend-missing
+budget: { tokens: 1M }
+jobs:
+  only:
+    steps:
+      - id: ask
+        agent: codex
+        prompt: Плагин бэкенда не подключён

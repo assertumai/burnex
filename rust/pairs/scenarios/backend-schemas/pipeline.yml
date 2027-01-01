@@ -1,0 +1,43 @@
+version: 1
+kind: pipeline
+name: backend-schemas
+fail_fast: false
+budget: { tokens: 1M, cost: $5 }
+jobs:
+  codex:
+    steps:
+      - id: ask
+        agent: codex
+        output_schema: ./schemas/verdict.json
+        prompt: ДАЙ-JSON. Схему получает codex.
+      - id: plain
+        agent: codex
+        prompt: ДАЙ-JSON. Схемы нет, а ответ — JSON.
+      - id: silent
+        agent: codex
+        output_schema: ./schemas/verdict.json
+        prompt: Ответ не по схеме
+  antigravity:
+    steps:
+      - id: ask
+        agent: antigravity
+        output_schema: ./schemas/verdict.json
+        prompt: ДАЙ-JSON. Схему получает antigravity.
+  text:
+    steps:
+      - id: cursor
+        agent: cursor-agent
+        output_schema: ./schemas/verdict.json
+        prompt: ДАЙ-JSON. Схему держит движок.
+      - id: copilot
+        agent: copilot
+        output_schema: ./schemas/verdict.json
+        prompt: ДАЙ-JSON. Схему держит движок.
+  effort:
+    steps:
+      - id: dropped
+        agent: cursor-agent
+        prompt: Effort из настроек отбрасывается с записью
+      - id: passed
+        agent: codex
+        prompt: Effort из настроек передаётся

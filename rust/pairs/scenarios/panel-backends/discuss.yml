@@ -1,0 +1,9 @@
+version: 1
+kind: discussion-strategy
+name: discuss
+rounds: 1
+participants:
+  - { id: cursor, agent: cursor-agent }
+  - { id: pilot, agent: copilot }
+author: { agent: antigravity }
+aggregator: { agent: codex }

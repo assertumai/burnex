@@ -1,0 +1,31 @@
+version: 1
+kind: pipeline
+name: panel-backends
+fail_fast: false
+budget: { tokens: 1M }
+jobs:
+  # Участники на всех бэкендах: схему каждому держит движок либо сам бэкенд.
+  build:
+    steps:
+      - id: write
+        agent: codex
+        prompt: Напиши изменение.
+      - id: look
+        review: ./strategy.yml
+        implementer: write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  talk:
+    steps:
+      - id: discuss
+        discuss: ./discuss.yml
+        prompt: Обсудите подход. ВОЗРАЖЕНИЕ-СПОР.
+        output_schema: ./schemas/plan.json
+  # Права, которых бэкенд участника не применяет, — отказ работы на первом же его вызове.
+  rights:
+    steps:
+      - id: look
+        review: ./plain.yml
+        permissions: { allow: [Read] }
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json

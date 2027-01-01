@@ -1,0 +1,5 @@
+{
+  "type": "object",
+  "required": ["verdict"],
+  "properties": { "verdict": { "type": "string" }, "score": { "type": "integer" } }
+}

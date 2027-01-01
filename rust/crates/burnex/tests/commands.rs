@@ -710,3 +710,54 @@ fn a_command_of_a_foreign_plugin_goes_to_the_engine() {
         assert_eq!(bed.rust(words), (Some(4), format!("движок: {}\n", words.join(" ")), String::new()));
     }
 }
+
+/// Возобновление и перезапуск пробного прогона остаются пробными. Node исполняет их по-настоящему,
+/// поэтому парного сценария здесь нет.
+#[test]
+fn a_shadow_run_stays_shadow_when_continued() {
+    let bed = Bed::new();
+    bed.write(
+        "project/burnex.yml",
+        "version: 1\nkind: pipeline\nname: dry\nbudget: { wallclock: 2m }\njobs:\n  only:\n    session: per_step\n    steps:\n      - { id: first, run: 'true', external: false }\n      - { id: send, run: 'touch sent', external: true }\n      - id: approve\n        decision:\n          prompt: Дальше?\n          outcomes: { ok: continue, again: { effect: restart, label: Заново } }\n      - { id: again, run: 'touch sent', external: true }\n      - { id: last, run: 'test -f ready', external: false }\n",
+    );
+    let binary = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_burnex"));
+        command.current_dir(bed.project()).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", bed.home()).env("BURNEX_NODE_BIN", repo().join("dist/src/bin.js"));
+        command
+    };
+    let decide = |known: usize, words: &[&str]| {
+        for _ in 0..600 {
+            if let Some(run) = bed.runs().get(known) {
+                let id = run.file_name().unwrap().to_string_lossy().into_owned();
+                if binary().args(["decide", &id]).args(words).output().unwrap().status.success() {
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("решения так и не спросили: {:?}", bed.runs());
+    };
+    let mut led = binary().args(["run", "--shadow"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    decide(0, &["again", "--from", "only/first"]);
+    decide(1, &["ok"]);
+    assert_eq!(led.wait().unwrap().code(), Some(1));
+    bed.write("project/ready", "");
+    let mut resumed = binary().args(["resume", "latest"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    // Решение прошлого прогона могло перенестись: тогда спрашивать не о чем.
+    for _ in 0..600 {
+        if resumed.try_wait().unwrap().is_some() {
+            break;
+        }
+        if let Some(run) = bed.runs().get(2) {
+            binary().args(["decide", &run.file_name().unwrap().to_string_lossy(), "ok"]).output().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(resumed.wait().unwrap().code(), Some(0));
+    assert_eq!(bed.runs().len(), 3);
+    for run in bed.runs() {
+        let manifest: Value = serde_json::from_str(&fs::read_to_string(run.join("run.json")).unwrap()).unwrap();
+        assert_eq!(manifest["mode"], "shadow", "{}", run.display());
+    }
+    assert!(!bed.project().join("sent").exists(), "внешнее действие совершено");
+}

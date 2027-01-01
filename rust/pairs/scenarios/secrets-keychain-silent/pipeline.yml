@@ -1,0 +1,9 @@
+version: 1
+kind: pipeline
+name: secrets-keychain-silent
+secrets:
+  api-token: { provider: keychain, service: pairs-молчит, account: учётка }
+jobs:
+  uses:
+    steps:
+      - { id: named, secrets: [api-token], run: 'true' }

@@ -1,0 +1,68 @@
+version: 1
+kind: pipeline
+name: backend-rights
+fail_fast: false
+budget: { tokens: 1M }
+jobs:
+  cursor:
+    steps:
+      - id: mode
+        agent: cursor-agent
+        permissions: { mode: enabled }
+        prompt: Режим песочницы
+      - id: rules
+        agent: cursor-agent
+        permissions: { allow: [Read] }
+        prompt: Правил доступа нет
+  cursor-mode:
+    steps:
+      - id: ask
+        agent: cursor-agent
+        permissions: { mode: plan }
+        prompt: Незнакомый режим
+  copilot-mode:
+    steps:
+      - id: ask
+        agent: copilot
+        permissions: { mode: plan }
+        prompt: Режимов нет
+  copilot-rules:
+    steps:
+      - id: ask
+        agent: copilot
+        permissions: { deny: [Write] }
+        prompt: Правил доступа нет
+  antigravity:
+    steps:
+      - id: mode
+        agent: antigravity
+        permissions: { mode: plan }
+        prompt: Режим плана
+      - id: rules
+        agent: antigravity
+        permissions: { deny: [Write] }
+        prompt: Правил доступа нет
+  antigravity-mode:
+    steps:
+      - id: ask
+        agent: antigravity
+        permissions: { mode: enabled }
+        prompt: Незнакомый режим
+  codex-mode:
+    steps:
+      - id: ask
+        agent: codex
+        permissions: { mode: plan }
+        prompt: Незнакомый режим
+  long:
+    steps:
+      - id: fill
+        run: [node, -e, "process.stdout.write(JSON.stringify({ text: 'я'.repeat(70000) }))"]
+        output_schema: ./schemas/text.json
+    output: {}
+  long-prompt:
+    needs: [long]
+    steps:
+      - id: ask
+        agent: copilot
+        prompt: 'Слишком длинный запрос ${jobs.long.output.text}'

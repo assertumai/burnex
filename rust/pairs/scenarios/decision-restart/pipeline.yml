@@ -1,0 +1,25 @@
+version: 1
+kind: pipeline
+name: decision-restart
+fail_fast: false
+jobs:
+  ship:
+    session: per_step
+    steps:
+      - id: plan
+        run: 'echo план >> plan.txt'
+      - id: build
+        run: 'echo сборка >> build.txt'
+      - id: approve
+        decision:
+          prompt: Выпускаем?
+          outcomes: { ok: continue, again: { effect: restart, label: Заново } }
+      - id: release
+        run: [cat, plan.txt, build.txt]
+  # Решает `person.sh`: первый ответ называет чужой шаг и отвергается, второй перезапускает прогон,
+  # а в возобновлённом пускает дальше.
+  report:
+    needs: [ship]
+    steps:
+      - id: note
+        run: echo отчёт

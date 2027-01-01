@@ -1,0 +1,9 @@
+version: 1
+kind: pipeline
+name: secrets-multiline
+secrets:
+  api-token: { provider: env-file, file: vault.env }
+jobs:
+  uses:
+    steps:
+      - { id: named, secrets: [api-token], run: 'true' }

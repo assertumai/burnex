@@ -1,0 +1,7 @@
+{
+  "code": 2,
+  "status": "none",
+  "printed": ["Бэкенд codex не умеет запускать агента без MCP-серверов пользователя"],
+  "events": [{"kind": "run.started"}],
+  "absent": [{"kind": "job.started"}]
+}

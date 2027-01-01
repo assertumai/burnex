@@ -1,0 +1,9 @@
+version: 1
+kind: step
+name: typo
+description: Опечатка в виде
+file: ./torn.sh
+params:
+  type: object
+  properties:
+    tree: { type: strng }

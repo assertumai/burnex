@@ -1,0 +1,19 @@
+version: 1
+kind: pipeline
+name: resume-continue-touched
+workspace: { mode: worktree }
+jobs:
+  prepare:
+    steps:
+      - id: make
+        run: [sh, -c, 'echo made > made.txt']
+  chat:
+    needs: [prepare]
+    attempts: { max: 2 }
+    steps:
+      - id: one
+        run: [sh, -c, 'echo до >> log.txt']
+      - id: two
+        prompt: Вопрос ПИШИ-log.txt ГОТОВ-ЖДИ
+      - id: show
+        run: [sh, -c, 'cat made.txt log.txt']

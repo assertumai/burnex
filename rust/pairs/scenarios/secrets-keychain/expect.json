@@ -1,0 +1,6 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [{"kind": "job.finished", "job": "uses", "status": "success"}],
+  "secret": { "значение-учётка-pairs-служба": [], "значение-учётка-pairs-ключ": [] }
+}

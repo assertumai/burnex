@@ -1,0 +1,13 @@
+{
+  "code": 3,
+  "status": "budget_exceeded",
+  "events": [
+    {"kind": "backend.refused", "job": "refused-once", "step": "look", "class": "rate_limit"},
+    {"kind": "budget.resumed", "job": "refused-once", "step": "look"},
+    {"kind": "job.finished", "job": "refused-once", "status": "success"},
+    {"kind": "budget.exceeded", "job": "share-once", "step": "talk", "dimension": "rate_limit"},
+    {"kind": "budget.resumed", "job": "share-once", "step": "talk"},
+    {"kind": "job.finished", "job": "share-once", "status": "success"},
+    {"kind": "job.finished", "job": "exhausted", "status": "budget_exceeded"}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "code": 2,
+  "status": "none",
+  "printed": ["Адаптер бэкенда codex не предоставлен ни встроенно, ни плагином"],
+  "events": [{"kind": "run.started"}],
+  "absent": [{"kind": "job.started"}]
+}

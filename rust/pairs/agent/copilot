@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 // Подставной агент на месте программы `copilot`: ответ простым текстом, без записей и расхода.
-// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — код 1.
+// Запрос приходит аргументом `--prompt=`. Слово ОТКАЗ — код 1;
+// ДАЙ-JSON, ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ — ответ кончается блоком json.
+import { panelAnswer } from './panel.js';
+
 const prompt = (process.argv.find((arg) => arg.startsWith('--prompt=')) ?? '').slice('--prompt='.length);
 const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
+// Вердикт судьи и ответ по схеме: блок json в конце текста.
+const json = prompt.includes('ВЕРДИКТ-ДА') ? { pass: true, reason: 'утверждение верно' } : prompt.includes('ВЕРДИКТ-НЕТ') ? { pass: false, reason: 'утверждение неверно' } : prompt.includes('ДАЙ-JSON') ? { verdict: 'ok', score: 3 } : panelAnswer(prompt)?.answer;
+const tail = json === undefined ? '' : `\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
 console.log('');
 console.log(`копилот: ${first}`);
 console.log('');
-console.log('вторая строка ответа');
+console.log(`вторая строка ответа${tail}`);
 console.log('');
 if (prompt.includes('ОТКАЗ')) {
   console.error('copilot: нет доступа к модели');

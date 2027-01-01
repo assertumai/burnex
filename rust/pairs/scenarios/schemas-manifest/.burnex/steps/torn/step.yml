@@ -1,0 +1,9 @@
+version: 1
+kind: step
+name: torn
+description: Ссылка в никуда
+file: ./torn.sh
+params:
+  type: object
+  properties:
+    tree: { $ref: '#/$defs/no' }

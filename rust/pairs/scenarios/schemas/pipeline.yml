@@ -1,0 +1,82 @@
+version: 1
+kind: pipeline
+name: schemas
+fail_fast: false
+concurrency: 1
+jobs:
+  good:
+    output: {}
+    steps:
+      - id: tree
+        run: 'echo "{\"name\": \"дуб\", \"kids\": [{\"name\": \"ветка\"}], \"x-why\": 1, \"x-when\": \"да\"}"'
+        output_schema: ./schemas/tree.json
+        expect: [{ schema: ./schemas/tree.json }]
+  bad-tree:
+    steps:
+      - id: tree
+        run: 'echo "{\"name\": \"д\", \"kids\": [{\"x-a\": null}, {\"name\": \"ветка\", \"лишнее поле\": 1}, {\"name\": 5}], \"x-why\": 1}"'
+        output_schema: ./schemas/tree.json
+        expect: [{ schema: ./schemas/tree.json }]
+  bad-pair:
+    steps:
+      - id: pair
+        run: 'echo "{\"pair\": [1, 2.5, 3], \"tags\": [\"ok\", \"no\"], \"note\": null}"'
+        output_schema: ./schemas/pair.json
+        expect: [{ schema: ./schemas/pair.json }]
+  script:
+    steps:
+      - id: answer
+        script: answer.sh
+        output_schema: ./schemas/tree.json
+  plant:
+    needs: [good]
+    steps:
+      - id: fits
+        uses: plant
+        with:
+          tree: { leaf1: '${jobs.good.output.name}' }
+      - id: wrong
+        uses: plant
+        with:
+          tree: { leaf1: '${jobs.good.output.kids}', bark: 1 }
+  agent:
+    steps:
+      - id: ask
+        agent: cursor-agent
+        output_schema: ./schemas/tree.json
+        prompt: ДАЙ-JSON. Схему держит движок.
+  draft7:
+    steps:
+      - id: check
+        run: 'echo "{}"'
+        output_schema: ./schemas/draft7.json
+        expect: [{ schema: ./schemas/draft7.json }]
+  nowhere:
+    steps:
+      - id: check
+        run: 'echo "{}"'
+        output_schema: ./schemas/nowhere.json
+        expect: [{ schema: ./schemas/nowhere.json }]
+  invalid:
+    steps:
+      - id: check
+        run: 'echo "{}"'
+        output_schema: ./schemas/invalid.json
+        expect: [{ schema: ./schemas/invalid.json }]
+  torn:
+    steps:
+      - id: check
+        run: 'echo "{}"'
+        output_schema: ./schemas/torn.json
+        expect: [{ schema: ./schemas/torn.json }]
+  draft7-script:
+    steps:
+      - id: answer
+        script: answer.sh
+        output_schema: ./schemas/draft7.json
+  nowhere-agent:
+    steps:
+      - id: ask
+        agent: cursor-agent
+        output_schema: ./schemas/nowhere.json
+        prompt: ДАЙ-JSON. Схема негодна.

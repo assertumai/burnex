@@ -1,8 +1,9 @@
 //! Шаг `decision`: прогон ждёт решения человека — файла `decisions/<wait_id>.json`
 //! в каталоге прогона — либо срока с исходом `on_expire`.
 //!
-//! Исход `continue` пускает работу дальше, `reject` отменяет прогон. Исход `restart`
-//! исполнитель не ведёт: пайплайн с ним называет [`unsupported`].
+//! Исход `continue` пускает работу дальше, `reject` отменяет прогон, `restart` отменяет его и просит
+//! возобновить с названного шага: новый прогон заводит команда. Попытка у шага одна: повтор — второй
+//! вопрос тому же человеку, и проверка пайплайна его не пускает.
 
 use std::fs;
 use std::thread;
@@ -10,13 +11,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use burnex_base::units::{Amount, parse_duration};
+use burnex_document::model::Predicate;
 use burnex_journal::atomic_write;
 use burnex_journal::clock::{iso, now_ms, parse_iso};
 use burnex_journal::decision::Proposed;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::step::{Performed, Place};
+use crate::step::{Check, Performed, Place};
 use crate::{Engine, document};
 
 /// Как часто ожидание перечитывает файл решения.
@@ -29,11 +31,6 @@ fn outcomes_of(fields: &Value) -> Map<String, Value> {
         full => full.clone(),
     };
     fields["outcomes"].as_object().into_iter().flatten().map(|(name, raw)| (name.clone(), normal(raw))).collect()
-}
-
-/// Чего в шаге `decision` исполнитель не умеет.
-pub(crate) fn unsupported(fields: &Value) -> Option<&'static str> {
-    outcomes_of(fields).values().any(|outcome| outcome["effect"] == "restart").then_some("исход restart у шага decision")
 }
 
 /// Запись решения по форме: объект с `outcome` и необязательными `reason`, `restart_from` — строками.
@@ -85,16 +82,26 @@ pub(crate) fn collect_pending(source_dir: &std::path::Path, source_run_id: &str)
     Ok(pending.into_values().collect())
 }
 
-/// Предложенное решение, проверенное по перечню ожидания; отказ — текстом для события.
-fn validate(outcomes: &Map<String, Value>, outcome: &str, reason: Option<&str>) -> Result<Value, String> {
-    burnex_journal::decision::validate(outcomes, Proposed { outcome, reason, restart_from: None }, None).map_err(|refusal| refusal.message)
+/// Чем кончилось ожидание.
+enum Answer {
+    /// Запись решения.
+    Decided(Value),
+    /// Исполнитель вида шага отказал: прогон отменён либо срок не разобран.
+    Broken(String),
 }
 
 impl Engine<'_> {
-    pub(crate) fn perform_decision(&self, place: &Place, fields: &Value) -> Result<Performed> {
-        let Place { run, step, dir, started, key, .. } = *place;
+    /// Предложенное решение, проверенное по перечню ожидания и шагам прогона; отказ — текстом для события.
+    fn proposed(&self, outcomes: &Map<String, Value>, record: &Value) -> Result<Value, String> {
+        let known = self.pipeline.jobs.iter().flat_map(|job| std::iter::once(job.id.clone()).chain(job.steps.iter().map(|step| format!("{}/{}", job.id, step.common.id)))).collect();
+        let proposed = Proposed { outcome: record["outcome"].as_str().unwrap_or_default(), reason: record["reason"].as_str(), restart_from: record["restart_from"].as_str() };
+        burnex_journal::decision::validate(outcomes, proposed, Some(&known)).map_err(|refusal| refusal.message)
+    }
+
+    /// Дождаться решения.
+    fn await_decision(&self, place: &Place, fields: &Value) -> Result<Answer> {
+        let Place { run, step, key, .. } = *place;
         let (job_id, step_id) = (&run.job.id, &step.common.id);
-        let started_at = iso(now_ms());
         let outcomes = outcomes_of(fields);
 
         let since_ms = now_ms();
@@ -102,7 +109,10 @@ impl Engine<'_> {
         let identity = json!({ "job": job_id, "step": step_id, "attempt": 1, "iteration": run.iteration, "since": since });
         let wait_id: String = Sha256::digest(identity.to_string()).iter().take(8).map(|byte| format!("{byte:02x}")).collect();
         let deadline = match fields["deadline"].as_str() {
-            Some(text) => Some(iso(since_ms + parse_duration(Amount::Text(text), None).map_err(|fault| anyhow::anyhow!("срок шага decision: {}", fault.message))? as i64)),
+            Some(text) => match parse_duration(Amount::Text(text), None) {
+                Ok(length) => Some(iso(since_ms + length as i64)),
+                Err(fault) => return Ok(Answer::Broken(fault.message)),
+            },
             None => None,
         };
         let mut awaiting = json!({ "wait_id": wait_id, "job": job_id, "step": step_id, "outcomes": outcomes });
@@ -126,27 +136,16 @@ impl Engine<'_> {
         // Отказанное содержимое файла не разбирается повторно, пока его не сменят.
         let mut refused: Option<String> = None;
         let mut expiry_refused = false;
-        // Решение, перенесённое возобновлением, — первым же тактом и один раз: следующая итерация спрашивает заново.
-        let mut carried = self.state().carried_decisions.remove(&format!("{job_id}/{step_id}"));
         let decided: Option<(Value, &str)> = loop {
-            if run.canceled() {
+            // Завершающая работа отменённого прогона идёт до конца, но человека уже не ждёт.
+            if self.canceled() {
                 break None;
-            }
-            if let Some(Carried { record, source, key: answered, .. }) = carried.take() {
-                let verdict = if answered.as_deref() == Some(key) { validate(&outcomes, record["outcome"].as_str().unwrap_or_default(), record["reason"].as_str()) } else { Err("шаг, его входы или вопрос изменились с тех пор".to_string()) };
-                match verdict {
-                    Ok(decision) => break Some((decision, "user")),
-                    Err(detail) => refuse(format!("решение, перенесённое из прогона {}, не применено: {detail}", burnex_journal::short_run_id(&source)))?,
-                }
             }
             if let Ok(text) = fs::read_to_string(&file)
                 && refused.as_deref() != Some(&text)
             {
                 let proposed = serde_json::from_str::<Value>(&text).map_err(|error| format!("{name} нечитаем: {error}")).and_then(|raw| {
-                    match raw["outcome"].as_str().filter(|_| well_formed(&raw)) {
-                        Some(outcome) => validate(&outcomes, outcome, raw["reason"].as_str()),
-                        None => Err(format!("{name} не по форме: нужен объект с полем outcome и необязательными reason, restart_from — строками")),
-                    }
+                    if well_formed(&raw) { self.proposed(&outcomes, &raw) } else { Err(format!("{name} не по форме: нужен объект с полем outcome и необязательными reason, restart_from — строками")) }
                 });
                 match proposed {
                     Ok(decision) => break Some((decision, "user")),
@@ -156,10 +155,22 @@ impl Engine<'_> {
                     }
                 }
             }
+            // Решение, перенесённое возобновлением, — первым же тактом и один раз: следующая итерация спрашивает заново.
+            let carried = self.state().carried_decisions.remove(&format!("{job_id}/{step_id}"));
+            if let Some(Carried { record, source, key: answered, .. }) = carried {
+                let verdict = if answered.as_deref() == Some(key) { self.proposed(&outcomes, &record) } else { Err("шаг, его входы или вопрос изменились с тех пор".to_string()) };
+                match verdict {
+                    Ok(decision) => break Some((decision, "user")),
+                    Err(detail) => refuse(format!("решение, перенесённое из прогона {}, не применено: {detail}", burnex_journal::short_run_id(&source)))?,
+                }
+            }
             let expired = deadline.as_deref().and_then(parse_iso).is_some_and(|at| now_ms() >= at);
             if let (true, false, Some(on_expire), Some(deadline)) = (expired, expiry_refused, fields["on_expire"].as_str(), deadline.as_deref()) {
-                let reason = (outcomes.get(on_expire).map(|spec| &spec["effect"]) == Some(&json!("reject"))).then(|| format!("срок ожидания истёк ({deadline})"));
-                match validate(&outcomes, on_expire, reason.as_deref()) {
+                let mut expiry = json!({ "outcome": on_expire });
+                if outcomes.get(on_expire).is_some_and(|spec| spec["effect"] == "reject") {
+                    expiry["reason"] = json!(format!("срок ожидания истёк ({deadline})"));
+                }
+                match self.proposed(&outcomes, &expiry) {
                     Ok(decision) => break Some((decision, "deadline")),
                     Err(detail) => {
                         expiry_refused = true;
@@ -178,47 +189,93 @@ impl Engine<'_> {
         }
         self.refresh("running")?;
 
-        let plugin_step = ("plugin_step", json!({ "name": "decision", "plugin": "встроенный" }));
-        let attempt = |status: &str, reason: Option<&str>| {
+        let Some((decision, by)) = decided else { return Ok(Answer::Broken("прогон отменён".to_string())) };
+        // Запись решения: исход, эффект, кто решил, причина и шаг перезапуска.
+        let mut record = json!({ "outcome": decision["outcome"], "effect": decision["effect"], "by": by });
+        for field in ["reason", "restart_from"] {
+            if let Some(value) = decision.get(field) {
+                record[field] = value.clone();
+            }
+        }
+        let mut applied = json!({ "kind": "decision.applied", "wait_id": wait_id, "job": job_id, "step": step_id });
+        applied.as_object_mut().into_iter().for_each(|fields| fields.extend(record.as_object().cloned().unwrap_or_default()));
+        self.event(applied)?;
+        if by == "deadline" {
+            self.event(json!({ "kind": "decision.expired", "wait_id": wait_id, "job": job_id, "step": step_id, "outcome": decision["outcome"] }))?;
+        }
+        Ok(Answer::Decided(record))
+    }
+
+    pub(crate) fn perform_decision(&self, place: &Place, fields: &Value) -> Result<Performed> {
+        let Place { run, step, dir, tree_before, trail, started, .. } = *place;
+        let common = &step.common;
+        let (job_id, step_id) = (&run.job.id, &common.id);
+        let timeout = Duration::from_millis(common.timeout_ms.0 as u64);
+        let started_at = iso(now_ms());
+        let mut extra = vec![("plugin_step", json!({ "name": "decision", "plugin": "встроенный" }))];
+        let mut exceeded = None;
+        let report = |status: &str, reason: Option<&str>, results: &[Value], usage: Option<Value>| -> Result<Vec<Value>> {
+            atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
             let mut attempt = json!({ "attempt": 1, "status": status });
             if let Some(reason) = reason {
                 attempt["reason"] = json!(reason);
             }
             attempt["started_at"] = json!(started_at);
             attempt["finished_at"] = json!(iso(now_ms()));
-            vec![attempt]
+            if let Some(usage) = usage {
+                attempt["usage"] = usage;
+            }
+            Ok(vec![attempt])
         };
-        let Some((mut decision, by)) = decided else {
-            // Отмену прогона движок записывает отказом исполнителя вида шага: попытка failed, шаг canceled.
-            let reason = "Исполнитель вида шага decision отказал: прогон отменён";
-            atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [] })))?;
-            return Ok(Performed { status: "canceled", reason: Some(reason.to_string()), cause: "canceled", attempts: attempt("failed", Some(reason)), number: 1, extra: vec![plugin_step], exceeded: None, structured: None });
+        let decision = match self.await_decision(place, fields)? {
+            Answer::Decided(decision) => decision,
+            Answer::Broken(what) => {
+                let reason = format!("Исполнитель вида шага decision отказал: {what}");
+                let attempts = report("failed", Some(&reason), &[], None)?;
+                let (status, cause) = if run.canceled() { ("canceled", "canceled") } else { ("failed", "expect_failed") };
+                return Ok(Performed { status, reason: Some(reason), cause, attempts, number: 1, extra, exceeded, structured: None });
+            }
         };
+        extra.push(("decision", decision.clone()));
 
-        let mut applied = json!({ "kind": "decision.applied", "wait_id": wait_id, "job": job_id, "step": step_id, "outcome": decision["outcome"], "effect": decision["effect"], "by": by });
-        // Запись решения: исход, эффект, кто решил, причина.
-        let reason = decision.get("reason").cloned();
-        decision.as_object_mut().map(|fields| fields.shift_remove("reason"));
-        decision["by"] = json!(by);
-        if let Some(reason) = reason {
-            applied["reason"] = reason.clone();
-            decision["reason"] = reason;
-        }
-        self.event(applied)?;
-        if by == "deadline" {
-            self.event(json!({ "kind": "decision.expired", "wait_id": wait_id, "job": job_id, "step": step_id, "outcome": decision["outcome"] }))?;
+        if decision["effect"] != "continue" {
+            // Отклонение и перезапуск останавливают прогон целиком; действует решение, остановившее его первым.
+            let first = !self.cancel_flag().swap(true, std::sync::atomic::Ordering::SeqCst);
+            let reason = match decision["restart_from"].as_str().filter(|_| decision["effect"] == "restart") {
+                Some(from) => {
+                    if first {
+                        self.state().restart_from = Some(from.to_string());
+                    }
+                    format!("решение пользователя: перезапуск с {from}")
+                }
+                None => format!("решение пользователя: отклонено — {}", decision["reason"].as_str().unwrap_or_default()),
+            };
+            let attempts = report("canceled", Some(&reason), &[], None)?;
+            return Ok(Performed { status: "canceled", reason: Some(reason), cause: "canceled", attempts, number: 1, extra, exceeded, structured: None });
         }
 
-        if decision["effect"] == "continue" {
+        let env = self.attempt_env(run, step, dir, 1)?;
+        let bounded = common.expect.iter().any(|predicate| matches!(predicate, Predicate::ChangedOnly { .. }));
+        let changed = tree_before.filter(|_| bounded).and_then(|before| trail.changed_since(before));
+        let check = Check { exit_code: Some(0), text: "", cwd: &run.cwd, env: &env, changed, dir, attempt: 1, timeout, calls: &mut 0, structured: Some(&decision), cancel: run.cancel };
+        let results = self.evaluate_step(&common.expect, check)?;
+        // Сам шаг расхода не несёт: расход попытки — расход её судей.
+        let mut usage = None;
+        let trial = crate::judge::Trial { run, step, started, dir, task: crate::judge::describe_task(step), text: "", structured: Some(decision.clone()), attempt: 1, timeout, env: &env };
+        let (results, _) = self.judge_pass(&trial, &common.expect, results, &mut 0, &mut usage, &mut exceeded)?;
+        let failed: Vec<&Value> = results.iter().filter(|result| result["passed"] == false && result["hard"] == true).collect();
+        for result in &failed {
+            self.event(json!({ "kind": "expect.failed", "job": job_id, "step": step_id, "attempt": 1, "predicate": result["predicate"], "detail": result["detail"] }))?;
+        }
+        let reason = failed.first().map(|failed| failed["detail"].as_str().or(failed["predicate"].as_str()).unwrap_or_default().to_string());
+        let attempts = report(if reason.is_some() { "failed" } else { "success" }, reason.as_deref(), &results, usage)?;
+        let exceeded = exceeded.or_else(|| self.exceeded(run, Some((step, started)), None));
+        if run.canceled() {
+            return Ok(Performed { status: "canceled", reason, cause: "canceled", attempts, number: 1, extra, exceeded, structured: None });
+        }
+        if reason.is_none() {
             atomic_write(&dir.join("output.json"), &document(&decision))?;
-            atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [{ "predicate": "exit_code", "passed": true, "hard": true, "expected": 0, "actual": 0 }] })))?;
-            let exceeded = self.exceeded(run, Some((step, started)), None);
-            return Ok(Performed { status: "success", reason: None, cause: "", attempts: attempt("success", None), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded, structured: None });
         }
-        // Отклонение останавливает прогон целиком.
-        self.cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
-        let reason = format!("решение пользователя: отклонено — {}", decision["reason"].as_str().unwrap_or_default());
-        atomic_write(&dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": [] })))?;
-        Ok(Performed { status: "canceled", reason: Some(reason.clone()), cause: "canceled", attempts: attempt("canceled", Some(&reason)), number: 1, extra: vec![plugin_step, ("decision", decision)], exceeded: None, structured: None })
+        Ok(Performed { status: if reason.is_some() { "failed" } else { "success" }, reason, cause: "expect_failed", attempts, number: 1, extra, exceeded, structured: None })
     }
 }
