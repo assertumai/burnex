@@ -61,6 +61,7 @@ pub(crate) fn describe_task(step: &Step) -> String {
             ScriptOutcome::Unresolved(_) => path.clone(),
         },
         StepBody::Run { command, .. } => command.as_str().map_or_else(|| command.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" "), str::to_string),
+        StepBody::Plugin { fields, .. } => format!("Решение: {fields}"),
         _ => String::new(),
     }
 }

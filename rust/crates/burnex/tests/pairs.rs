@@ -99,7 +99,7 @@ impl Stage<'_> {
         }
         copy_dir(scenario, &project);
         // Настройки средства проекту не видны.
-        for own in ["expect.json", "between.sh"] {
+        for own in ["expect.json", "between.sh", "person.sh"] {
             drop(fs::remove_file(project.join(own)));
         }
         fs::create_dir_all(project.join(".burnex")).unwrap();
@@ -160,6 +160,19 @@ impl Stage<'_> {
         command.args(&self.executor.argv[1..]).args(args);
         self.clean(&mut command);
         command.envs(self.executor.env.iter().map(|(name, value)| (*name, value)));
+        // Человек, отвечающий идущему прогону: скрипт идёт рядом с командой, каталог прогонов — в RUNS.
+        let mut person = self.scenario.join("person.sh").exists().then(|| {
+            let mut script = Command::new("/bin/sh");
+            script.arg("-e").arg(self.scenario.join("person.sh"));
+            self.clean(&mut script);
+            script.env("RUNS", self.home.join(".burnex/runs")).stdout(Stdio::null()).spawn().unwrap()
+        });
+        if let Some(person) = &mut person {
+            let output = command.output().unwrap();
+            drop(person.kill());
+            drop(person.wait());
+            return output;
+        }
         let Some(trigger) = cancel_on else { return command.output().unwrap() };
         let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let started = Instant::now();
@@ -214,8 +227,15 @@ fn run_scenario(executor: &Executor, scenario: &Path, shared: &Path) -> Outcome 
     let mut words = vec!["run".to_string(), "pipeline.yml".to_string()];
     words.extend(lines(stage.setting("args")));
     let mut output = stage.call(&words, stage.setting("cancel-on").as_deref());
-    let mut run = stage.runs().into_iter().next();
+    // Решение `restart` заводит второй прогон той же командой: последний — тот, что возобновил другой.
+    let mut run = stage.runs().into_iter().max_by_key(|dir| fs::read_to_string(dir.join("run.json")).is_ok_and(|text| text.contains("\"resumed_from\"")));
     let mut source = None;
+    if let Some(chained) = stage.runs().into_iter().find(|dir| run.as_ref() != Some(dir)) {
+        let norm = Normalizer::new(&stage, run.as_deref(), Some(&chained));
+        collect(&chained, &chained, "first/", &norm, &mut snapshot);
+        ungroup(scenario, "first/", &mut snapshot);
+        source = Some(chained);
+    }
     // Сценарий с файлом `resume` возобновляется (строки файла — аргументы команды). Перед возобновлением
     // в доме появляется файл `second`: по нему шаг сценария отличает второй заход от первого.
     if let Some(resume) = stage.setting("resume") {
@@ -582,6 +602,8 @@ fn collect(run_dir: &Path, dir: &Path, prefix: &str, norm: &Normalizer, snapshot
         let content = fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&content);
         let journal = !is_user_data(&relative);
+        // Имя файла решения — хеш от момента вопроса: сверяется содержимое.
+        let relative = if relative.contains("decisions/") { format!("{prefix}decisions/<wait>.json") } else { relative };
         let value = if name.ends_with(".json") {
             // Файл выхода пишет скрипт сценария: негодный JSON сверяется как текст.
             serde_json::from_str(&text).map_or_else(

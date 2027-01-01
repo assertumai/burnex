@@ -137,14 +137,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<Stri
                         return at(what);
                     }
                 }
-                StepBody::Plugin { name, fields } if name == "decision" => {
-                    if let Some(what) = decision::unsupported(fields) {
-                        return at(what);
-                    }
-                    if !step.common.expect.is_empty() || step.common.attempts.max.0 > 1.0 {
-                        return at("проверки и повторы у шага decision");
-                    }
-                }
+                StepBody::Plugin { name, .. } if name == "decision" => {}
                 StepBody::Script { .. } => {}
                 // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
                 StepBody::Review { .. } | StepBody::Discuss { .. } => {
@@ -276,6 +269,8 @@ pub(crate) struct State<'a> {
     pub outputs: Vec<(String, String, Value)>,
     /// Решения, которых прогон сейчас ждёт.
     pub awaiting: Vec<Value>,
+    /// Шаг, с которого решение велело перезапустить прогон.
+    pub restart_from: Option<String>,
     /// Решения, перенесённые из исходного прогона: «работа/шаг» → запись решения и прогон, которому она писалась.
     pub(crate) carried_decisions: HashMap<String, decision::Carried>,
     /// Отрезки ожидания решения и сна до сброса окна лимита: в бюджет времени они не входят.
@@ -493,12 +488,17 @@ impl<'a> Engine<'a> {
         });
         if let Some(blocked) = blocked {
             document["resume"] = json!({ "command": format!("burnex resume {} --from {}", short_run_id(&self.run_id), self.resume_target(&blocked)), "blocked_by": blocked });
+        } else if let Some(from) = &state.restart_from {
+            document["resume"] = json!({ "command": format!("burnex resume {} --from {from}", short_run_id(&self.run_id)) });
         }
         if let Some(earliest) = state.wake.iter().min() {
             document["wake_at"] = json!(earliest);
         }
         if !state.awaiting.is_empty() {
             document["awaiting"] = json!(state.awaiting);
+        }
+        if let Some(from) = &state.restart_from {
+            document["restart_from"] = json!(from);
         }
         document["updated_at"] = json!(iso(now_ms()));
         document
@@ -612,8 +612,16 @@ impl State<'_> {
     }
 }
 
-/// Провести прогон. Возвращает код выхода команды `run`.
-pub fn run_pipeline(options: RunOptions) -> Result<i32> {
+/// Чем кончился прогон для команды.
+pub struct Finished {
+    /// Код выхода команды `run`.
+    pub exit_code: i32,
+    /// Решение велело перезапустить прогон: его каталог и шаг, с которого возобновить.
+    pub restart: Option<(PathBuf, String)>,
+}
+
+/// Провести прогон.
+pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
     let expanded = options.expanded;
     let pipeline = &expanded.pipeline;
     if let Some(what) = unsupported(expanded, options.config) {
@@ -705,7 +713,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         resume: options.resume,
         anchor_kind,
         source_commits,
-        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
+        state: Mutex::new(State { carried_decisions: HashMap::new(), writer, records, loops, masker, reported_withheld: HashSet::new(), reported_denials: HashSet::new(), context_sent: HashSet::new(), outputs: Vec::new(), awaiting: Vec::new(), restart_from: None, window_waits: Vec::new(), wake: Vec::new(), waits: Vec::new(), failure_note: options.resume.and_then(|plan| plan.failure_note.clone()), sessions: agent::Sessions::default(), usage: usage::UsageBook::new(catalog_as_of), exceeded: None, progress, started, feed: options.feed.then(Feed::default) }),
         trees: Mutex::new(RunTrees::default()),
         slots: slots::Slots::default(),
     };
@@ -796,9 +804,10 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
     let mut state = engine.state();
     (state.progress)(&format!("прогон {short}: {status}"));
     (state.progress)(&format!("журнал: {journal}"));
+    let finished = Finished { exit_code, restart: state.restart_from.take().map(|from| (engine.run_dir.clone(), from)) };
     // Итог `resume` короче: только исход и журнал.
     if options.resume.is_some() {
-        return Ok(exit_code);
+        return Ok(finished);
     }
     if (costly(&pipeline.budget) || pipeline.jobs.iter().any(|job| costly(&job.budget) || job.steps.iter().any(|step| costly(&step.common.budget)))) && state.usage.cost_never_reported() {
         (state.progress)("предупреждение: денежный потолок объявлен, но ни одна попытка не сообщила цены — потолок не применялся");
@@ -818,5 +827,5 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         }
         (state.progress)(&format!("наложить результат на текущее дерево: burnex apply {short}"));
     }
-    Ok(exit_code)
+    Ok(finished)
 }
