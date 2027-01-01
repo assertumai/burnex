@@ -9,10 +9,13 @@ mod context;
 mod develop;
 mod interface;
 mod marketplace;
+mod migrate;
 mod parts;
 mod pipelines;
 mod runs;
 mod serve;
+mod skill;
+mod update;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};

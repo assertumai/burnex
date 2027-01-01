@@ -148,7 +148,7 @@ fn package_conflicts(summaries: &[Value]) -> Vec<Value> {
 /// Сравнение строк как `localeCompare` в корневой локали для имён ресурсов:
 /// знаки раньше цифр, цифры раньше букв, буквы без учёта регистра (строчная
 /// раньше заглавной при прочих равных).
-fn locale_compare(left: &str, right: &str) -> Ordering {
+pub fn locale_compare(left: &str, right: &str) -> Ordering {
     let rank = |symbol: char| {
         let class = if symbol.is_alphabetic() { 2 } else if symbol.is_numeric() { 1 } else { 0 };
         let mark = match symbol {

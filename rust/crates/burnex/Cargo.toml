@@ -20,6 +20,9 @@ burnex-project = { path = "../burnex-project" }
 burnex-runcmd = { path = "../burnex-runcmd" }
 burnex-sandbox = { path = "../burnex-sandbox" }
 burnex-server = { path = "../burnex-server" }
+burnex-shellviews = { path = "../burnex-shellviews" }
+libc = "0.2"
+regress = "0.12.0"
 rpassword.workspace = true
 serde.workspace = true
 indexmap.workspace = true

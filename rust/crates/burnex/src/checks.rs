@@ -587,7 +587,7 @@ fn resolve_at(cwd: &Path, burnex_home: &Path, flags: Vec<(String, Value)>) -> st
     resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: user_home(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() })
 }
 
-fn user_home() -> PathBuf {
+pub(crate) fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
@@ -633,7 +633,7 @@ fn plan_refusal(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Корень поставки и `bin.js` в нём.
-fn supply(node_bin: Option<&Path>) -> Result<(PathBuf, &Path)> {
+pub(crate) fn supply(node_bin: Option<&Path>) -> Result<(PathBuf, &Path)> {
     engine_root(node_bin).zip(node_bin).context("корень поставки Burnex не найден: задайте путь к её bin.js в переменной BURNEX_NODE_BIN")
 }
 

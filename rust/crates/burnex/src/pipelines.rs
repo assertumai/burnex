@@ -54,6 +54,9 @@ fn ported(home: &Path, node_bin: Option<&Path>, command: &str, args: &[String]) 
         "propose" => burnex_knowledge::run_propose(args, &cwd, home),
         "merge-lanes" => burnex_lanes::run(args, &cwd, home),
         "init" | "project" => burnex_project::run(command, args, &cwd, home),
+        "skill" => crate::skill::run(node_bin, args, &cwd).map(Some),
+        "migrate-stepcast" => crate::migrate::run(args, &cwd).map(Some),
+        "update" => crate::update::run(node_bin, args).map(Some),
         _ => Ok(None),
     }
 }

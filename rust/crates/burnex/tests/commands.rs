@@ -2,6 +2,7 @@
 //! У вызова Rust в `PATH` нет `node`: команда, ушедшая движку, провалила бы сравнение.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,13 +53,13 @@ impl Bed {
         let bin = repo().join("dist/src/bin.js");
         assert!(bin.exists(), "нет {}: соберите движок командой `npm run build`", bin.display());
         let mut command = Command::new("node");
-        command.arg(bin).args(words).current_dir(self.project()).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", self.home());
+        command.arg(bin).args(words).current_dir(self.project()).env_clear().env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default())).env("HOME", self.home());
         Self::call(command)
     }
 
     fn rust(&self, words: &[&str]) -> Printed {
         let mut command = Command::new(env!("CARGO_BIN_EXE_burnex"));
-        command.args(words).current_dir(self.project()).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", self.home()).env("BURNEX_NODE_BIN", repo().join("dist/src/bin.js"));
+        command.args(words).current_dir(self.project()).env_clear().env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display())).env("HOME", self.home()).env("BURNEX_NODE_BIN", repo().join("dist/src/bin.js"));
         Self::call(command)
     }
 
@@ -67,6 +68,28 @@ impl Bed {
         let (node, rust) = (self.node(words), self.rust(words));
         assert_eq!(node, rust, "{words:?}: слева Node, справа Rust");
         rust
+    }
+
+    /// То же для вызова, меняющего файлы: перед каждой стороной всё готовится заново.
+    fn same_from(&self, prepare: &dyn Fn(), words: &[&str]) -> Printed {
+        let mut sides = [Self::node, Self::rust].map(|side| {
+            prepare();
+            let printed = side(self, words);
+            (printed, fs::read_to_string(self.root.join("log")).unwrap_or_default())
+        });
+        assert_eq!(sides[0], sides[1], "{words:?}: слева Node, справа Rust");
+        std::mem::take(&mut sides[1].0)
+    }
+
+    /// Подставная программа: стоит в `PATH` первой.
+    fn program(&self, name: &str, body: &str) {
+        self.write(name, &format!("#!/bin/sh\n{body}\n"));
+        fs::set_permissions(self.root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn git(&self, dir: &str, words: &[&str]) {
+        let output = Command::new("/usr/bin/git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(words).current_dir(self.root.join(dir)).env_clear().env("HOME", self.home()).env("PATH", "/usr/bin:/bin").output().unwrap();
+        assert!(output.status.success(), "{words:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
 
     /// Отказ обеих сторон с кодом 2 и этими словами.
@@ -293,4 +316,291 @@ fn context_of_a_step_is_shown_without_a_run() {
     let (code, stdout, _) = context("ask");
     assert!(code == Some(0) && !stdout.contains("неизвестно"), "{stdout}");
     assert_eq!(bed.runs().len(), 1);
+}
+
+#[test]
+fn skill_is_installed_once_and_never_overwrites() {
+    let bed = Bed::new();
+    bed.write("project/.burnex/config.yml", "не: [разбирается");
+    for (agent, dir) in [("codex", ".agents"), ("cursor", ".cursor"), ("claude", ".claude")] {
+        let target = bed.project().join(dir);
+        let installed = || {
+            let output = Command::new("/usr/bin/find").args([".", "-type", "f", "-exec", "/usr/bin/cksum", "{}", "+"]).current_dir(&target).output().unwrap();
+            let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+            lines.sort();
+            lines
+        };
+        let node = (bed.node(&["skill", "install", "--agent", agent]), installed());
+        fs::remove_dir_all(&target).unwrap();
+        let rust = (bed.rust(&["skill", "install", "--agent", agent]), installed());
+        assert_eq!(node, rust);
+        assert!(rust.0.0 == Some(0) && rust.1.len() > 1);
+        // Повтор ничего не меняет, недостающий файл возвращается.
+        fs::remove_file(target.join("skills/burnex/SKILL.md")).unwrap();
+        assert_eq!(bed.rust(&["skill", "install", "--agent", agent]), rust.0);
+        assert_eq!(installed(), rust.1);
+    }
+    bed.write("project/.claude/skills/burnex/SKILL.md", "своё");
+    bed.refused(&["skill", "install", "--agent", "claude"], "отличается от поставляемого");
+    assert_eq!(fs::read_to_string(bed.project().join(".claude/skills/burnex/SKILL.md")).unwrap(), "своё");
+    bed.refused(&["skill"], "Использование");
+    bed.refused(&["skill", "install", "--agent", "vim"], "Использование");
+    bed.refused(&["skill", "remove", "--agent", "claude"], "Использование");
+    bed.refused(&["skill", "--help"], "Неизвестный флаг");
+}
+
+#[test]
+fn stepcast_leftovers_are_found() {
+    let bed = Bed::new();
+    fs::remove_dir(bed.project().join(".burnex")).unwrap();
+    assert_eq!(bed.same(&["migrate-stepcast"]).0, Some(0));
+    for (name, text) in [
+        ("stepcast.yml", "uses: stepcast:review\nrun: stepcast run a.yml && stepcast-run b && ./stepcast run\n"),
+        (".stepcast/config.yml", "plugins: [stepcast/plugin, '@stepcast/ui', my/stepcast/step]\r\nenv: { STEPCAST_HOME: ~/.stepcast, X: $STEPCAST_ }\n"),
+        ("a/Makefile", "up:\n\tstepcast up # ai.stepcast.daemon в node_modules/stepcast и .stepcast.\n"),
+        ("a/.gitignore", ".stepcast/\n.stepcast\n"),
+        ("a/Notes.TXT", "stepcast run\n"),
+        ("a/код.md", "«stepcast run» и Bash(stepcast run:*) — stepcast.yml, stepcast.yml2, STEPCAST_A_1STEPCAST_B\n"),
+        ("a/picture.png", "stepcast run\n"),
+        (".github/ci.yml", "run: stepcast lint\n"),
+        (".hidden/x.yml", "run: stepcast lint\n"),
+        ("dist/x.js", "stepcast lint\n"),
+        ("openspec/changes/archive/x.md", "stepcast lint\n"),
+        ("archive/x.md", "stepcast lint\n"),
+        ("nested/.git/HEAD", "ref\n"),
+        ("nested/x.md", "stepcast lint\n"),
+        ("README", "stepcast migrate-stepcast"),
+    ] {
+        bed.write(&format!("project/{name}"), text);
+    }
+    bed.write("project/big.md", &"stepcast run\n".repeat(100_000));
+    bed.write("home/.burnex/install.json", r#"{"method":"npm","package":"stepcast"}"#);
+    for words in [&["migrate-stepcast"][..], &["migrate-stepcast", "--json"], &["migrate-stepcast", "--files"], &["migrate-stepcast", "a"], &["migrate-stepcast", "нет"]] {
+        bed.refused(words, "stepcast");
+    }
+    // Оба имени рядом и дом под прежним именем.
+    bed.write("project/.burnex/config.yml", "version: 1\n");
+    bed.write("project/burnex.yml", "");
+    fs::rename(bed.home().join(".burnex"), bed.home().join(".stepcast")).unwrap();
+    bed.refused(&["migrate-stepcast"], "рядом уже есть");
+    bed.refused(&["migrate-stepcast"], "~/.stepcast: домашний каталог");
+    assert!(bed.home().join(".stepcast").is_dir(), "проверка только читает");
+    bed.refused(&["migrate-stepcast", "a", "b"], "позиционных");
+}
+
+/// Дом с подставными `npm`, `cargo` и `launchctl`: настоящие не зовутся ни одной стороной.
+fn update_bed() -> Bed {
+    let bed = Bed::new();
+    let log = bed.root.join("log");
+    for name in ["npm", "cargo"] {
+        bed.program(&format!("bin/{name}"), &format!("echo \"{name} $* в $PWD\" >> '{0}'\n[ ! -e '{0}.fail' ] || exit 7", log.display()));
+    }
+    bed.program("bin/launchctl", &format!("echo \"launchctl $*\" >> '{0}'\ncase $1 in print) [ -e '{0}.agent' ] ;; kickstart) [ ! -e '{0}.refuse' ] || {{ echo нельзя >&2; exit 5; }} ;; esac", log.display()));
+    bed
+}
+
+/// Репозиторий с тегами и релиз с подставным `install.sh`.
+fn managed(bed: &Bed, tag: &str, tags: &[&str]) -> Value {
+    fs::create_dir_all(bed.root.join("origin")).unwrap();
+    bed.git("origin", &["init", "-q"]);
+    bed.git("origin", &["commit", "-q", "--allow-empty", "-m", "x"]);
+    tags.iter().for_each(|tag| bed.git("origin", &["tag", tag]));
+    let releases = bed.root.join("place/releases");
+    let log = bed.root.join("log");
+    bed.program("place/releases/current/install.sh", &format!("echo \"install $* в $PWD: $BURNEX_HOME $STEPCAST_HOME $BURNEX_BIN_DIR $STEPCAST_BIN_DIR\" >> '{0}'\n[ ! -e '{0}.fail' ] || exit 7", log.display()));
+    serde_json::json!({ "method": "managed", "repo": bed.root.join("origin"), "ref": tag, "version": "0.3.0", "releases_dir": releases, "bin_dir": "/куда" })
+}
+
+#[test]
+fn update_follows_the_install_manifest() {
+    let bed = update_bed();
+    bed.write("project/.burnex/config.yml", "не: [разбирается");
+    let log = bed.root.join("log");
+    let clean = || drop(fs::remove_file(&log));
+    let passport = |value: &Value| bed.write("home/.burnex/install.json", &value.to_string());
+    let update = |words: &[&str], code: i32, said: &str| {
+        let (got, stdout, stderr) = bed.same_from(&clean, &[&["update"], words].concat());
+        assert_eq!(got, Some(code), "{words:?}: {stdout}{stderr}");
+        assert!(format!("{stdout}{stderr}").contains(said), "{words:?}: {stdout}{stderr}");
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+
+    let known = managed(&bed, "v0.10.0", &["v0.9.0", "v0.10.0", "v0.11.0-rc.1", "x1"]);
+    passport(&known);
+    assert_eq!(update(&[], 0, "уже установлена версия 0.3.0"), "");
+    assert!(update(&["--ref", "main"], 0, "движок обновлён").contains("--ref main"));
+    let old = managed(&bed, "v0.9.0", &[]);
+    passport(&old);
+    let called = update(&[], 0, "движок обновлён");
+    assert!(called.contains("--ref v0.10.0") && called.contains("/куда /куда") && called.contains("launchctl print"), "{called}");
+    assert!(!update(&["--no-restart"], 0, "движок обновлён").contains("launchctl"));
+
+    // Агент launchd: перезапуск, подсказка о пути, отказ.
+    bed.write("log.agent", "");
+    assert!(update(&[], 0, "агент смотрит в конкретный релиз").contains("kickstart -k"));
+    bed.write("home/Library/LaunchAgents/ai.burnex.daemon.plist", "<string>/x/current/dist/src/bin.js</string>");
+    update(&[], 0, "перезапущен через launchd");
+    bed.write("log.refuse", "");
+    update(&[], 1, "нельзя");
+    // Упавшая установка демон не трогает.
+    bed.write("log.fail", "");
+    assert!(!update(&[], 1, "команда завершилась с кодом 7").contains("launchctl"));
+    fs::remove_file(bed.root.join("log.fail")).unwrap();
+    fs::remove_file(bed.root.join("log.agent")).unwrap();
+
+    passport(&serde_json::json!({ "method": "npm", "package": "burnex" }));
+    assert!(update(&[], 0, "движок обновлён").contains("npm install -g burnex@latest"));
+    assert!(update(&["--ref=1.2.3"], 0, "движок обновлён").contains("burnex@1.2.3"));
+
+    bed.git("origin", &["tag", "-d", "v0.9.0", "v0.10.0"]);
+    passport(&old);
+    update(&[], 1, "нет тегов");
+    fs::remove_dir_all(bed.root.join("origin")).unwrap();
+    update(&[], 1, "Не удалось получить список тегов");
+
+    for (text, said) in [
+        ("{", "не разбирается как JSON"),
+        ("[]", "нет поля method"),
+        (r#"{"method":"brew"}"#, "Неизвестный способ установки в паспорте: \"brew\""),
+        (r#"{"method":"managed","repo":"r","ref":1}"#, "поле ref"),
+        (r#"{"method":"managed","repo":"r","ref":"v","version":"1","releases_dir":"/r","bin_dir":null}"#, "поле bin_dir"),
+        (r#"{"method":"checkout"}"#, "поле dir"),
+        (r#"{"method":"npm","package":[]}"#, "поле package"),
+    ] {
+        bed.write("home/.burnex/install.json", text);
+        update(&[], 2, said);
+    }
+    update(&["--help"], 2, "Неизвестный флаг");
+    update(&["лишнее"], 2, "позиционных");
+}
+
+#[test]
+fn update_of_a_clone_pulls_and_builds() {
+    let bed = update_bed();
+    fs::create_dir_all(bed.root.join("origin")).unwrap();
+    bed.git("origin", &["init", "-q"]);
+    bed.write("origin/file", "1");
+    bed.git("origin", &["add", "."]);
+    bed.git("origin", &["commit", "-q", "-m", "1"]);
+    bed.git("origin", &["tag", "v1.0.0"]);
+    let clone = || {
+        fs::remove_dir_all(bed.root.join("clone")).ok();
+        fs::remove_file(bed.root.join("log")).ok();
+        bed.git("", &["clone", "-q", "origin", "clone"]);
+    };
+    clone();
+    bed.write("origin/file", "2");
+    bed.git("origin", &["commit", "-q", "-am", "2"]);
+    let stale = || {
+        clone();
+        bed.git("clone", &["reset", "-q", "--hard", "v1.0.0"]);
+    };
+    let dir = bed.root.join("clone");
+    bed.write("home/.burnex/install.json", &serde_json::json!({ "method": "checkout", "dir": dir }).to_string());
+    let file = || fs::read_to_string(dir.join("file")).unwrap();
+
+    let (code, stdout, stderr) = bed.same_from(&stale, &["update", "--no-restart"]);
+    assert!(code == Some(0) && stdout.contains("npm run build") && !stdout.contains("cargo"), "{stdout}{stderr}");
+    assert_eq!(file(), "2");
+    assert_eq!(bed.same_from(&stale, &["update", "--ref", "v1.0.0"]).0, Some(0));
+    assert_eq!(file(), "1");
+    assert_eq!(bed.same_from(&stale, &["update", "--ref", "main"]).0, Some(0));
+    assert_eq!(file(), "2");
+    assert_eq!(bed.same_from(&stale, &["update", "--ref", "нет"]).0, Some(1));
+    for (prepare, said) in [
+        (&(|| { stale(); bed.write("clone/file", "3") }) as &dyn Fn(), "незакоммиченные правки"),
+        (&|| { stale(); bed.git("clone", &["checkout", "-q", "v1.0.0"]) }, "отцеплен"),
+        (&|| fs::remove_dir_all(bed.root.join("clone/.git")).unwrap_or_default(), "git status в"),
+    ] {
+        let (code, stdout, stderr) = bed.same_from(prepare, &["update"]);
+        assert!(code == Some(1) && stderr.contains(said), "{stdout}{stderr}");
+    }
+
+    // Клон с программой на Rust собирает и её: прежний движок этого шага не знал.
+    stale();
+    bed.write("clone/rust/Cargo.toml", "");
+    bed.git("clone", &["add", "."]);
+    bed.git("clone", &["commit", "-q", "-m", "rust"]);
+    let (code, stdout, _) = bed.rust(&["update", "--ref", "main", "--no-restart"]);
+    assert!(code == Some(1), "ветки разошлись: {stdout}");
+    bed.git("clone", &["tag", "here"]);
+    let (code, stdout, stderr) = bed.rust(&["update", "--ref", "here", "--no-restart"]);
+    assert!(code == Some(0), "{stdout}{stderr}");
+    assert!(fs::read_to_string(bed.root.join("log")).unwrap().ends_with(&format!("cargo build --release -p burnex в {}\n", dir.join("rust").display())));
+}
+
+#[test]
+fn update_restarts_the_detached_daemon() {
+    let bed = update_bed();
+    let passport = managed(&bed, "v0.1.0", &["v0.2.0"]);
+    bed.write("home/.burnex/install.json", &passport.to_string());
+    let log = bed.root.join("log");
+    // Вход Node и вход программы на Rust в подставном релизе пишут одно и то же.
+    bed.write("place/releases/current/dist/src/bin.js", &format!("require('fs').appendFileSync({:?}, `поднят ${{process.argv[2]}} в ${{process.cwd()}}\\n`); process.exit(require('fs').existsSync({:?}) ? 3 : 0)", log, bed.root.join("log.down")));
+    bed.program("place/releases/current/bin/burnex", &format!("echo \"поднят $1 в $PWD$BURNEX_NODE_BIN\" >> '{0}'\n[ ! -e '{0}.down' ] || exit 3", log.display()));
+    let pid_file = bed.home().join(".burnex/ui.pid");
+    let daemon = |cwd: bool| {
+        fs::remove_file(&log).ok();
+        // Посредник завершается, и «демон» достаётся системе: убитый, он не остаётся зомби этого теста.
+        let output = Command::new("/bin/sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+        let pid: i32 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+        let mut record = serde_json::json!({ "pid": pid, "port": 1, "started_at": "2999-01-01T00:00:00.000Z" });
+        if cwd {
+            record["cwd"] = serde_json::json!(bed.project());
+        }
+        fs::write(&pid_file, record.to_string()).unwrap();
+        pid
+    };
+    let alive = |pid: i32| Command::new("/bin/kill").args(["-0", &pid.to_string()]).output().unwrap().status.success();
+    let last = std::cell::Cell::new(0);
+
+    let (code, stdout, stderr) = bed.same_from(&|| last.set(daemon(true)), &["update"]);
+    assert!(code == Some(0) && stdout.contains("демон витрины перезапущен в"), "{stdout}{stderr}");
+    assert!(!alive(last.get()) && !pid_file.exists() && fs::read_to_string(&log).unwrap().contains("поднят up"));
+
+    bed.write("log.down", "");
+    let (code, _, stderr) = bed.same_from(&|| last.set(daemon(true)), &["update"]);
+    assert!(code == Some(1) && stderr.contains("не поднялась заново"), "{stderr}");
+
+    // Без каталога проекта демон остаётся как был.
+    let started = std::cell::RefCell::new(Vec::new());
+    let (code, stdout, _) = bed.same_from(&|| started.borrow_mut().push(daemon(false)), &["update"]);
+    assert!(code == Some(0) && stdout.contains("поднят прежней версией") && pid_file.exists());
+    for pid in started.into_inner() {
+        assert!(alive(pid));
+        Command::new("/bin/kill").arg(pid.to_string()).status().unwrap();
+    }
+    // Запись без живого процесса стирается, перезапускать нечего.
+    fs::remove_file(&pid_file).unwrap();
+    fs::write(&pid_file, r#"{"pid":0,"port":1,"cwd":"/"}"#).unwrap();
+    assert_eq!(bed.rust(&["update"]).0, Some(0));
+}
+
+#[test]
+fn update_without_a_manifest_tells_how_it_was_inferred() {
+    let bed = update_bed();
+    bed.write("supply/node_modules/burnex/package.json", r#"{"name":"burnex-test"}"#);
+    bed.write("supply/node_modules/burnex/dist/src/bin.js", "");
+    bed.write("loose/package.json", "{}");
+    bed.write("loose/bin.js", "");
+    let call = |bin: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_burnex"));
+        command.arg("update").current_dir(bed.project()).env_clear().env("PATH", format!("{}:/usr/bin:/bin", bed.root.join("bin").display())).env("HOME", bed.home()).env("BURNEX_NODE_BIN", bed.root.join(bin));
+        Bed::call(command)
+    };
+    let (code, stdout, _) = call("supply/node_modules/burnex/dist/src/bin.js");
+    assert!(code == Some(0) && stdout.contains("способ установки: npm (выведен из пути") && stdout.contains("burnex-test@latest"), "{stdout}");
+    let (code, _, stderr) = call("loose/bin.js");
+    assert!(code == Some(2) && stderr.contains("Не удалось определить, как поставлен"), "{stderr}");
+
+    // Дом под прежним именем переносится до чтения паспорта.
+    let legacy = || {
+        fs::remove_file(bed.home().join(".stepcast")).ok();
+        fs::remove_dir_all(bed.home().join(".burnex")).ok();
+        bed.write("home/.stepcast/install.json", r#"{"method":"npm","package":"burnex"}"#);
+        fs::remove_file(bed.root.join("log")).ok();
+    };
+    let (code, stdout, stderr) = bed.same_from(&legacy, &["update", "--no-restart"]);
+    assert!(code == Some(0) && stderr.contains("переименован в") && stdout.contains(".burnex/install.json"), "{stdout}{stderr}");
+    assert!(bed.home().join(".stepcast").is_symlink());
 }
