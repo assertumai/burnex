@@ -5,14 +5,20 @@ extern crate burnex_base;
 
 mod checks;
 mod connection;
+mod context;
 mod daemon;
 mod develop;
 mod interface;
 mod marketplace;
+mod migrate;
 mod parts;
 mod pipelines;
+mod plugins;
 mod runs;
 mod serve;
+mod skill;
+mod update;
+mod widgets;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -164,6 +170,11 @@ fn run(args: &[String]) -> Result<i32> {
                         [] | ["--help" | "-h"] => help(&kernel, package),
                         [part, ..] => command_of(&kernel, package, part, &args[2..]),
                     },
+                    // Команду мог внести чужой плагин: её имя знает только движок.
+                    None if pipelines::has_foreign_commands(&kernel) => {
+                        require_cli(&kernel)?;
+                        pipelines::exec_node(std::env::var_os("BURNEX_NODE_BIN").map(PathBuf::from).as_deref(), command, &args[1..])
+                    }
                     None => bail!("нет команды «{command}». Справка: burnex --help"),
                 },
             }

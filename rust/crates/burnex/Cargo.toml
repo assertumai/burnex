@@ -23,6 +23,7 @@ burnex-server = { path = "../burnex-server" }
 burnex-shellviews = { path = "../burnex-shellviews" }
 burnex-views = { path = "../burnex-views" }
 libc = "0.2"
+regress = "0.12.0"
 rpassword.workspace = true
 serde.workspace = true
 indexmap.workspace = true

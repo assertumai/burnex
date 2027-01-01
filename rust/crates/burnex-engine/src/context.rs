@@ -5,14 +5,15 @@ use burnex_document::paths::{glob_files, has_wildcard};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+use burnex_base::Fault;
 use burnex_base::units::format_tokens;
 use burnex_document::model::{ContextEntry, KnowledgeSelector};
 use burnex_knowledge::{KnowledgeSource, Selector};
 use serde_json::{Value, json};
 
 /// Что собрать.
-pub(crate) struct Sources<'a> {
+pub struct Sources<'a> {
     pub workspace: &'a Path,
     /// Уровни по порядку: имя уровня и его записи.
     pub levels: Vec<(String, &'a [ContextEntry])>,
@@ -29,14 +30,14 @@ pub(crate) struct Sources<'a> {
 }
 
 /// Собранный контекст: текст для запроса и записи отчёта `context.json`.
-pub(crate) struct Assembled {
+pub struct Assembled {
     pub text: String,
     pub entries: Vec<Value>,
     pub total_tokens: f64,
 }
 
 /// Что сборка сообщает по ходу, до своего итога или отказа.
-pub(crate) enum Note<'n> {
+pub enum Note<'n> {
     /// Файл не попал в контекст по запрету: путь и сработавший шаблон.
     Denied(&'n str, &'n str),
     /// Файл переведён из вставки в ссылку ради предела: путь и размер.
@@ -139,31 +140,33 @@ fn strength(mode: &str, tokens: f64, inline_threshold: f64) -> u8 {
 }
 
 /// Пути материалов из файла записи пункта: `goal`, затем `details`.
-fn item_ref_paths(record: &str, workspace: &Path) -> Result<Vec<PathBuf>> {
-    let Some(value) = std::fs::read_to_string(workspace.join(record)).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
-        bail!("Запись item_refs не прочитана или не разобрана: {record}");
+pub fn item_ref_paths(record: &str, workspace: &Path) -> Result<Vec<PathBuf>, Fault> {
+    let file = workspace.join(record);
+    let refused = |message: String| Err(Fault::new(message).file(Some(&normalize(&file).to_string_lossy())));
+    let Some(value) = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
+        return refused(format!("Запись item_refs не прочитана или не разобрана: {record}"));
     };
-    let Some(fields) = value.as_object() else { bail!("Запись item_refs не является JSON-объектом: {record}") };
+    let Some(fields) = value.as_object() else { return refused(format!("Запись item_refs не является JSON-объектом: {record}")) };
     let goal = match fields.get("goal") {
         None => None,
         Some(serde_json::Value::String(goal)) => Some(goal.as_str()),
-        Some(_) => bail!("Запись item_refs {record}: goal должен быть строкой"),
+        Some(_) => return refused(format!("Запись item_refs {record}: goal должен быть строкой")),
     };
     let details: Vec<&str> = match fields.get("details") {
         None => Vec::new(),
         Some(serde_json::Value::Array(items)) if items.iter().all(serde_json::Value::is_string) => items.iter().filter_map(serde_json::Value::as_str).collect(),
-        Some(_) => bail!("Запись item_refs {record}: details должен быть перечнем строк"),
+        Some(_) => return refused(format!("Запись item_refs {record}: details должен быть перечнем строк")),
     };
     goal.into_iter()
         .chain(details)
         .filter(|path| !path.is_empty())
         .map(|path| {
             if Path::new(path).is_absolute() || path.split('/').any(|segment| segment == "..") {
-                bail!("Запись item_refs {record}: путь «{path}» абсолютный или выходит за корень сегментом ..");
+                refused(format!("Запись item_refs {record}: путь «{path}» абсолютный или выходит за корень сегментом .."))?;
             }
             let absolute = workspace.join(path);
             if !absolute.is_file() {
-                bail!("Файл, названный записью item_refs, не найден: {path}");
+                return Err(Fault::new(format!("Файл, названный записью item_refs, не найден: {path}")).file(Some(&normalize(&absolute).to_string_lossy())).hint(format!("Запись {record}; пути отсчитываются от рабочей директории шага")));
             }
             Ok(absolute)
         })
@@ -187,9 +190,9 @@ fn relative_to(path: &Path, workspace: &Path) -> String {
     path.strip_prefix(workspace).ok().filter(|rest| !rest.as_os_str().is_empty()).map_or_else(|| path.to_string_lossy().into_owned(), |rest| rest.to_string_lossy().replace('\\', "/"))
 }
 
-/// Отказ источника знания словами движка: одно сообщение, без подсказки.
-fn worded(error: anyhow::Error) -> anyhow::Error {
-    match error.downcast_ref::<burnex_base::Fault>() {
+/// Отказ сборки причиной шага: одно сообщение, без места и подсказки.
+pub(crate) fn worded(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<Fault>() {
         Some(fault) => anyhow::anyhow!("{}", fault.message),
         None => error,
     }
@@ -198,13 +201,13 @@ fn worded(error: anyhow::Error) -> anyhow::Error {
 /// Запись знания: отобранное источником проходит запрет, порог вставки, общий предел и склейку,
 /// как файловая запись. `context_exclude` к знанию не применяется: он исключает пути, а знание объявлено селектором.
 fn knowledge(selector: &KnowledgeSelector, budget: Option<f64>, origin: &str, sources: &Sources, items: &mut Vec<Item>, denied_keys: &mut HashSet<PathBuf>, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<()> {
-    let Some(source) = sources.knowledge else { bail!("Запись контекста knowledge объявлена без источника знания") };
+    let Some(source) = sources.knowledge else { return Err(Fault::new("Запись контекста knowledge объявлена без источника знания").hint("Объявите project.knowledge в .burnex/config.yml").into()) };
     let selector = match selector {
         KnowledgeSelector::Index => Selector::Index,
         KnowledgeSelector::Scope { scope } => Selector::Scope { scope: scope.clone(), budget },
         KnowledgeSelector::Id { id } => Selector::Id { id: id.clone(), budget },
     };
-    for entry in source.select(&selector).map_err(worded)? {
+    for entry in source.select(&selector)? {
         let Some(path) = &entry.path else {
             // Знание без файла склеивается по идентификатору: оглавление, объявленное на двух уровнях, уходит агенту один раз.
             if let Some(existing) = items.iter_mut().find(|item| item.path.is_none() && item.knowledge_id.as_deref() == Some(entry.id.as_str())) {
@@ -226,14 +229,14 @@ fn knowledge(selector: &KnowledgeSelector, budget: Option<f64>, origin: &str, so
             merge(existing, origin, "auto", sources.inline_threshold);
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(&absolute) else { bail!("Источник знания назвал нечитаемый файл: {relative}") };
+        let Ok(content) = std::fs::read_to_string(&absolute) else { return Err(Fault::new(format!("Источник знания назвал нечитаемый файл: {relative}")).file(Some(&absolute.to_string_lossy())).into()) };
         let tokens = estimate_tokens(&content);
         items.push(Item { origin: origin.to_string(), origins: vec![origin.to_string()], path: Some(relative), knowledge_id: Some(entry.id), content, tokens, pinned: false, inline: tokens <= sources.inline_threshold });
     }
     Ok(())
 }
 
-pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<Assembled> {
+pub fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<()>) -> Result<Assembled> {
     let mut items: Vec<Item> = Vec::new();
     let mut denied_keys: HashSet<PathBuf> = HashSet::new();
     for (path, content) in &sources.upstream {
@@ -252,7 +255,7 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                 ContextEntry::Path { path: pattern, mode, required } => {
                     let paths = expand(pattern, sources.workspace);
                     if *required == Some(true) && paths.is_empty() {
-                        bail!("Обязательная запись контекста не дала ни одного файла: {pattern}");
+                        return Err(Fault::new(format!("Обязательная запись контекста не дала ни одного файла: {pattern}")).hint("Запись объявлена required: true — проверьте путь или снимите требование").into());
                     }
                     (paths, mode.as_str())
                 }
@@ -281,7 +284,7 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
                     merge(existing, origin, mode, sources.inline_threshold);
                     continue;
                 }
-                let Ok(content) = std::fs::read_to_string(&path) else { bail!("Не удалось прочитать файл контекста: {relative}") };
+                let Ok(content) = std::fs::read_to_string(&path) else { return Err(Fault::new(format!("Не удалось прочитать файл контекста: {relative}")).file(Some(&path.to_string_lossy())).into()) };
                 let tokens = estimate_tokens(&content);
                 let declared = strength(mode, tokens, sources.inline_threshold);
                 items.push(Item { origin: origin.clone(), origins: vec![origin.clone()], path: Some(relative), knowledge_id: None, content, tokens, pinned: declared == 2, inline: declared != 0 });
@@ -291,7 +294,7 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
 
     // Заведомо противоречивая настройка ловится раньше настоящего размера.
     if let Some(note) = sources.note_max_tokens.filter(|note| sources.max_tokens < *note) {
-        bail!("Предел контекста шага меньше предела выдержки: {} против {}", format_tokens(sources.max_tokens), format_tokens(note));
+        return Err(Fault::new(format!("Предел контекста шага меньше предела выдержки: {} против {}", format_tokens(sources.max_tokens), format_tokens(note))).hint("Поднимите context_max_tokens или снизьте context.note_max_tokens").into());
     }
     // Предел: сначала в ссылки уходят самые большие вставки, не закреплённые объявлением.
     let total = |items: &[Item]| items.iter().map(Item::cost).sum::<f64>();
@@ -306,7 +309,10 @@ pub(crate) fn assemble(sources: &Sources, note: &mut dyn FnMut(Note) -> Result<(
             }
         }
         if total(&items) > sources.max_tokens {
-            bail!("Контекст шага превышает предел: {} против {}", format_tokens(total(&items)), format_tokens(sources.max_tokens));
+            let over = format!("Контекст шага превышает предел: {} против {}", format_tokens(total(&items)), format_tokens(sources.max_tokens));
+            items.sort_by(|left, right| right.tokens.total_cmp(&left.tokens));
+            let biggest: Vec<String> = items.iter().take(3).map(|item| format!("{} ({})", item.path.as_deref().unwrap_or("текст"), format_tokens(item.tokens))).collect();
+            return Err(Fault::new(over).hint(format!("Крупнейшие записи: {}. Поднимите context_max_tokens или сузьте контекст", biggest.join(", "))).into());
         }
     }
 

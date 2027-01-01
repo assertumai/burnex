@@ -108,10 +108,11 @@ fn propose_inside_run() {
     assert_eq!(seen.code, Some(0), "{}{}", seen.stdout, seen.stderr);
     lab.same_trees("proj");
     lab.same_trees("worktree");
-    // Манифест, который этот читатель не разбирает, отдаётся прежнему движку: ничего не написано.
-    lab.file("runs/key/run-1/run.json", r#"{"format":1}"#);
-    let rust = lab.rust("propose", &args, &call);
-    assert_eq!((rust.code, rust.stdout.as_str(), rust.stderr.as_str()), (None, "", ""));
+    // Негодный манифест: место и причина те же, ничего не написано.
+    for broken in [r#"{"format":1}"#, "{", r#"{"run_id":5}"#, "[]", r#"{"format":1,"novel":1}"#, r#"{"format":99,"novel":1}"#, &manifest.to_string().replace(r#""pid":1"#, r#""pid":"1""#)] {
+        lab.file("runs/key/run-1/run.json", broken);
+        assert_eq!(lab.pair_with("propose", &args, &call).code, Some(2), "{broken}");
+    }
 }
 
 #[test]

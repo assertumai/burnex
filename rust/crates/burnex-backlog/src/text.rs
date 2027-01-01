@@ -14,8 +14,6 @@ pub enum Kind {
     LockTimeout,
     /// Не отказ движка, а неожиданность (`внутренняя ошибка` у Node).
     Internal,
-    /// Не отказ вовсе: вызов, который этот движок исполнить не берётся, ведёт Node.
-    Defer,
 }
 
 /// Отказ, который читает человек, — `BurnexError` движка Node.
@@ -126,22 +124,6 @@ pub fn utf16_len(text: &str) -> usize {
 /// Все пробельные участки — одним пробелом, края срезаны: `replace(/\s+/gu, ' ').trim()`.
 pub fn flatten(value: &str) -> String {
     value.split(is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
-}
-
-/// Сообщение ошибки файловой операции в том виде, в каком его даёт Node.
-pub fn node_io_message(error: &io::Error, call: &str, path: &str) -> String {
-    let (code, text) = match error.raw_os_error() {
-        Some(libc::ENOENT) => ("ENOENT", "no such file or directory"),
-        Some(libc::EACCES) => ("EACCES", "permission denied"),
-        Some(libc::EISDIR) => return "EISDIR: illegal operation on a directory, read".to_string(),
-        Some(libc::ENOTDIR) => ("ENOTDIR", "not a directory"),
-        Some(libc::EEXIST) => ("EEXIST", "file already exists"),
-        Some(libc::EPERM) => ("EPERM", "operation not permitted"),
-        Some(libc::EROFS) => ("EROFS", "read-only file system"),
-        Some(libc::ENOSPC) => ("ENOSPC", "no space left on device"),
-        _ => return format!("{error}, {call} '{path}'"),
-    };
-    format!("{code}: {text}, {call} '{path}'")
 }
 
 /// Прочитать текст, как `readFileSync(path, 'utf8')`: негодные байты — знаком замены.

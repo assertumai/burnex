@@ -23,7 +23,7 @@ fn node_bin() -> PathBuf {
     repo().join("dist/src/bin.js")
 }
 
-/// Итог команды: stdout, stderr, код (`None` — вызов отдан движку).
+/// Итог команды: stdout, stderr, код (`None` — вызов отдан движку на Node).
 #[derive(Debug, PartialEq)]
 struct Ran {
     out: String,
@@ -103,6 +103,31 @@ impl Fixture {
         Ran { out: String::from_utf8_lossy(&output.stdout).into_owned(), err: String::from_utf8_lossy(&output.stderr).into_owned(), code: output.status.code() }
     }
 
+    /// Отказы, общие командам проекта: справка и лишний флаг, негодная конфигурация, испорченный журнал.
+    fn common_refusals(&self, args: &[&str]) {
+        for extra in ["--help", "-h", "--bogus=1"] {
+            let args: Vec<&str> = args.iter().copied().chain([extra]).collect();
+            assert_eq!(self.same_changing(&args).code, Some(2), "{args:?}");
+        }
+        let saved = self.save();
+        for config in ["version: 1\nunknown: 1\n", "version: 1\nruns:\n  root: 5\n"] {
+            fs::write(self.project.join(".burnex/config.yml"), config).unwrap();
+            assert_eq!(self.same_changing(args).code, Some(2), "{config}");
+            // Отказ конфигурации важнее отказа разбора.
+            assert!(!self.same(&[args[0], "--bogus"]).err.contains("bogus"));
+        }
+        self.restore(&saved);
+    }
+
+    fn broken_journal_refusals(&self, args: &[&str]) {
+        let saved = self.save();
+        for (name, text) in [("run.json", "{"), ("run.json", "{}"), ("status.json", "[1,"), ("status.json", "{\"format\":99}")] {
+            fs::write(self.run_dir().join(name), text).unwrap();
+            assert_eq!(self.same_changing(args).code, Some(2), "{name}: {text}");
+            self.restore(&saved);
+        }
+    }
+
     fn rust_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Ran {
         let mut vars: HashMap<String, String> = HashMap::from([("HOME".to_string(), self.home.to_string_lossy().into_owned()), ("BURNEX_NODE_BIN".to_string(), node_bin().to_string_lossy().into_owned())]);
         vars.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
@@ -143,8 +168,8 @@ impl Fixture {
         fs::remove_dir_all(&self.project).unwrap();
         sh(saved.path(), "cp", &["-a", "home", "project", &self.root.to_string_lossy()]);
         // У скопированных файлов другие inode и время: индекс git сверяется с ними заново.
-        if self.project.join(".git").exists() {
-            let _ = Command::new("git").args(["update-index", "-q", "--refresh"]).current_dir(&self.project).output();
+        for dir in [".", "web", "api"].map(|dir| self.project.join(dir)).into_iter().filter(|dir| dir.join(".git").exists()) {
+            let _ = Command::new("git").args(["update-index", "-q", "--refresh"]).current_dir(dir).output();
         }
     }
 
@@ -156,13 +181,19 @@ impl Fixture {
                 let name = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
                 if kind.is_symlink() {
                     found.insert(name, format!("-> {}", fs::read_link(&path).unwrap().display()));
-                } else if kind.is_dir() && name == "project/.git" {
+                } else if kind.is_dir() && name.starts_with("project/") && name.ends_with("/.git") {
                     // Из служебного каталога git важны только записи рабочих деревьев.
                     let records: Vec<String> = fs::read_dir(path.join("worktrees")).into_iter().flatten().flatten().map(|record| record.file_name().to_string_lossy().into_owned()).collect();
                     found.insert(name, format!("worktrees: {}", records.len()));
                 } else if kind.is_dir() {
                     found.insert(format!("{name}/"), String::new());
                     walk(&path, root, found);
+                } else if name.ends_with("usage.sqlite") {
+                    // Сама база у движков различается байтами: сверяются её записи.
+                    let db = rusqlite::Connection::open(&path).unwrap();
+                    let mut rows = db.prepare("SELECT address, record, source FROM usage_records").unwrap();
+                    let rows = rows.query_map([], |row| Ok(format!("{} {:?} {}\n", row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?))).unwrap();
+                    found.insert(name, rows.map(Result::unwrap).collect());
                 } else if !name.contains(".tmp-") {
                     found.insert(name, String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned());
                 }
@@ -170,8 +201,8 @@ impl Fixture {
         }
         let mut found = BTreeMap::new();
         walk(&self.root, &self.root, &mut found);
-        if self.project.join(".git").exists() {
-            found.insert("<git status>".to_string(), sh(&self.project, "git", &["status", "--porcelain"]));
+        for dir in [".", "web", "api"].into_iter().filter(|dir| self.project.join(dir).join(".git").exists()) {
+            found.insert(format!("<git status {dir}>"), sh(&self.project.join(dir), "git", &["status", "--porcelain"]));
         }
         found
     }
@@ -204,11 +235,6 @@ impl Fixture {
         assert_eq!(actual_disk, expected_disk, "диск после burnex {}", args.join(" "));
         show(args, &actual);
         actual
-    }
-
-    /// Вызов, который перенос отдаёт движку.
-    fn delegated(&self, args: &[&str]) {
-        assert_eq!(self.rust_in(&self.project, args, &[]).code, None, "burnex {}", args.join(" "));
     }
 
     fn rewrite_pipeline(&self, from: &str, to: &str) {
@@ -323,6 +349,9 @@ fn decide_refuses_like_the_engine() {
         assert_eq!(fixture.same_changing(args).code, Some(0), "{args:?}");
     }
 
+    fixture.common_refusals(&["decide", "latest", "ok"]);
+    fixture.broken_journal_refusals(&["decide", "latest", "ok", "--step", "ask"]);
+
     // Прогон без ожидания.
     let finished = Fixture::scenario("linear", false);
     assert_eq!(finished.same(&["decide", "latest", "ok"]).code, Some(2));
@@ -372,6 +401,8 @@ fn diff_compares_prompts_trees_and_step_sets() {
     for args in [&["diff"][..], &["diff", "latest"], &["diff", "latest", "nope"], &["diff", "a", "b", "c"]] {
         assert_eq!(fixture.same(args).code, Some(2), "{args:?}");
     }
+    fixture.common_refusals(&["diff", "latest", "latest"]);
+    fixture.broken_journal_refusals(&["diff", "latest", "latest"]);
     // Из каталога вне репозитория сегодняшнее дерево фиксируется иначе, чем дерево прогонов.
     fs::remove_dir_all(fixture.project.join(".git")).unwrap();
     fixture.same(&["diff", &runs[0], &runs[1]]);
@@ -525,9 +556,57 @@ fn apply_lays_a_lane_with_one_diff() {
     assert!(fixture.same_changing(&["apply", "--lane", "b"]).err.contains("коммиты не записаны"));
     fs::write(&record, json!({ "lane": "b", "kind": "conflict", "at": "2026-01-01T00:00:00.000Z" }).to_string()).unwrap();
     assert_eq!(fixture.same_changing(&["apply", "--lane", "b"]).code, Some(0));
-    // Испорченную запись сведения разбирает движок.
-    fs::write(&record, "{").unwrap();
-    fixture.delegated(&["apply", "--lane", "b"]);
+    for text in ["{", "{}", "{\"lane\":\"b\",\"kind\":\"кто\",\"at\":\"2026\"}"] {
+        fs::write(&record, text).unwrap();
+        assert_eq!(fixture.same_changing(&["apply", "--lane", "b"]).code, Some(2), "{text}");
+    }
+    fs::remove_file(&record).unwrap();
+    fixture.common_refusals(&["apply", "--lane", "b"]);
+    fixture.broken_journal_refusals(&["apply"]);
+}
+
+/// Вложенные репозитории: вклад ложится в каждый, состав сверяется с нынешним.
+#[test]
+fn apply_and_diff_follow_nested_repositories() {
+    let fixture = Fixture::new(&LANES.replace("echo one > one.txt", "echo one > one.txt; echo one > web/one.txt").replace("echo side > side.txt", "echo side > api/part.txt"), true);
+    let config = fixture.project.join(".burnex/config.yml");
+    fs::write(&config, "version: 1\nproject:\n  nested_repos: [web, api]\n").unwrap();
+    fs::write(fixture.project.join(".gitignore"), "web/\napi/\n").unwrap();
+    for part in ["web", "api"] {
+        let dir = fixture.project.join(part);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("part.txt"), "часть\n").unwrap();
+        sh(&dir, "git", &["init", "-q", "-b", "main"]);
+        commit(&dir, "init");
+    }
+    commit(&fixture.project, "nested");
+    assert_eq!(fixture.pipeline_run().code, Some(0));
+    assert_eq!(fixture.same(&["assert-clean"]).code, Some(0));
+    let saved = fixture.save();
+    let ran = fixture.same_changing(&["apply"]);
+    assert_eq!(ran.out, "наложено: first, second, side\n", "{}", ran.err);
+    assert_eq!(fs::read_to_string(fixture.project.join("api/part.txt")).unwrap(), "side\n");
+    assert!(fixture.same(&["assert-clean", "--allow", "one.txt,two.txt"]).err.contains("есть в: api, web"));
+    fixture.restore(&saved);
+    assert_eq!(fixture.same_changing(&["apply", "--lane", "a"]).out, "наложено: first, second\n");
+    fixture.restore(&saved);
+    // Конфликт во второй части возвращает и корень.
+    fs::write(fixture.project.join("api/part.txt"), "своё\n").unwrap();
+    assert!(fixture.same_changing(&["apply"]).err.contains("(репозиторий: api)"));
+    assert!(!fixture.project.join("one.txt").exists());
+    fixture.restore(&saved);
+
+    fixture.rewrite_pipeline("echo one > web/one.txt", "echo ONE > web/one.txt; echo new > new.txt");
+    fixture.pipeline_run();
+    let runs: Vec<String> = fixture.runs().iter().map(|run| run.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert!(fixture.same(&["diff", &runs[0], &runs[1]]).out.contains("    web/one.txt\n"));
+    fs::write(&config, "version: 1\nproject:\n  nested_repos: [web]\n").unwrap();
+    assert!(fixture.same(&["diff", &runs[0], &runs[1]]).out.contains("не совпадает с действующим"));
+    assert_eq!(fixture.same_changing(&["apply"]).code, Some(2));
+    fs::write(&config, "version: 1\n").unwrap();
+    fixture.same(&["diff", &runs[0], &runs[1]]);
+    fs::write(&config, "version: 1\nproject:\n  nested_repos: [web, нет]\n").unwrap();
+    assert_eq!(fixture.same(&["assert-clean"]).code, Some(2));
 }
 
 // ───── gc ─────
@@ -573,10 +652,42 @@ fn gc_handles_copies_refusals_and_empty_history() {
     }
     let empty = Fixture::new("version: 1\n", false);
     assert_eq!(empty.same_changing(&["gc", "--older-than", "0s"]).out, "прогонов ещё не было, убирать нечего\n");
-    // Отчёт и записи хранилища расхода ведёт движок.
-    for args in [&["gc"][..], &["gc", "--stats"], &["gc", "--stats", "--older-than", "1d"], &["gc", "--help"]] {
-        copy.delegated(args);
+    copy.common_refusals(&["gc", "--older-than", "0s"]);
+}
+
+#[test]
+fn gc_reports_and_removes_usage_records() {
+    let empty = Fixture::new("version: 1\n", false);
+    assert_eq!(empty.same_changing(&["gc"]).out, "прогонов ещё не было, убирать нечего\n");
+    assert_eq!(empty.same_changing(&["gc", "--stats"]).out, "записей хранилища расхода ещё нет, снимать нечего\n");
+
+    let fixture = Fixture::scenario("agent", false);
+    fixture.pipeline_run();
+    let runs_root = fixture.home.join(".burnex/runs");
+    let key = fixture.runs()[0].parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    assert!(fixture.same_changing(&["gc"]).out.contains("записей хранилища расхода: 2\n"));
+    assert!(fixture.same_changing(&["gc", "--stats"]).out.contains("записей: 2\n"));
+    assert_eq!(fixture.same_changing(&["gc", "--stats", "--older-than", "1d"]).out, "нет записей, подходящих под признак отбора\n");
+    assert_eq!(fixture.same_changing(&["gc", "--stats", "--project", "чужой"]).out, "нет записей, подходящих под признак отбора\n");
+    for args in [&["gc", "--stats", "--older-than", "много"][..], &["gc", "--stats", "--project"]] {
+        assert_eq!(fixture.same_changing(args).code, Some(2));
     }
+    let saved = fixture.save();
+    // Базы нет: прогоны диска дописываются до отчёта.
+    fs::remove_file(runs_root.join("usage.sqlite")).unwrap();
+    assert!(fixture.same_changing(&["gc"]).out.contains("записей хранилища расхода: 2\n"));
+    // Прежний файл: годная запись переносится, испорченная и оборванная строки называются.
+    fs::remove_file(runs_root.join("usage.sqlite")).unwrap();
+    fs::write(runs_root.join("usage.ndjson"), "{\"a\":1}\n\n{\"обрыв").unwrap();
+    assert!(fixture.same_changing(&["gc", "--stats"]).out.contains("испорченных строк: 2"));
+    fixture.restore(&saved);
+    for args in [&["gc", "--stats", "--failed"][..], &["gc", "--stats", "--older-than", "0s"], &["gc", "--stats", "--project", &key]] {
+        fixture.same_changing(args);
+        fixture.restore(&saved);
+    }
+    // Каталогов прогонов нет, записи остались.
+    fs::remove_dir_all(runs_root.join(&key)).unwrap();
+    assert!(fixture.same_changing(&["gc"]).out.starts_with("каталогов прогонов нет\n"));
 }
 
 #[test]
@@ -728,8 +839,10 @@ fn data_publishes_job_data() {
     assert_eq!(fixture.same(&["data", "get"]).code, Some(2));
     assert_eq!(fixture.same_in(&fixture.project, &["data", "get", "title"], &[("STEPCAST_JOB_DIR", dir.as_str())]).code, Some(0));
     assert_eq!(fixture.same_in(&fixture.project, &["data", "get"], &[("BURNEX_JOB_DIR", "  ")]).code, Some(2));
-    // Текст отказа разбора JSON принадлежит V8: вызов ведёт движок.
-    assert_eq!(fixture.rust_in(&fixture.project, &["data", "merge", "--json", "{"], &env).code, None);
+    for json in ["{", "", "{\"a\":}", "нет", "{\"title\":\"t\",}"] {
+        check(&["data", "merge", &format!("--json={json}")], 2);
+    }
+    check(&["data", "get", "--help"], 2);
 }
 
 #[test]
@@ -917,12 +1030,21 @@ fn render_draws_the_design_document() {
         assert_eq!(fixture.same_changing(args).code, Some(2), "{args:?}");
     }
 
-    // Страницу с диаграммами, документ мимо схемы и неразбираемый JSON ведёт движок.
-    let mut broken = plain.clone();
-    broken["decisions"][0].as_object_mut().unwrap().remove("choice");
-    write("broken.json", &broken);
+    let ran = fixture.same_changing(&["render", "design", "drawn.json", "--format", "html", "--out", "drawn.html"]);
+    assert_eq!(ran.code, Some(0));
+    for (name, change) in [
+        ("broken.json", &(|document: &mut Value| drop(document["decisions"][0].as_object_mut().unwrap().remove("choice"))) as &dyn Fn(&mut Value)),
+        ("extra.json", &|document| document["risks"][0]["лишнее"] = json!(1)),
+        ("kind.json", &|document| document["title"] = json!(5)),
+        ("list.json", &|document| *document = json!([1])),
+    ] {
+        let mut document = plain.clone();
+        change(&mut document);
+        write(name, &document);
+        assert_eq!(fixture.same_changing(&["render", "design", name, "--format", "html"]).code, Some(2), "{name}");
+    }
     fs::write(fixture.project.join("torn.json"), "{").unwrap();
-    for args in [&["render", "design", "drawn.json", "--format", "html"][..], &["render", "design", "broken.json", "--format", "html"], &["render", "design", "torn.json", "--format", "openspec"]] {
-        fixture.delegated(args);
+    for args in [&["render", "design", "torn.json", "--format", "openspec"][..], &["render", "design", ".burnex", "--format", "html"], &["render", "--help"]] {
+        assert_eq!(fixture.same_changing(args).code, Some(2), "{args:?}");
     }
 }

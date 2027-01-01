@@ -6,38 +6,24 @@ use std::path::Path;
 
 use anyhow::Result;
 use burnex_base::Fault;
+use burnex_base::cli::{Args, parse};
 use serde_json::{Map, Value, json};
 
-use crate::cli::{CommandSpec, FlagKind, Io, JOB_FAILED, ParsedArgs, Place, parse_args};
+use crate::cli::{Io, JOB_FAILED, Place};
 use crate::fs::render_index;
 use crate::source::create_knowledge_source;
-use crate::text::{js_key_order, js_trim_end, node_read_error, read_text};
+use crate::text::{js_key_order, js_trim_end, read_text};
 use crate::types::{KnowledgeSource, Level, Selector, WriteRequest, write_request_shape};
 use crate::zod;
 
 const ACTIONS: [&str; 4] = ["index", "select", "check", "write"];
-
-const SPEC: CommandSpec = CommandSpec {
-    name: "knowledge",
-    description: "читать и проверять память репозитория: index|select|check|write, см. docs/knowledge.md",
-    positional: &["action"],
-    flags: &[
-        ("scope", FlagKind::Text, "select: области через запятую — src/**,test/**"),
-        ("id", FlagKind::Text, "select: идентификаторы через запятую"),
-        ("file", FlagKind::Text, "write: файл с описанием единицы знания"),
-        ("stdin", FlagKind::Switch, "write: читать описание со стандартного ввода"),
-        ("json", FlagKind::Switch, "вывести ответ источника как есть, машинным JSON"),
-        ("publish", FlagKind::Text, "check: опубликовать данными работы ключом true/false — есть ли среди нарушений index-overflow; только внутри шага прогона"),
-        ("record", FlagKind::Switch, "check: датировать обнаруженные расхождения по якорям — без этого ключа check дерева не правит"),
-    ],
-};
 
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
 /// Перечень через запятую — той же формой, что `backlog pick --lanes a,b`.
-fn list_flag(args: &ParsedArgs, name: &str) -> Result<Option<Vec<String>>, Fault> {
+fn list_flag(args: &Args, name: &str) -> Result<Option<Vec<String>>, Fault> {
     let Some(value) = args.text(name) else { return Ok(None) };
     let items: Vec<String> = value.split(',').map(crate::text::js_trim).filter(|item| !item.is_empty()).map(str::to_string).collect();
     if items.is_empty() {
@@ -46,10 +32,10 @@ fn list_flag(args: &ParsedArgs, name: &str) -> Result<Option<Vec<String>>, Fault
     Ok(Some(items))
 }
 
-/// `Ok(None)` — вызов целиком не исполнен, пусть ведёт прежний движок.
+/// `Ok(None)` — в проекте чужой плагин на JS: вызов целиком ведёт Node.
 pub(crate) fn run(rest: &[String], place: &Place, io: &mut Io) -> Result<Option<i32>> {
     let Some(resolved) = place.startup()? else { return Ok(None) };
-    let args = parse_args(&SPEC, rest)?;
+    let args = parse("knowledge", rest)?;
     let action = args.positional.first().map(String::as_str);
     let Some(action) = action.filter(|action| ACTIONS.contains(action)) else {
         return Err(Fault::new(format!("Неизвестная подкоманда knowledge: {}", action.unwrap_or("нет"))).hint(format!("Допустимы: {}", ACTIONS.join(", "))).into());
@@ -59,7 +45,7 @@ pub(crate) fn run(rest: &[String], place: &Place, io: &mut Io) -> Result<Option<
     let Some(source) = create_knowledge_source(&project.knowledge, &root, project.spec.dir.as_deref(), None)? else {
         return Err(Fault::new("Практика памяти не объявлена").hint("Объявите project.knowledge в .burnex/config.yml или разверните её: burnex init --knowledge fs").into());
     };
-    let as_json = args.switch("json");
+    let as_json = args.on("json");
     let code = match action {
         "index" => run_index(source.as_ref(), as_json, io),
         "select" => run_select(source.as_ref(), &args, as_json, io, place.cwd),
@@ -79,7 +65,7 @@ fn run_index(source: &dyn KnowledgeSource, as_json: bool, io: &mut Io) -> Result
     Ok(0)
 }
 
-fn run_select(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io: &mut Io, cwd: &Path) -> Result<i32> {
+fn run_select(source: &dyn KnowledgeSource, args: &Args, as_json: bool, io: &mut Io, cwd: &Path) -> Result<i32> {
     let scope = list_flag(args, "scope")?;
     let id = list_flag(args, "id")?;
     let selector = match (scope, id) {
@@ -100,7 +86,7 @@ fn run_select(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io
             (Some(text), _) => io.out(text),
             (None, path) => {
                 let absolute = burnex_document::paths::resolve(&cwd.to_string_lossy(), path.as_deref().unwrap_or_default());
-                let text = read_text(Path::new(&absolute)).map_err(|error| anyhow::anyhow!("Error: {}", node_read_error(&error, &absolute)))?;
+                let text = read_text(Path::new(&absolute)).map_err(|error| anyhow::anyhow!("Error: {}", burnex_base::io_message(&error, "open", &absolute)))?;
                 io.out(js_trim_end(&text));
             }
         }
@@ -109,7 +95,7 @@ fn run_select(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io
     Ok(0)
 }
 
-fn run_check(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io: &mut Io, place: &Place) -> Result<i32> {
+fn run_check(source: &dyn KnowledgeSource, args: &Args, as_json: bool, io: &mut Io, place: &Place) -> Result<i32> {
     // Отказ до вызова проверки: вне шага прогона публиковать некуда.
     let publish_key = args.text("publish");
     let job_dir = place.engine_env("JOB_DIR").filter(|dir| !crate::text::js_trim(dir).is_empty());
@@ -118,7 +104,7 @@ fn run_check(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io:
             .hint("Целевая работа берётся из переменной BURNEX_JOB_DIR, которую движок инжектирует в каждый шаг; вне прогона публиковать некуда")
             .into());
     }
-    let record = args.switch("record");
+    let record = args.on("record");
     let verdict = source.check(record)?;
 
     if as_json {
@@ -158,14 +144,14 @@ fn run_check(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io:
     Ok(if verdict.ok { 0 } else { JOB_FAILED })
 }
 
-fn run_write(source: &dyn KnowledgeSource, args: &ParsedArgs, as_json: bool, io: &mut Io, place: &Place) -> Result<i32> {
+fn run_write(source: &dyn KnowledgeSource, args: &Args, as_json: bool, io: &mut Io, place: &Place) -> Result<i32> {
     let file = args.text("file");
-    let from_stdin = args.switch("stdin");
+    let from_stdin = args.on("stdin");
     if from_stdin == file.is_some() {
         return Err(Fault::new("Запись требует ровно одного из --file и --stdin").hint("burnex knowledge write --file unit.json  ·  … --stdin").into());
     }
     let text = match file {
-        Some(file) => read_text(&place.cwd.join(file)).map_err(|error| anyhow::anyhow!("Error: {}", node_read_error(&error, file)))?,
+        Some(file) => read_text(&place.cwd.join(file)).map_err(|error| anyhow::anyhow!("Error: {}", burnex_base::io_message(&error, "open", file)))?,
         None => (place.stdin)().unwrap_or_default(),
     };
     let payload: Value = serde_json::from_str(&text).map_err(|_| Fault::new("Описание единицы знания не разбирается как JSON"))?;

@@ -71,8 +71,8 @@ pub fn read_lane_merge(run_dir: &Path, lane: &str) -> Result<Option<LaneMergeRec
     }
     let file = text(&path);
     let raw: Value = fs::read_to_string(&path)
-        .map_err(|error| error.to_string())
-        .and_then(|content| serde_json::from_str(&content).map_err(|error| error.to_string()))
+        .map_err(|error| burnex_base::io_message(&error, "open", &path.to_string_lossy()))
+        .and_then(|content| burnex_base::parse_json(&content))
         .map_err(|error| fault(format!("Не удалось прочитать запись сведения дорожки {lane}: {error}")).file(Some(&file)))?;
     let kind = raw.get("kind");
     let Some(known) = kind.and_then(Value::as_str).filter(|kind| MERGE_KINDS.contains(kind)) else {

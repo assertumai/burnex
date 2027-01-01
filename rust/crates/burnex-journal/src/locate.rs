@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use burnex_base::Fault;
 use sha2::{Digest, Sha256};
 
 use crate::RunPaths;
@@ -75,18 +75,18 @@ pub fn list_runs(runs_root: &Path, key: &str) -> Vec<String> {
 }
 
 /// Прогон по идентификатору, его хвосту или слову `latest`; без указания — последний.
-pub fn resolve_run(runs_root: &Path, project_root: &Path, run_id: Option<&str>) -> Result<RunPaths> {
+pub fn resolve_run(runs_root: &Path, project_root: &Path, run_id: Option<&str>) -> Result<RunPaths, Fault> {
     let key = project_key(project_root);
     let runs = list_runs(runs_root, &key);
     let found = match run_id {
         None | Some("latest") => match runs.first() {
             Some(latest) => latest,
-            None => bail!("Прогонов ещё не было\n  Запустите пайплайн командой burnex run"),
+            None => return Err(Fault::new("Прогонов ещё не было").hint("Запустите пайплайн командой burnex run")),
         },
         Some(wanted) => match runs.iter().find(|name| *name == wanted || name.ends_with(&format!("-{wanted}"))) {
             Some(exact) => exact,
-            None if runs.is_empty() => bail!("Прогон {wanted} не найден\n  Прогонов ещё не было"),
-            None => bail!("Прогон {wanted} не найден\n  Последние: {}", runs.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
+            None if runs.is_empty() => return Err(Fault::new(format!("Прогон {wanted} не найден")).hint("Прогонов ещё не было")),
+            None => return Err(Fault::new(format!("Прогон {wanted} не найден")).hint(format!("Последние: {}", runs.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))),
         },
     };
     Ok(RunPaths::new(runs_root, &key, found))

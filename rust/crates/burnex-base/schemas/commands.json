@@ -1,0 +1,578 @@
+{
+ "run": {
+  "description": "выполнить пайплайн",
+  "positional": [
+   "pipeline"
+  ],
+  "flags": {
+   "input": {
+    "kind": "keyValue",
+    "description": "значение входа пайплайна: --input имя=значение"
+   },
+   "env": {
+    "kind": "keyValue",
+    "description": "переопределить объявленную переменную env пайплайна на этот прогон: --env ИМЯ=значение"
+   },
+   "dry-run": {
+    "kind": "boolean",
+    "description": "только проверить, не запуская работы"
+   },
+   "shadow": {
+    "kind": "boolean",
+    "description": "исполнить локальное, а действия шагов с external: true записать, не совершая (external обязателен у каждого шага)"
+   },
+   "agent": {
+    "kind": "string",
+    "description": "профиль или бэкенд агента на этот прогон — слой флага над defaults.agent; агент шага или работы документа, pipeline_agents и step_agents сильнее флага, агент корня документа — только при agent_policy: force"
+   },
+   "scheduled": {
+    "kind": "string",
+    "description": "пометить прогон как запущенный по расписанию в этот момент ISO 8601 с поясом (только с --schedule-entry)"
+   },
+   "schedule-entry": {
+    "kind": "string",
+    "description": "номер записи triggers.schedule, по которой запущен прогон (только с --scheduled)"
+   },
+   "catchup": {
+    "kind": "boolean",
+    "description": "прогон — догон пропущенного момента (только с --scheduled)"
+   },
+   "quiet": {
+    "kind": "boolean",
+    "description": "не печатать ход прогона"
+   }
+  }
+ },
+ "resume": {
+  "description": "возобновить прогон, переиспользовав шаги с совпавшим ключом",
+  "positional": [
+   "run"
+  ],
+  "flags": {
+   "from": {
+    "kind": "string",
+    "description": "начать заново с работы или шага: --from job[/step]"
+   },
+   "set": {
+    "kind": "keyValue",
+    "description": "переопределить вход: --set имя=значение"
+   },
+   "dry-run": {
+    "kind": "boolean",
+    "description": "показать план, ничего не исполняя"
+   }
+  }
+ },
+ "diff": {
+  "description": "сравнить два прогона по ключам шагов, промптам, контексту и деревьям",
+  "positional": [
+   "run-a",
+   "run-b"
+  ],
+  "flags": {}
+ },
+ "decide": {
+  "description": "принять решение по ожиданию прогона: burnex decide <run> <исход>",
+  "positional": [
+   "run",
+   "outcome"
+  ],
+  "flags": {
+   "step": {
+    "kind": "string",
+    "description": "адрес ожидающего шага (job или job/step) — обязателен при нескольких ожиданиях"
+   },
+   "reason": {
+    "kind": "string",
+    "description": "причина отклонения — обязательна для исхода с эффектом reject"
+   },
+   "from": {
+    "kind": "string",
+    "description": "точка перезапуска job[/step] — обязательна для исхода с эффектом restart"
+   }
+  }
+ },
+ "propose": {
+  "description": "предложить правку файла кабинета проекта: burnex propose <цель> --from <файл> — единственный писатель очереди",
+  "positional": [
+   "target"
+  ],
+  "flags": {
+   "from": {
+    "kind": "string",
+    "description": "файл с содержимым предложения — без него читается стандартный ввод"
+   },
+   "reason": {
+    "kind": "string",
+    "description": "причина предложения, необязательна"
+   }
+  }
+ },
+ "widgets": {
+  "description": "печатать состав виджетов проекта: имя, файл, голые импорты и неразрешимые по действующей таблице",
+  "positional": [],
+  "flags": {
+   "json": {
+    "kind": "boolean",
+    "description": "печатать тот же состав машинным JSON"
+   }
+  }
+ },
+ "apply": {
+  "description": "наложить результат изолированного прогона на текущее дерево",
+  "positional": [
+   "run"
+  ],
+  "flags": {
+   "job": {
+    "kind": "string",
+    "description": "наложить только результат этой работы"
+   },
+   "lane": {
+    "kind": "string",
+    "description": "наложить только результат этой дорожки, одним диффом"
+   },
+   "force": {
+    "kind": "boolean",
+    "description": "снять отказ в повторном наложении дорожки, чей записанный исход — «сведена»"
+   }
+  }
+ },
+ "lint": {
+  "description": "статически проверить пайплайн, ничего не запуская",
+  "positional": [
+   "pipeline"
+  ],
+  "flags": {
+   "input": {
+    "kind": "keyValue",
+    "description": "значение входа пайплайна: --input имя=значение"
+   }
+  }
+ },
+ "status": {
+  "description": "показать состояние прогона",
+  "positional": [],
+  "flags": {
+   "run": {
+    "kind": "string",
+    "description": "идентификатор прогона, по умолчанию последний"
+   },
+   "explain": {
+    "kind": "boolean",
+    "description": "объяснить по каждому шагу, будет ли он переиспользован при возобновлении"
+   }
+  }
+ },
+ "logs": {
+  "description": "показать логи прогона или шага",
+  "positional": [
+   "run",
+   "job/step"
+  ],
+  "flags": {
+   "follow": {
+    "kind": "boolean",
+    "description": "продолжать показывать вывод по мере записи"
+   }
+  }
+ },
+ "config": {
+  "description": "показать действующую конфигурацию и происхождение каждого значения",
+  "positional": [],
+  "flags": {
+   "model": {
+    "kind": "string",
+    "description": "переопределить модель по умолчанию"
+   },
+   "agent": {
+    "kind": "string",
+    "description": "переопределить бэкенд по умолчанию"
+   },
+   "pipeline": {
+    "kind": "string",
+    "description": "раскрыть пайплайн (путь или burnex:<имя>) и показать агента, модель и effort каждого шага с источником"
+   }
+  }
+ },
+ "schema": {
+  "description": "записать в .burnex/schema/ JSON Schema документов проекта, знающую предикаты загруженных плагинов",
+  "positional": [],
+  "flags": {
+   "out": {
+    "kind": "string",
+    "description": "каталог вывода вместо .burnex/schema/"
+   }
+  }
+ },
+ "plugins": {
+  "description": "печатать осмотр дерева плагинов: место, id, слой, модуль, состояние, сервисы и вклады",
+  "positional": [],
+  "flags": {
+   "dump": {
+    "kind": "boolean",
+    "description": "то же самое — флаг ради совместимости, поведение команды от него не зависит"
+   },
+   "json": {
+    "kind": "boolean",
+    "description": "печатать ту же модель осмотра машинным JSON, без единой строки сверх"
+   }
+  }
+ },
+ "package": {
+  "description": "пакеты пользователя: list — перечень со статусом, new <имя> — заготовка пакета, см. docs/packages.md",
+  "positional": [
+   "action",
+   "name"
+  ],
+  "flags": {
+   "json": {
+    "kind": "boolean",
+    "description": "list: печатать перечень машинным JSON"
+   },
+   "home": {
+    "kind": "boolean",
+    "description": "new: завести пакет в слое home, а не проекта"
+   }
+  }
+ },
+ "gc": {
+  "description": "уборка: две отдельные цели — файлы прогонов (умолчание) и записи хранилища расхода (--stats); без ключей только отчёт",
+  "positional": [],
+  "flags": {
+   "older-than": {
+    "kind": "string",
+    "description": "удалить прогоны (или, вместе с --stats, записи) старше этой длительности, например 30d"
+   },
+   "stats": {
+    "kind": "boolean",
+    "description": "снять записи хранилища расхода вместо файлов прогонов; --failed и --project действуют только с ним"
+   },
+   "failed": {
+    "kind": "boolean",
+    "description": "отбирать отказавшие прогоны — только вместе с --stats"
+   },
+   "project": {
+    "kind": "string",
+    "description": "ограничить отбор ключом проекта — только вместе с --stats"
+   }
+  }
+ },
+ "init": {
+  "description": "создать burnex.yml и пример работы в текущем каталоге",
+  "positional": [],
+  "flags": {
+   "force": {
+    "kind": "boolean",
+    "description": "перезаписать существующий burnex.yml"
+   },
+   "knowledge": {
+    "kind": "string",
+    "description": "развернуть практику памяти вместо пайплайна: fs — встроенный источник"
+   }
+  }
+ },
+ "context": {
+  "description": "показать состав и размер контекста шага без запуска пайплайна",
+  "positional": [
+   "pipeline"
+  ],
+  "flags": {
+   "job": {
+    "kind": "string",
+    "description": "работа, для которой считается контекст"
+   },
+   "step": {
+    "kind": "string",
+    "description": "шаг, для которого считается контекст"
+   },
+   "input": {
+    "kind": "keyValue",
+    "description": "значение входа пайплайна: --input имя=значение"
+   }
+  }
+ },
+ "up": {
+  "description": "поднять витрину: наблюдение за всеми прогонами в браузере",
+  "positional": [],
+  "flags": {
+   "foreground": {
+    "kind": "boolean",
+    "description": "держать сервер в текущем терминале, не отсоединяя его"
+   },
+   "install": {
+    "kind": "boolean",
+    "description": "поставить демон на автозапуск через launchd (только macOS)"
+   },
+   "port": {
+    "kind": "string",
+    "description": "порт вместо ui.port конфигурации; только вместе с --foreground"
+   }
+  }
+ },
+ "down": {
+  "description": "остановить витрину",
+  "positional": [],
+  "flags": {
+   "uninstall": {
+    "kind": "boolean",
+    "description": "заодно убрать автозапуск через launchd (только macOS)"
+   }
+  }
+ },
+ "update": {
+  "description": "обновить движок тем способом, каким он поставлен (managed, checkout, npm)",
+  "positional": [],
+  "flags": {
+   "ref": {
+    "kind": "string",
+    "description": "ссылка вместо последнего тега; для npm — версия или dist-tag"
+   },
+   "no-restart": {
+    "kind": "boolean",
+    "description": "не перезапускать демон витрины после обновления"
+   }
+  }
+ },
+ "skill": {
+  "description": "install: установить skill Burnex в текущий проект",
+  "positional": [
+   "action"
+  ],
+  "flags": {
+   "agent": {
+    "kind": "string",
+    "description": "для какого агента установить: codex, cursor или claude (обязательно)"
+   }
+  }
+ },
+ "usage": {
+  "description": "показать расход прогона по работам, шагам и попыткам",
+  "positional": [
+   "run"
+  ],
+  "flags": {}
+ },
+ "backlog": {
+  "description": "вести очередь улучшений backlog.md: list|pick|finish|settle|add|show, см. docs/backlog.md",
+  "positional": [
+   "action",
+   "slug"
+  ],
+  "flags": {
+   "file": {
+    "kind": "string",
+    "description": "путь к файлу очереди, по умолчанию backlog.md в рабочем каталоге"
+   },
+   "slots": {
+    "kind": "number",
+    "description": "pick: сколько пунктов взять за раз, по умолчанию 1"
+   },
+   "lanes": {
+    "kind": "string",
+    "description": "pick: раздать по дорожкам, имена через запятую — a,b"
+   },
+   "only": {
+    "kind": "string",
+    "description": "pick: взять именно этот пункт по слагу, а не первый свободный по очерёдности"
+   },
+   "stale-hours": {
+    "kind": "number",
+    "description": "pick: порог давности зависшего in_progress в часах, по умолчанию 6; для пунктов без владельца или с владельцем, о котором не судить"
+   },
+   "run-dir": {
+    "kind": "string",
+    "description": "pick --lanes: каталог для файлов item-<дорожка>.json на каждую заполненную дорожку; settle: тот же каталог, обязателен; show: записать пункт в item-a.json этого каталога"
+   },
+   "owner": {
+    "kind": "string",
+    "description": "pick: записать владельца пункта run:<id прогона>; finish: проставить исход, только если пункт не забран другим прогоном"
+   },
+   "status": {
+    "kind": "string",
+    "description": "finish: исход done либо failed; add: статус нового пункта, todo (по умолчанию) либо postponed"
+   },
+   "title": {
+    "kind": "string",
+    "description": "add: заголовок пункта, обязателен"
+   },
+   "why": {
+    "kind": "string",
+    "description": "add: зачем пункт нужен, обязателен"
+   },
+   "done-when": {
+    "kind": "string",
+    "description": "add: по чему пункт признаётся выполненным, обязателен"
+   },
+   "group": {
+    "kind": "string",
+    "description": "add: слаг группы смежности"
+   },
+   "track": {
+    "kind": "string",
+    "description": "add: метка веса, например express"
+   },
+   "repos": {
+    "kind": "string",
+    "description": "add: репозитории пункта через запятую, . — корень; без ключа пункт относится к корню"
+   },
+   "needs": {
+    "kind": "string",
+    "description": "add: слаги зависимостей через запятую"
+   },
+   "goal": {
+    "kind": "string",
+    "description": "add: путь файла цели от каталога очереди"
+   },
+   "details": {
+    "kind": "string",
+    "description": "add: пути файлов подробностей через запятую"
+   },
+   "after": {
+    "kind": "string",
+    "description": "add: поставить пункт сразу за этим пунктом, по умолчанию в конец"
+   },
+   "reason": {
+    "kind": "string",
+    "description": "finish --status failed: причина отказа"
+   }
+  }
+ },
+ "knowledge": {
+  "description": "читать и проверять память репозитория: index|select|check|write, см. docs/knowledge.md",
+  "positional": [
+   "action"
+  ],
+  "flags": {
+   "scope": {
+    "kind": "string",
+    "description": "select: области через запятую — src/**,test/**"
+   },
+   "id": {
+    "kind": "string",
+    "description": "select: идентификаторы через запятую"
+   },
+   "file": {
+    "kind": "string",
+    "description": "write: файл с описанием единицы знания"
+   },
+   "stdin": {
+    "kind": "boolean",
+    "description": "write: читать описание со стандартного ввода"
+   },
+   "json": {
+    "kind": "boolean",
+    "description": "вывести ответ источника как есть, машинным JSON"
+   },
+   "publish": {
+    "kind": "string",
+    "description": "check: опубликовать данными работы ключом true/false — есть ли среди нарушений index-overflow; только внутри шага прогона"
+   },
+   "record": {
+    "kind": "boolean",
+    "description": "check: датировать обнаруженные расхождения по якорям — без этого ключа check дерева не правит"
+   }
+  }
+ },
+ "data": {
+  "description": "опубликовать данные работы, видимые в витрине и подстановкой ${jobs.<работа>.data.<ключ>}: set|merge|get",
+  "positional": [
+   "action",
+   "key",
+   "value"
+  ],
+  "flags": {
+   "run": {
+    "kind": "boolean",
+    "description": "поля прогона description и result вместо данных работы"
+   },
+   "json": {
+    "kind": "string",
+    "description": "merge: объект вида {\"ключ\": \"значение\"}, дописываемый поверх опубликованного"
+   }
+  }
+ },
+ "render": {
+  "description": "отрисовать проектный документ burnex:design-doc в офлайн-HTML или OpenSpec design.md: design",
+  "positional": [
+   "what",
+   "file"
+  ],
+  "flags": {
+   "format": {
+    "kind": "string",
+    "description": "формат: html | openspec, обязателен"
+   },
+   "out": {
+    "kind": "string",
+    "description": "путь файла результата; без него — в stdout"
+   }
+  }
+ },
+ "merge-lanes": {
+  "description": "свести названные дорожки прогона в дерево запуска: наложить, проверить, закоммитить зелёную",
+  "positional": [
+   "run"
+  ],
+  "flags": {
+   "lanes": {
+    "kind": "string",
+    "description": "перечень дорожек через запятую, обязателен"
+   },
+   "check": {
+    "kind": "string",
+    "description": "команда проверки объединённого дерева, обязателен"
+   },
+   "file": {
+    "kind": "string",
+    "description": "путь к файлу очереди, по умолчанию backlog.md в рабочем каталоге"
+   },
+   "onto": {
+    "kind": "string",
+    "description": "свести на текущую вершину этой ветки под merge lock’ом, а не на стартовый коммит прогона"
+   },
+   "keep-claim": {
+    "kind": "boolean",
+    "description": "с --onto: несведённый пункт остаётся in_progress за прогоном, а не получает failed"
+   }
+  }
+ },
+ "assert-clean": {
+  "description": "проверить чистоту каталога запуска и объявленных вложенных репозиториев (project.nested_repos), ничего не правя",
+  "positional": [],
+  "flags": {
+   "allow": {
+    "kind": "string",
+    "description": "пути, правки которых чистоту не нарушают, через запятую"
+   }
+  }
+ },
+ "project": {
+  "description": "repos: дополнить документ дорожек (backlog pick --lanes) объявлениями репозиториев конфигурации",
+  "positional": [
+   "action"
+  ],
+  "flags": {
+   "file": {
+    "kind": "string",
+    "description": "repos: файл с документом дорожек вместо стандартного ввода"
+   }
+  }
+ },
+ "migrate-stepcast": {
+  "description": "найти в проекте отсылки на прежнее имя движка stepcast и сказать, что исправить",
+  "positional": [
+   "path"
+  ],
+  "flags": {
+   "files": {
+    "kind": "boolean",
+    "description": "сводка по файлам: сколько отсылок в каждом, без строк"
+   },
+   "json": {
+    "kind": "boolean",
+    "description": "печатать находки машинным JSON"
+   }
+  }
+ }
+}

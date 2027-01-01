@@ -67,7 +67,7 @@ fn shipped_resources_are_found_next_to_the_program() {
 fn builtin_package_can_be_disabled_and_returned_by_the_kernel() {
     let home = tempfile::tempdir().unwrap();
     let missing = burnex(home.path(), &["lint"]);
-    assert_eq!(missing.code, 1);
+    assert_eq!(missing.code, 2);
     assert!(missing.err.contains("BURNEX_NODE_BIN"), "{}", missing.err);
 
     assert_eq!(burnex(home.path(), &["package", "disable", "pipelines"]).code, 0);
@@ -201,7 +201,7 @@ fn runs_are_shown_without_the_node_engine() {
 
     let home = tempfile::tempdir().unwrap();
     let none = burnex(home.path(), &["status"]);
-    assert_eq!(none.code, 1);
+    assert_eq!(none.code, 2);
     assert!(none.err.contains("Прогонов ещё не было"), "{}", none.err);
 
     // Каталог прогона пишет писатель Rust; движок на Node в этом тесте не участвует.
@@ -244,6 +244,6 @@ fn runs_are_shown_without_the_node_engine() {
     assert!(log.starts_with("--- ") && log.ends_with("01-write/stdout.log ---\nпервая строка\nвторая строка\n"), "{log}");
     assert!(burnex(home.path(), &["logs", "latest", "build/absent"]).err.contains("Шаг build/absent в прогоне не найден"));
 
-    // То, чего чтение на Rust не умеет, по-прежнему ведёт движок.
+    // Прогон без отметки исполнителя вёл Node: его план возобновления объясняет он же.
     assert!(burnex(home.path(), &["status", "--explain"]).err.contains("BURNEX_NODE_BIN"));
 }

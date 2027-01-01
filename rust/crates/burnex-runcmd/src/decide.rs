@@ -11,14 +11,15 @@ use burnex_base::units::js_number;
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_journal::alive::is_run_alive;
 use burnex_journal::decision::{Proposed, select_awaiting, validate};
-use burnex_journal::{Run, atomic_write, short_run_id};
+use burnex_journal::{Run, atomic_write, read_manifest, read_status, short_run_id};
 use serde_json::{Map, Value, json};
 
-use crate::args::Parsed;
-use crate::{CONFIG_ERROR, Call, Halt, Outcome, Output, Refusal, manifest_of, status_of};
+use burnex_base::Fault;
+use burnex_base::cli::{Args, CONFIG_ERROR};
+use crate::{Call, Halt, Outcome, Output, Place};
 
 /// Корень поставки движка: от него раскрытие читает схемы и встроенные шаги.
-fn engine_root(call: &Call) -> Option<PathBuf> {
+pub(crate) fn engine_root(call: &Call) -> Option<PathBuf> {
     let bin = PathBuf::from(call.env.get("BURNEX_NODE_BIN")?);
     bin.canonicalize().ok()?.ancestors().find(|dir| dir.join("package.json").is_file()).map(Path::to_path_buf)
 }
@@ -32,18 +33,17 @@ fn input_text(value: &Value) -> String {
     }
 }
 
-fn decide(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
-    let place = call.place()?;
-    let engine = engine_root(call).ok_or(Halt::Delegate)?;
+fn decide(args: &Args, call: &Call, place: &Place, output: &mut Output) -> Outcome<i32> {
+    let engine = engine_root(call).ok_or_else(|| anyhow::anyhow!("поставка Burnex не найдена: переменная BURNEX_NODE_BIN пуста"))?;
     let paths = place.run(args.positional(0))?;
-    let status = status_of(&paths)?;
-    let Some(outcome) = args.positional(1) else { return Err(Refusal::new("Не назван исход: burnex decide <run> <исход>").into()) };
+    let status = read_status(&paths)?;
+    let Some(outcome) = args.positional(1) else { return Err(Fault::new("Не назван исход: burnex decide <run> <исход>").into()) };
 
     let waiting: Vec<Value> = status.awaiting.iter().flatten().map(serde_json::to_value).collect::<Result<_, _>>().map_err(anyhow::Error::from)?;
-    let refuse = |refusal: burnex_journal::decision::Refusal| Halt::Refuse(Refusal { message: refusal.message, hint: refusal.hint, ..Refusal::default() });
+    let refuse = |refusal: burnex_journal::decision::Refusal| Halt::Refuse(Fault { hint: refusal.hint, ..Fault::new(refusal.message) });
     let awaiting = select_awaiting(&waiting, args.text("step")).map_err(refuse)?;
 
-    let manifest = manifest_of(&paths)?;
+    let manifest = read_manifest(&paths)?;
     let inputs: Map<String, Value> = manifest.inputs.iter().map(|(name, value)| (name.clone(), Value::String(input_text(value)))).collect();
     let expanded = expand_pipeline(&ExpandOptions {
         pipeline_path: &manifest.pipeline_file,
@@ -53,7 +53,7 @@ fn decide(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
         home: &call.user_home().to_string_lossy(),
         project_root: manifest.pipeline_address.as_ref().map(|_| manifest.project_root.as_str()),
     })
-    .map_err(Refusal::from)?;
+    .map_err(Halt::from)?;
     let mut known = HashSet::new();
     for job in &expanded.pipeline.jobs {
         known.insert(job.id.clone());
@@ -84,10 +84,10 @@ fn decide(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
     Ok(0)
 }
 
-pub(crate) fn run(args: &Parsed, call: &Call, output: &mut Output) -> Outcome<i32> {
-    match decide(args, call, output) {
-        Err(Halt::Refuse(refusal)) => {
-            refusal.lines().into_iter().for_each(|line| output.out(line));
+pub(crate) fn run(args: &Args, call: &Call, place: &Place, output: &mut Output) -> Outcome<i32> {
+    match decide(args, call, place, output) {
+        Err(Halt::Refuse(fault)) => {
+            fault.lines().into_iter().for_each(|line| output.out(line));
             Ok(CONFIG_ERROR)
         }
         other => other,

@@ -4,13 +4,13 @@
 //!
 //! Путей три: прежний (в дереве запуска), изолированный (интеграционное дерево
 //! и публикация с сохранением локальных правок) и `--onto` (на текущую вершину
-//! ветки под merge lock'ом). Составной прогон (`project.nested_repos`) этот
-//! перенос не ведёт: его исполняет движок на Node.
+//! ветки под merge lock'ом). Составной прогон (`project.nested_repos`) сводят первые
+//! два: наложение, проверка, коммит и откат идут по каждому затронутому репозиторию.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use burnex_document::lock::parse_lock;
 use burnex_document::model::{LiveFile, Publication};
 use burnex_journal::{RunManifestAnchorKind, RunPaths, RunStatus, atomic_write, clock};
@@ -19,7 +19,8 @@ use serde_json::{Map, Value, json};
 
 use crate::apply::{ApplyOutcome, apply_lane, describe_commits, lane_anchor_range, read_manifest, read_status};
 use crate::backlog::{FinishOutcome, FinishOwner, REASON_LIMIT, finish_item, foreign_owner_of, parse_backlog_file, read_backlog_file, tail_line, with_fields, with_own_block};
-use crate::check::run_check;
+use crate::check::{Checked, run_check};
+use crate::composite::{canonical_nested, split_composite};
 use crate::events::open_merge_events;
 use crate::git::git;
 use crate::item::{LaneItem, has_lane_item, read_lane_item};
@@ -28,7 +29,7 @@ use crate::live::{LiveSnapshot, assert_live_files_unchanged, snapshot_live_files
 use crate::lockfile::{MERGE_POLL_MS, describe_busy, merge_recovery_path, with_backlog_lock, with_merge_lock};
 use crate::publication::{OntoOutcome, PrepareOptions, PreparedPublication, PublishOnto, WaitOptions, find_branch_worktree, prepare_publication, publish_onto_branch, publish_prepared, rollback_prepared};
 use crate::record::{LaneMergeRecord, read_lane_merge, write_lane_merge};
-use crate::tree::{assert_clean_tree, commit_all, current_commit, head_message, reset_to_commit, restore_paths_to_head};
+use crate::tree::{assert_clean_tree, commit_all, current_commit, head_message, nested_repo_of, reset_to_commit, restore_paths_to_head, tracks_gitlink};
 use crate::util::{as_fault, fault, length, message_of, real, relative, text, uuid};
 use crate::worktrees::{add_worktree, remove_worktree};
 
@@ -50,8 +51,10 @@ pub struct MergeLanesOptions<'a> {
     pub check: &'a str,
     /// Файл очереди улучшений.
     pub file: &'a Path,
-    /// Объявленный состав вложенных репозиториев; непустой этим переносом не сводится.
+    /// Объявленный состав вложенных репозиториев дерева (`project.nested_repos`).
     pub nested_repos: &'a [String],
+    /// Команды проверки вложенных репозиториев по объявленному каталогу; корневая — в `check`.
+    pub repo_checks: &'a IndexMap<String, String>,
     /// Исход пунктов проставляется от имени прогона: пункт другого владельца не правится.
     pub finish_owner: Option<FinishOwner<'a>>,
     /// Свести на текущую вершину этой ветки, а не на стартовый коммит прогона.
@@ -127,9 +130,71 @@ fn workspace_of(status: &RunStatus, lane: &str) -> String {
     status.jobs.iter().rev().filter(|job| job.lane.as_deref() == Some(lane)).find_map(|job| job.workspace.as_ref()).map_or_else(|| "неизвестно".to_string(), |workspace| workspace.path.clone())
 }
 
-/// Затронут ли корень дорожкой: снятые состояния до и после различаются.
-fn affected(status: &RunStatus, lane: &str) -> bool {
-    lane_anchor_range(status, lane).is_some_and(|(from, to)| from != to)
+/// Каталог репозитория по его имени в перечне затронутых: `.` — само дерево.
+fn repo_dir(root: &Path, repo: &str) -> PathBuf {
+    if repo == "." { root.to_path_buf() } else { root.join(repo) }
+}
+
+/// Затронутые репозитории дорожки — те, чьи снятые состояния до и после различаются:
+/// корень (`.`) первым, затем части в каноническом порядке состава. Состояние другого
+/// состава — отказ, а не наложение чужой части в сегодняшнюю.
+fn affected_repos(options: &MergeLanesOptions, kind: RunManifestAnchorKind, status: &RunStatus, lane: &str) -> Result<Vec<String>> {
+    let Some((from, to)) = lane_anchor_range(status, lane).filter(|(from, to)| from != to) else { return Ok(Vec::new()) };
+    if kind != RunManifestAnchorKind::Composite {
+        return Ok(vec![".".to_string()]);
+    }
+    let (from_root, from_parts) = split_composite(&from, options.nested_repos).map_err(fault)?;
+    let (to_root, to_parts) = split_composite(&to, options.nested_repos).map_err(fault)?;
+    let parts = canonical_nested(options.nested_repos).into_iter().zip(from_parts.into_iter().zip(to_parts)).filter(|(_, (from, to))| from != to).map(|(repo, _)| repo);
+    Ok((from_root != to_root).then(|| ".".to_string()).into_iter().chain(parts).collect())
+}
+
+/// Команда проверки репозитория: у корня — `--check`, у части — её объявление в составе.
+fn check_of<'a>(options: &MergeLanesOptions<'a>, repo: &str) -> Option<&'a str> {
+    if repo == "." { Some(options.check) } else { options.repo_checks.get(repo).map(String::as_str) }
+}
+
+/// До первого наложения у каждого репозитория, который затронет дорожка, обязана быть
+/// команда проверки. Спрашивается это только с дорожек, которые до наложения дойдут.
+fn assert_repo_checks_declared(options: &MergeLanesOptions, kind: RunManifestAnchorKind, status: &RunStatus, lanes: &[String]) -> Result<()> {
+    for lane in lanes.iter().filter(|lane| matches!(evaluate_lane(&status.jobs, lane), LaneOutcome::Ready) && has_lane_item(&options.paths.dir, lane)) {
+        for repo in affected_repos(options, kind, status, lane)? {
+            if check_of(options, &repo).is_none() {
+                return Err(fault(format!("дорожка «{lane}» затрагивает репозиторий «{repo}», для которого не объявлена команда проверки"))
+                    .at(Some(lane))
+                    .hint("Объявите check в project.nested_repos для этого каталога")
+                    .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Порядок коммитов дорожки: части раньше корня, который ведёт их записями gitlink, —
+/// иначе корень остался бы грязным. Репозиторий очереди последний: он несёт отметку
+/// `done`, — и уступает только корню, который ведёт его самого.
+fn commit_order(root: &Path, affected: &[String], queue_repo: &str) -> Vec<String> {
+    let mut order: Vec<String> = affected.iter().filter(|repo| *repo != "." && *repo != queue_repo).cloned().collect();
+    let tail: &[&str] = if queue_repo == "." { &["."] } else if tracks_gitlink(root, queue_repo) { &[queue_repo, "."] } else { &[".", queue_repo] };
+    order.extend(tail.iter().map(|repo| repo.to_string()));
+    order
+}
+
+/// Закоммитить дорожку по репозиториям. В ответе только те, где коммит возник.
+fn commit_lane(root: &Path, affected: &[String], queue_repo: &str, message: &str) -> Result<IndexMap<String, String>> {
+    let mut commits = IndexMap::new();
+    for repo in commit_order(root, affected, queue_repo) {
+        let dir = repo_dir(root, &repo);
+        if commit_all(&dir, message)? {
+            commits.insert(repo, current_commit(&dir)?);
+        }
+    }
+    Ok(commits)
+}
+
+/// Нынешние коммиты репозиториев — к ним вернёт откат красной проверки.
+fn commits_of(root: &Path, repos: &[String]) -> Result<Vec<(PathBuf, String)>> {
+    repos.iter().map(|repo| repo_dir(root, repo)).map(|dir| current_commit(&dir).map(|sha| (dir, sha))).collect()
 }
 
 fn unfit_reason(jobs: &[crate::lanes::LaneJobStatus]) -> String {
@@ -195,21 +260,30 @@ fn commit_message(item: &LaneItem) -> String {
     format!("{}: {}", item.slug, item.title.as_deref().unwrap_or("улучшение из очереди"))
 }
 
-/// Диагностика обрыва между коммитами: `HEAD` несёт сообщение `<слаг>: …`
-/// пункта, чей исход в очереди не проставлен. Недостающий коммит команда не
-/// дописывает сама.
-fn assert_no_broken_merge(options: &MergeLanesOptions, lanes: &[String]) -> Result<()> {
-    let (file, run_dir) = (options.file, &options.paths.dir);
+/// Диагностика обрыва между коммитами: `HEAD` репозитория несёт сообщение `<слаг>: …`
+/// пункта, чей исход в очереди не проставлен. Недостающий коммит команда не дописывает
+/// сама, а называет тех, кому он полагался: затронутых дорожкой и держащего очередь.
+fn assert_no_broken_merge(options: &MergeLanesOptions, status: &RunStatus, lanes: &[String], queue_repo: &str) -> Result<()> {
+    let MergeLanesOptions { paths, cwd, file, nested_repos, .. } = *options;
     let entries = if file.exists() { parse_backlog_file(file, &fs::read_to_string(file)?)? } else { Vec::new() };
-    for lane in lanes.iter().filter(|lane| has_lane_item(run_dir, lane)) {
-        let item = read_lane_item(run_dir, lane)?;
+    for lane in lanes.iter().filter(|lane| has_lane_item(&paths.dir, lane)) {
+        let item = read_lane_item(&paths.dir, lane)?;
         if entries.iter().find(|entry| entry.slug == item.slug).is_some_and(|entry| entry.is_final()) {
             continue;
         }
-        if !head_message(options.cwd).is_some_and(|subject| subject.starts_with(&format!("{}: ", item.slug))) {
+        let prefix = format!("{}: ", item.slug);
+        let with_commit: Vec<&str> = std::iter::once(".").chain(nested_repos.iter().map(String::as_str)).filter(|repo| head_message(&repo_dir(cwd, repo)).is_some_and(|subject| subject.starts_with(&prefix))).collect();
+        if with_commit.is_empty() {
             continue;
         }
-        return Err(fault(format!("сведение дорожки «{lane}» оборвалось между коммитами: пункт «{}» закоммичен в ., но не в (нет), а очередь не отмечает исход", item.slug))
+        // О расхождении составов скажет своё место: здесь довольно репозитория очереди.
+        let mut due = read_manifest(paths).and_then(|manifest| affected_repos(options, manifest.anchor_kind.unwrap_or(RunManifestAnchorKind::Git), status, lane)).unwrap_or_default();
+        if !due.iter().any(|repo| repo == queue_repo) {
+            due.push(queue_repo.to_string());
+        }
+        due.retain(|repo| !with_commit.contains(&repo.as_str()));
+        let without = if due.is_empty() { "(нет)".to_string() } else { due.join(", ") };
+        return Err(fault(format!("сведение дорожки «{lane}» оборвалось между коммитами: пункт «{}» закоммичен в {}, но не в {without}, а очередь не отмечает исход", item.slug, with_commit.join(", ")))
             .at(Some(&item.slug))
             .file(Some(&text(file)))
             .hint("Проверьте состояние репозиториев и очереди вручную и проставьте исход — самолечения здесь нет")
@@ -227,9 +301,10 @@ struct Stopped {
 }
 
 fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult>> {
-    let MergeLanesOptions { paths, cwd, check, file, .. } = *options;
+    let MergeLanesOptions { paths, cwd, file, nested_repos, .. } = *options;
     let run_dir = paths.dir.as_path();
     let owner = options.finish_owner.as_ref();
+    let queue_repo = nested_repo_of(cwd, nested_repos, file).unwrap_or(".");
 
     // Перечень дорожек разрешается раньше первой диагностики дерева: неверный
     // --lanes — ошибка вызова, а не сведения.
@@ -238,22 +313,23 @@ fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult
 
     // Диагностика обрыва — раньше проверки чистоты: иначе это состояние
     // объяснялось бы общим «дерево не чисто».
-    assert_no_broken_merge(options, &lanes)?;
+    assert_no_broken_merge(options, &status, &lanes, queue_repo)?;
     // Файл очереди из проверки чистоты исключён: отметку `in_progress` в него
     // ставит голова той же петли, и к сведению она не закоммичена.
-    let assert_run_tree_clean = || assert_clean_tree(cwd, &[file]);
+    let assert_run_tree_clean = || assert_clean_tree(cwd, &[file], nested_repos);
     assert_run_tree_clean()?;
-    read_manifest(paths)?;
+    let kind = read_manifest(paths)?.anchor_kind.unwrap_or(RunManifestAnchorKind::Git);
+    assert_repo_checks_declared(options, kind, &status, &lanes)?;
 
     let mut recorder = Recorder { run_dir, results: Vec::new() };
     let mut stopped: Option<Stopped> = None;
 
-    // Вернуть дерево к записанному коммиту, восстановив снятую откатом очередь.
+    // Вернуть затронутые репозитории к записанным коммитам, восстановив снятую откатом очередь.
     // `git reset --hard` переписывает и живой файл очереди — под её lock'ом.
-    let rollback = |commit: Option<&str>, backlog: Option<&[u8]>| {
+    let rollback = |commits: &[(PathBuf, String)], backlog: Option<&[u8]>| {
         with_backlog_lock(file, COMMAND, || {
-            if let Some(commit) = commit {
-                reset_to_commit(cwd, commit)?;
+            for (dir, commit) in commits {
+                reset_to_commit(dir, commit)?;
             }
             if let Some(backlog) = backlog {
                 fs::write(file, backlog)?;
@@ -299,12 +375,11 @@ fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult
             continue;
         }
 
-        let touched = affected(&status, lane);
-        // Коммит запоминается до наложения — к нему вернёт откат красной проверки.
-        let commit_before = if touched { Some(current_commit(cwd)?) } else { None };
+        let affected = affected_repos(options, kind, &status, lane)?;
+        let commits_before = commits_of(cwd, &affected)?;
         let backlog_before = fs::read(file).ok();
 
-        let applied = match apply_lane(paths, cwd, lane, false) {
+        let applied = match apply_lane(paths, cwd, lane, nested_repos, false) {
             Ok(applied) => applied,
             Err(error) if as_fault(&error).is_some() => {
                 let prefix = format!("наложение дорожки не сошлось с текущим деревом (рабочее дерево: {}): ", workspace_of(&status, lane));
@@ -324,10 +399,10 @@ fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult
             continue;
         }
 
-        let checked = touched.then(|| run_check(check, cwd)).filter(|checked| !checked.green);
-        if let Some(checked) = checked {
-            let red_prefix = format!("проверка после наложения красная (рабочее дерево: {}): ", workspace_of(&status, lane));
-            rollback(commit_before.as_deref(), backlog_before.as_deref())?;
+        if let Some((repo, checked)) = first_red(options, cwd, &affected) {
+            let named = if nested_repos.is_empty() { String::new() } else { format!("репозиторий: {repo}, ") };
+            let red_prefix = format!("проверка после наложения красная ({named}рабочее дерево: {}): ", workspace_of(&status, lane));
+            rollback(&commits_before, backlog_before.as_deref())?;
             // То, чего откат не покрывает (файл, созданный самой командой
             // проверки), проверка чистоты превращает в остановку обхода.
             let unconfirmed = match assert_run_tree_clean() {
@@ -352,7 +427,7 @@ fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult
         if let Some(claimed_by) = finish_done(file, &item.slug, owner)? {
             // Пункт забрали, пока шла проверка: наложенное снимается, а очередь
             // возвращается к нынешнему содержимому — с записью нового владельца.
-            rollback(commit_before.as_deref(), fs::read(file).ok().as_deref())?;
+            rollback(&commits_before, fs::read(file).ok().as_deref())?;
             recorder.record(LaneMergeResult::foreign(lane, &item.slug, &claimed_by))?;
             match assert_run_tree_clean() {
                 Ok(()) => {}
@@ -361,11 +436,7 @@ fn merge_lanes_legacy(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult
             }
             continue;
         }
-        // В перечень исхода репозиторий попадает, только если коммит возник.
-        let mut commits = IndexMap::new();
-        if commit_all(cwd, &commit_message(&item))? {
-            commits.insert(".".to_string(), current_commit(cwd)?);
-        }
+        let commits = commit_lane(cwd, &affected, queue_repo, &commit_message(&item))?;
         recorder.record(LaneMergeResult { slug: Some(item.slug.clone()), repos: Some(commits.keys().cloned().collect()), commits: Some(commits), ..LaneMergeResult::plain(lane, "merged") })?;
     }
     Ok(recorder.results)
@@ -407,8 +478,8 @@ struct Rejected {
     stops: bool,
 }
 
-fn apply_lane_to_tree(paths: &RunPaths, status: &RunStatus, root: &Path, lane: &str, before_apply: impl FnOnce() -> Result<()>) -> Result<Option<Rejected>> {
-    match before_apply().and_then(|()| apply_lane(paths, root, lane, false)) {
+fn apply_lane_to_tree(options: &MergeLanesOptions, status: &RunStatus, root: &Path, lane: &str, before_apply: impl FnOnce() -> Result<()>) -> Result<Option<Rejected>> {
+    match before_apply().and_then(|()| apply_lane(options.paths, root, lane, options.nested_repos, false)) {
         Ok(ApplyOutcome::Applied { .. }) => Ok(None),
         Ok(ApplyOutcome::NothingToApply) => {
             let reason = "дорожка не изменила дерево";
@@ -422,13 +493,19 @@ fn apply_lane_to_tree(paths: &RunPaths, status: &RunStatus, root: &Path, lane: &
     }
 }
 
-/// Красная проверка интеграционного дерева: приставка причины и вывод.
-fn red_check(status: &RunStatus, lane: &str, root: &Path, check: &str) -> Option<String> {
-    if !affected(status, lane) {
-        return None;
-    }
-    let checked = run_check(check, root);
-    (!checked.green).then(|| reason_with_output(&format!("проверка после наложения красная (интеграционное дерево: {}): ", root.display()), checked.output()))
+/// Первая красная проверка затронутых репозиториев; их порядок — корень, затем части.
+fn first_red<'a>(options: &MergeLanesOptions, root: &Path, affected: &'a [String]) -> Option<(&'a str, Checked)> {
+    affected.iter().find_map(|repo| {
+        // Команда объявлена: это проверено до первого наложения.
+        let checked = run_check(check_of(options, repo)?, &repo_dir(root, repo));
+        (!checked.green).then_some((repo.as_str(), checked))
+    })
+}
+
+/// Красная проверка интеграционного дерева: причина с хвостом вывода.
+fn red_check(options: &MergeLanesOptions, root: &Path, affected: &[String]) -> Option<String> {
+    let (_, checked) = first_red(options, root, affected)?;
+    Some(reason_with_output(&format!("проверка после наложения красная (интеграционное дерево: {}): ", root.display()), checked.output()))
 }
 
 /// Незавершённую публикацию нельзя перекрывать новым обходом.
@@ -465,7 +542,7 @@ fn not_reached_reason(stopped: &StoppedAt) -> String {
 /// Изолированный путь: код накладывается и проверяется только в worktree
 /// прогона, а checkout получает уже готовые коммиты через публикацию.
 fn merge_lanes_isolated(options: &MergeLanesOptions, policy: &Publication) -> Result<Vec<LaneMergeResult>> {
-    let MergeLanesOptions { paths, cwd, file, .. } = *options;
+    let MergeLanesOptions { paths, cwd, file, nested_repos, .. } = *options;
     let run_dir = paths.dir.as_path();
     let status = read_status(paths)?;
     let lanes = resolve_lanes(&options.lanes, known_lanes(&status.jobs))?;
@@ -478,45 +555,66 @@ fn merge_lanes_isolated(options: &MergeLanesOptions, policy: &Publication) -> Re
     if !declared.commit_on_success {
         return Err(fault(format!("Файл очереди {queue_path} должен коммититься при успехе")).file(Some(&lock_file(paths))).at(Some("workspace.live_files")).into());
     }
+    let kind = manifest.anchor_kind.unwrap_or(RunManifestAnchorKind::Git);
+    assert_repo_checks_declared(options, kind, &status, &lanes)?;
     let integration_dir = run_dir.join("integration").join(uuid());
     let integration_root = integration_dir.join("tree");
-    let Some(root_base) = manifest.source_commits.as_ref().and_then(|commits| commits.get(".")) else {
-        return Err(fault("Манифест прогона не содержит исходный коммит корня").file(Some(&text(&paths.manifest()))).hint("Повторите прогон новой версией Burnex").into());
+    let source_bases = manifest.source_commits.unwrap_or_default();
+    let base_of = |repo: &str, label: &str| {
+        source_bases.get(repo).ok_or_else(|| fault(format!("Манифест прогона не содержит исходный коммит {label}")).file(Some(&text(&paths.manifest()))).hint("Повторите прогон новой версией Burnex"))
     };
-    add_worktree(cwd, &integration_root, root_base)?;
+    add_worktree(cwd, &integration_root, base_of(".", "корня")?)?;
     let mut retain = false;
-    let results = isolated_pass(options, policy, &status, &lanes, root_base, &integration_dir, &mut retain);
+    let mut added: Vec<String> = Vec::new();
+    let results = (|| {
+        for repo in canonical_nested(nested_repos) {
+            add_worktree(&cwd.join(&repo), &integration_root.join(&repo), base_of(&repo, &format!("репозитория {repo}"))?)?;
+            added.push(repo);
+        }
+        isolated_pass(options, policy, &status, kind, &lanes, source_bases.clone(), &integration_dir, &mut retain)
+    })();
     if !retain {
+        for repo in added.iter().rev() {
+            remove_worktree(&cwd.join(repo), &integration_root.join(repo), &integration_dir)?;
+        }
         remove_worktree(cwd, &integration_root, &integration_dir)?;
     }
     results
 }
 
-/// Каталог состояния публикации корня дорожки.
-fn publication_state_dir(integration_dir: &Path, lane: &str) -> PathBuf {
-    integration_dir.join("publication").join(lane).join("root")
+/// Живые пути `live` в координатах репозитория `repo`.
+fn live_paths_of<'a>(cwd: &Path, nested_repos: &[String], live: impl Iterator<Item = &'a LiveFile>, repo: &str) -> Vec<String> {
+    live.filter(|live| nested_repo_of(cwd, nested_repos, &cwd.join(&live.path)).unwrap_or(".") == repo).map(|live| if repo == "." { live.path.clone() } else { live.path[repo.len() + 1..].to_string() }).collect()
+}
+
+/// Каталог состояния публикации репозитория дорожки.
+fn publication_state_dir(integration_dir: &Path, lane: &str, repo: &str) -> PathBuf {
+    integration_dir.join("publication").join(lane).join(if repo == "." { "root".to_string() } else { repo.replace('/', "__") })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &RunStatus, lanes: &[String], root_base: &str, integration_dir: &Path, retain: &mut bool) -> Result<Vec<LaneMergeResult>> {
-    let MergeLanesOptions { paths, cwd, check, file, .. } = *options;
+fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &RunStatus, kind: RunManifestAnchorKind, lanes: &[String], mut source_bases: IndexMap<String, String>, integration_dir: &Path, retain: &mut bool) -> Result<Vec<LaneMergeResult>> {
+    let MergeLanesOptions { paths, cwd, file, nested_repos, .. } = *options;
     let run_dir = paths.dir.as_path();
     let owner = options.finish_owner.as_ref();
     let live_files: &[LiveFile] = &policy.live_files;
     let integration_root = integration_dir.join("tree");
     let integration_root = integration_root.as_path();
     let integration_file = integration_root.join(relative(cwd, file));
-    let mut source_base = root_base.to_string();
+    let queue_repo = nested_repo_of(integration_root, nested_repos, &integration_file).unwrap_or(".");
     let mut snapshot: LiveSnapshot = sync_live_files(cwd, integration_root, live_files)?;
     let mut recorder = Recorder { run_dir, results: Vec::new() };
     let mut stopped: Option<StoppedAt> = None;
 
     let writeback_only: Vec<&LiveFile> = live_files.iter().filter(|live| !live.commit_on_success).collect();
-    let writeback_paths: Vec<String> = writeback_only.iter().map(|live| live.path.clone()).collect();
-    let committed_paths: Vec<String> = live_files.iter().filter(|live| live.commit_on_success).map(|live| live.path.clone()).collect();
     let live_allowed: Vec<PathBuf> = live_files.iter().map(|live| integration_root.join(&live.path)).collect();
-    let integration_tree_clean = || assert_clean_tree(integration_root, &live_allowed.iter().map(PathBuf::as_path).collect::<Vec<_>>());
-    let restore_writeback_only = || if writeback_paths.is_empty() { Ok(()) } else { restore_paths_to_head(integration_root, &writeback_paths) };
+    let integration_tree_clean = || assert_clean_tree(integration_root, &live_allowed.iter().map(PathBuf::as_path).collect::<Vec<_>>(), nested_repos);
+    let restore_writeback_only = || -> Result<()> {
+        for repo in std::iter::once(".").chain(nested_repos.iter().map(String::as_str)) {
+            restore_paths_to_head(&repo_dir(integration_root, repo), &live_paths_of(cwd, nested_repos, writeback_only.iter().copied(), repo))?;
+        }
+        Ok(())
+    };
     // Отметка `failed` — правка живой очереди: сверка до неё, перенос после.
     let mark_failed_live = |snapshot: &mut LiveSnapshot, lane: &str, reason: &str| -> Result<()> {
         if !has_lane_item(run_dir, lane) {
@@ -527,11 +625,11 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
         *snapshot = sync_live_files(cwd, integration_root, live_files)?;
         Ok(())
     };
-    // Откат интеграционного дерева к коммиту до наложения, с прежней очередью.
-    let rollback = |commit: Option<&str>, backlog: Option<&[u8]>| {
+    // Откат интеграционного дерева к коммитам до наложения, с прежней очередью.
+    let rollback = |commits: &[(PathBuf, String)], backlog: Option<&[u8]>| {
         with_backlog_lock(&integration_file, COMMAND, || {
-            if let Some(commit) = commit {
-                reset_to_commit(integration_root, commit)?;
+            for (dir, commit) in commits {
+                reset_to_commit(dir, commit)?;
             }
             match backlog {
                 Some(backlog) => fs::write(&integration_file, backlog)?,
@@ -569,10 +667,11 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
             }
             BeforeApply::Ready(item) => item,
         };
-        let commit_before = if affected(status, lane) { Some(current_commit(integration_root)?) } else { None };
+        let affected = affected_repos(options, kind, status, lane)?;
+        let commits_before = commits_of(integration_root, &affected)?;
         let backlog_before = fs::read(&integration_file).ok();
 
-        if let Some(rejected) = apply_lane_to_tree(paths, status, integration_root, lane, restore_writeback_only)? {
+        if let Some(rejected) = apply_lane_to_tree(options, status, integration_root, lane, restore_writeback_only)? {
             mark_failed_live(&mut snapshot, lane, &rejected.failure)?;
             recorder.record(rejected.result)?;
             if rejected.stops {
@@ -582,8 +681,8 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
             continue;
         }
 
-        if let Some(reason) = red_check(status, lane, integration_root, check) {
-            rollback(commit_before.as_deref(), backlog_before.as_deref())?;
+        if let Some(reason) = red_check(options, integration_root, &affected) {
+            rollback(&commits_before, backlog_before.as_deref())?;
             mark_failed_live(&mut snapshot, lane, &reason)?;
             recorder.record(LaneMergeResult::because(lane, "check_failed", reason))?;
             if let Some(found) = unconfirmed(lane)? {
@@ -614,7 +713,7 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
         }
 
         if let Some(claimed_by) = finish_done(&integration_file, &item.slug, owner)? {
-            rollback(commit_before.as_deref(), backlog_before.as_deref())?;
+            rollback(&commits_before, backlog_before.as_deref())?;
             recorder.record(LaneMergeResult::foreign(lane, &item.slug, &claimed_by))?;
             if let Some(found) = unconfirmed(lane)? {
                 stopped = Some(found);
@@ -622,46 +721,47 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
             }
             continue;
         }
-        let mut commits: IndexMap<String, String> = IndexMap::new();
-        if commit_all(integration_root, &commit_message(&item))? {
-            commits.insert(".".to_string(), current_commit(integration_root)?);
-        }
-        let committed: Vec<String> = commits.keys().cloned().collect();
+        let commits = commit_lane(integration_root, &affected, queue_repo, &commit_message(&item))?;
 
-        let state_dir = publication_state_dir(integration_dir, lane);
+        // Корень публикуется первым, части — в порядке коммитов.
+        let mut order: Vec<String> = commits.keys().cloned().collect();
+        order.sort_by_key(|repo| repo != ".");
+        let state_dir = |repo: &str| publication_state_dir(integration_dir, lane, repo);
         let recovery_path = run_dir.join("publication-recovery.json");
-        // Запись восстановления: при обрыве известны оба SHA, оба дерева и порядок.
-        let write_recovery = |prepared: Option<&PreparedPublication>, published: &[String]| -> Result<()> {
+        // Запись восстановления: при обрыве известны оба SHA, оба дерева и порядок всех репозиториев.
+        let write_recovery = |prepared: &IndexMap<String, PreparedPublication>, published: &[String]| -> Result<()> {
             let mut repositories = Map::new();
-            for repo in &committed {
+            for repo in &order {
                 let mut entry = Map::new();
-                entry.insert("dir".into(), json!(text(cwd)));
-                entry.insert("state_dir".into(), json!(text(&state_dir)));
-                if let Some(prepared) = prepared {
+                entry.insert("dir".into(), json!(text(&repo_dir(cwd, repo))));
+                entry.insert("state_dir".into(), json!(text(&state_dir(repo))));
+                if let Some(prepared) = prepared.get(repo) {
                     entry.insert("prepared".into(), Value::Object(prepared.fields()));
                 }
                 repositories.insert(repo.clone(), Value::Object(entry));
             }
-            let document = json!({ "version": 1, "lane": lane, "integration_dir": text(integration_dir), "order": committed, "published": published, "repositories": repositories });
+            let document = json!({ "version": 1, "lane": lane, "integration_dir": text(integration_dir), "order": order, "published": published, "repositories": repositories });
             atomic_write(&recovery_path, &format!("{}\n", serde_json::to_string_pretty(&document)?)).map_err(|error| fault(format!("{error:#}")).file(Some(&text(&recovery_path))).into())
         };
-        let mut prepared: Option<PreparedPublication> = None;
+        let mut prepared: IndexMap<String, PreparedPublication> = IndexMap::new();
         let mut published: Vec<String> = Vec::new();
         let publication = (|| -> Result<()> {
             assert_live_files_unchanged(cwd, live_files, &snapshot)?;
-            if let Some(target) = commits.get(".") {
-                prepared = Some(prepare_publication(&PrepareOptions { repo_dir: cwd, base: &source_base, target, state_dir: &state_dir, exclude: &committed_paths })?);
+            for (repo, target) in &commits {
+                let base = source_bases.get(repo).ok_or_else(|| fault(format!("Не записан исходный коммит репозитория {repo}")))?;
+                let exclude = live_paths_of(cwd, nested_repos, live_files.iter().filter(|live| live.commit_on_success), repo);
+                prepared.insert(repo.clone(), prepare_publication(&PrepareOptions { repo_dir: &repo_dir(cwd, repo), base, target, state_dir: &state_dir(repo), exclude: &exclude })?);
             }
-            write_recovery(prepared.as_ref(), &published)?;
+            write_recovery(&prepared, &published)?;
             // Публикация кладёт в checkout очередь из коммита результата — это
             // запись живой очереди, и под её lock'ом живые файлы сверяются заново.
             with_backlog_lock(file, COMMAND, || {
                 assert_live_files_unchanged(cwd, live_files, &snapshot)?;
-                if let (Some(ready), Some(target)) = (&prepared, commits.get(".")) {
-                    publish_prepared(cwd, ready, &state_dir)?;
-                    source_base = target.clone();
-                    published.push(".".to_string());
-                    write_recovery(prepared.as_ref(), &published)?;
+                for repo in &order {
+                    publish_prepared(&repo_dir(cwd, repo), &prepared[repo], &state_dir(repo))?;
+                    source_bases.insert(repo.clone(), commits[repo].clone());
+                    published.push(repo.clone());
+                    write_recovery(&prepared, &published)?;
                 }
                 Ok(())
             })?;
@@ -675,11 +775,11 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
             let mut reason = reason_with_output("результат сохранён в интеграционном дереве, но конфликтует с локальными изменениями: ", &message_of(&error));
             // Возврат тоже переписывает живую очередь — под тем же lock'ом.
             let returned = with_backlog_lock(file, COMMAND, || {
-                if let (Some(ready), true) = (&prepared, !published.is_empty()) {
-                    rollback_prepared(cwd, ready, &state_dir)?;
-                    source_base = ready.base.clone();
-                    published.clear();
-                    write_recovery(prepared.as_ref(), &published)?;
+                while let Some(repo) = published.last().cloned() {
+                    rollback_prepared(&repo_dir(cwd, &repo), &prepared[&repo], &state_dir(&repo))?;
+                    source_bases.insert(repo.clone(), prepared[&repo].base.clone());
+                    published.pop();
+                    write_recovery(&prepared, &published)?;
                 }
                 Ok(())
             });
@@ -695,7 +795,7 @@ fn isolated_pass(options: &MergeLanesOptions, policy: &Publication, status: &Run
             *retain = true;
             continue;
         }
-        recorder.record(LaneMergeResult { slug: Some(item.slug.clone()), repos: Some(committed), commits: Some(commits), ..LaneMergeResult::plain(lane, "merged") })?;
+        recorder.record(LaneMergeResult { slug: Some(item.slug.clone()), repos: Some(commits.keys().cloned().collect()), commits: Some(commits), ..LaneMergeResult::plain(lane, "merged") })?;
     }
     Ok(recorder.results)
 }
@@ -710,6 +810,11 @@ pub fn assert_onto_applicable(options: &MergeLanesOptions) -> Result<()> {
         }
         return Ok(());
     };
+    if !options.nested_repos.is_empty() {
+        return Err(fault("--onto не поддерживает составной прогон: в конфигурации объявлены project.nested_repos")
+            .hint("Публикация проверяет старое значение одного ref’а; по нескольким репозиториям так атомарно не сделать")
+            .into());
+    }
     let anchor = read_manifest(paths)?.anchor_kind.unwrap_or(RunManifestAnchorKind::Git);
     if anchor != RunManifestAnchorKind::Git {
         let word = serde_json::to_value(anchor)?.as_str().unwrap_or_default().to_string();
@@ -806,7 +911,7 @@ fn merge_lanes_onto(options: &MergeLanesOptions, branch: &str) -> Result<Vec<Lan
 
 #[allow(clippy::too_many_arguments)]
 fn onto_pass(options: &MergeLanesOptions, branch: &str, status: &RunStatus, lanes: &[String], mut tip: String, integration_dir: &Path, recovery_path: &Path, retain: &mut bool) -> Result<Vec<LaneMergeResult>> {
-    let MergeLanesOptions { paths, cwd, check, file, .. } = *options;
+    let MergeLanesOptions { paths, cwd, file, .. } = *options;
     let run_dir = paths.dir.as_path();
     let owner = options.finish_owner.as_ref();
     let integration_root = integration_dir.join("tree");
@@ -842,7 +947,7 @@ fn onto_pass(options: &MergeLanesOptions, branch: &str, status: &RunStatus, lane
         };
         let head_before = current_commit(integration_root)?;
 
-        if let Some(rejected) = apply_lane_to_tree(paths, status, integration_root, lane, || Ok(()))? {
+        if let Some(rejected) = apply_lane_to_tree(options, status, integration_root, lane, || Ok(()))? {
             mark(lane, &rejected.failure)?;
             recorder.record(rejected.result)?;
             if rejected.stops {
@@ -859,7 +964,7 @@ fn onto_pass(options: &MergeLanesOptions, branch: &str, status: &RunStatus, lane
         if !queue_touched.is_empty() {
             let reason = format!("дорожка правит файлы очереди ({}): в режиме --onto из очереди в коммит попадает только отметка своего пункта (рабочее дерево: {})", queue_touched.join(", "), workspace_of(status, lane));
             reset_to_commit(integration_root, &head_before)?;
-            assert_clean_tree(integration_root, &[])?;
+            assert_clean_tree(integration_root, &[], &[])?;
             mark(lane, &reason)?;
             recorder.record(LaneMergeResult::because(lane, "conflict", reason))?;
             continue;
@@ -868,14 +973,14 @@ fn onto_pass(options: &MergeLanesOptions, branch: &str, status: &RunStatus, lane
         // Откат интеграционного дерева; неподтверждённый останавливает обход.
         let rollback_integration = || -> Result<Option<StoppedAt>> {
             reset_to_commit(integration_root, &head_before)?;
-            match assert_clean_tree(integration_root, &[]) {
+            match assert_clean_tree(integration_root, &[], &[]) {
                 Ok(()) => Ok(None),
                 Err(error) if as_fault(&error).is_some() => Ok(Some(StoppedAt { lane: lane.clone(), reason: format!("откат интеграционного дерева не подтверждён: {}", message_of(&error)) })),
                 Err(error) => Err(error),
             }
         };
 
-        if let Some(reason) = red_check(status, lane, integration_root, check) {
+        if let Some(reason) = red_check(options, integration_root, &affected_repos(options, RunManifestAnchorKind::Git, status, lane)?) {
             if let Some(found) = rollback_integration()? {
                 stopped = Some(found);
                 *retain = true;
@@ -950,12 +1055,8 @@ fn onto_pass(options: &MergeLanesOptions, branch: &str, status: &RunStatus, lane
     Ok(recorder.results)
 }
 
-/// Свести дорожки прогона. Составной прогон (`project.nested_repos`, якорь
-/// `composite`) — отказ: этот перенос его не ведёт.
+/// Свести дорожки прогона.
 pub fn merge_lanes(options: &MergeLanesOptions) -> Result<Vec<LaneMergeResult>> {
-    if !options.nested_repos.is_empty() {
-        return Err(anyhow!("сведение составного прогона (project.nested_repos) на Rust не перенесено"));
-    }
     assert_onto_applicable(options)?;
     // Раньше проверки `preserve_local_changes`: `--onto` не зависит от того, как
     // объявлен pipeline, — база и публикация у него свои.

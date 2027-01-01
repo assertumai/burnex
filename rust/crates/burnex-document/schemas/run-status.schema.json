@@ -1,0 +1,978 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "properties": {
+  "run_id": {
+   "type": "string"
+  },
+  "pipeline": {
+   "type": "string"
+  },
+  "lock_hash": {
+   "type": "string"
+  },
+  "status": {
+   "type": "string",
+   "enum": [
+    "pending",
+    "running",
+    "success",
+    "failed",
+    "skipped",
+    "canceled",
+    "budget_exceeded"
+   ]
+  },
+  "workspace": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "scope": {
+     "type": "string",
+     "enum": [
+      "run",
+      "job"
+     ]
+    },
+    "trees": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "additionalProperties": false
+  },
+  "resumed_from": {
+   "type": "string"
+  },
+  "inputs": {
+   "type": "object",
+   "propertyNames": {
+    "type": "string"
+   },
+   "additionalProperties": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "number"
+     },
+     {
+      "type": "boolean"
+     }
+    ]
+   }
+  },
+  "jobs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "running",
+       "success",
+       "failed",
+       "skipped",
+       "canceled",
+       "budget_exceeded"
+      ]
+     },
+     "reason": {
+      "type": "string"
+     },
+     "cause": {
+      "type": "string",
+      "enum": [
+       "expect_failed",
+       "timeout",
+       "spawn_failed",
+       "until_not_met",
+       "loop_exhausted",
+       "budget_exceeded",
+       "canceled",
+       "backend_rate_limited",
+       "backend_unauthenticated"
+      ]
+     },
+     "skip": {
+      "type": "string",
+      "enum": [
+       "condition",
+       "halted",
+       "declared"
+      ]
+     },
+     "lane": {
+      "type": "string"
+     },
+     "data": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "outputs": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "iterations": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+     },
+     "attempts": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+     },
+     "last_check": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "predicate": {
+         "type": "string"
+        },
+        "passed": {
+         "type": "boolean"
+        },
+        "hard": {
+         "type": "boolean"
+        },
+        "detail": {
+         "type": "string"
+        },
+        "expected": {},
+        "actual": {}
+       },
+       "required": [
+        "predicate",
+        "passed",
+        "hard"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "workspace": {
+      "type": "object",
+      "properties": {
+       "mode": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       },
+       "tree": {
+        "type": "string"
+       },
+       "seed": {
+        "type": "object",
+        "properties": {
+         "from": {
+          "type": "string"
+         },
+         "by": {
+          "type": "string",
+          "enum": [
+           "copy",
+           "anchor"
+          ]
+         },
+         "reason": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "from"
+        ],
+        "additionalProperties": false
+       },
+       "inherited_from": {
+        "type": "string"
+       },
+       "continued": {
+        "type": "boolean"
+       },
+       "adopted_from": {
+        "type": "string"
+       },
+       "nested": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "dir": {
+           "type": "string"
+          },
+          "repo": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "dir",
+          "repo"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "mode",
+       "path"
+      ],
+      "additionalProperties": false
+     },
+     "started_at": {
+      "type": "string"
+     },
+     "finished_at": {
+      "type": "string"
+     },
+     "output": {
+      "type": "string"
+     },
+     "steps": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "index": {
+         "type": "integer",
+         "exclusiveMinimum": 0,
+         "maximum": 9007199254740991
+        },
+        "kind": {
+         "type": "string",
+         "enum": [
+          "agent",
+          "run",
+          "script",
+          "plugin",
+          "review",
+          "discuss"
+         ]
+        },
+        "key": {
+         "type": "string"
+        },
+        "status": {
+         "type": "string",
+         "enum": [
+          "pending",
+          "running",
+          "success",
+          "failed",
+          "skipped",
+          "canceled",
+          "budget_exceeded"
+         ]
+        },
+        "reason": {
+         "type": "string"
+        },
+        "cause": {
+         "type": "string",
+         "enum": [
+          "expect_failed",
+          "timeout",
+          "spawn_failed",
+          "until_not_met",
+          "loop_exhausted",
+          "budget_exceeded",
+          "canceled",
+          "backend_rate_limited",
+          "backend_unauthenticated"
+         ]
+        },
+        "session": {
+         "type": "string"
+        },
+        "attempts": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "attempt": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+           },
+           "status": {
+            "type": "string",
+            "enum": [
+             "pending",
+             "running",
+             "success",
+             "failed",
+             "skipped",
+             "canceled",
+             "budget_exceeded"
+            ]
+           },
+           "reason": {
+            "type": "string"
+           },
+           "started_at": {
+            "type": "string"
+           },
+           "finished_at": {
+            "type": "string"
+           },
+           "exit_code": {
+            "anyOf": [
+             {
+              "type": "number"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "usage": {
+            "type": "object",
+            "properties": {
+             "backend": {
+              "type": "string"
+             },
+             "model": {
+              "type": "string"
+             },
+             "tokens_in": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "tokens_out": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "cache_read": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "cache_write": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "pricing": {
+              "type": "object",
+              "properties": {
+               "service_tier": {
+                "type": "string",
+                "enum": [
+                 "standard",
+                 "fast",
+                 "flex",
+                 "batch",
+                 "ultrafast"
+                ]
+               },
+               "context_tokens": {
+                "type": "number",
+                "minimum": 0
+               },
+               "cache_ttl": {
+                "type": "string",
+                "enum": [
+                 "30m",
+                 "12h"
+                ]
+               },
+               "input_scope": {
+                "type": "string",
+                "enum": [
+                 "request",
+                 "turn",
+                 "thread_or_turn"
+                ]
+               },
+               "requested_service_tier": {
+                "type": "string",
+                "enum": [
+                 "standard",
+                 "fast",
+                 "flex",
+                 "batch",
+                 "ultrafast"
+                ]
+               }
+              },
+              "additionalProperties": false
+             },
+             "wallclock_ms": {
+              "type": "number"
+             },
+             "rate_limits": {
+              "type": "object",
+              "propertyNames": {
+               "type": "string"
+              },
+              "additionalProperties": {
+               "type": "object",
+               "properties": {
+                "used_pct": {
+                 "type": "number"
+                },
+                "resets_at": {
+                 "type": "number"
+                }
+               },
+               "required": [
+                "used_pct"
+               ],
+               "additionalProperties": false
+              }
+             },
+             "reported_cost_usd": {
+              "type": "number"
+             },
+             "cost_incomplete": {
+              "type": "boolean",
+              "const": true
+             },
+             "session_cost_usd": {
+              "type": "number"
+             },
+             "cost_usd": {
+              "type": "number"
+             },
+             "cost_source": {
+              "type": "string",
+              "enum": [
+               "reported",
+               "catalog",
+               "mixed"
+              ]
+             },
+             "peak_prefix_tokens": {
+              "type": "number"
+             }
+            },
+            "required": [
+             "backend",
+             "tokens_in",
+             "tokens_out",
+             "cache_read",
+             "cache_write",
+             "wallclock_ms"
+            ],
+            "additionalProperties": false
+           },
+           "permission_denials": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+           },
+           "carried_from": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "attempt",
+           "status",
+           "started_at",
+           "finished_at"
+          ],
+          "additionalProperties": false
+         }
+        },
+        "tree_id": {
+         "type": "string"
+        },
+        "tree_before": {
+         "type": "string"
+        },
+        "anchor_kind": {
+         "type": "string",
+         "enum": [
+          "git",
+          "manifest",
+          "composite"
+         ]
+        },
+        "anchor_missing": {
+         "type": "string"
+        },
+        "inputs_fingerprint": {
+         "type": "string"
+        },
+        "inputs_origin": {
+         "type": "string",
+         "enum": [
+          "declared",
+          "observed",
+          "tree"
+         ]
+        },
+        "observed_inputs": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "backend_init": {
+         "type": "object",
+         "propertyNames": {
+          "type": "string"
+         },
+         "additionalProperties": {}
+        },
+        "reused_from": {
+         "type": "string"
+        },
+        "continued_from": {
+         "type": "string"
+        },
+        "script": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "layer": {
+           "type": "string",
+           "enum": [
+            "project",
+            "home",
+            "builtin",
+            "explicit"
+           ]
+          },
+          "package": {
+           "type": "string"
+          },
+          "absolute_path": {
+           "type": "string"
+          },
+          "runner": {
+           "type": "string"
+          },
+          "argv": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "path",
+          "layer",
+          "absolute_path",
+          "runner",
+          "argv"
+         ],
+         "additionalProperties": false
+        },
+        "uses": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "layer": {
+           "type": "string",
+           "enum": [
+            "project",
+            "home",
+            "builtin"
+           ]
+          },
+          "package": {
+           "type": "string"
+          },
+          "manifest_path": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "additionalProperties": false
+        },
+        "plugin_step": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "plugin": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "name",
+          "plugin"
+         ],
+         "additionalProperties": false
+        },
+        "decision": {
+         "type": "object",
+         "properties": {
+          "outcome": {
+           "type": "string"
+          },
+          "effect": {
+           "type": "string",
+           "enum": [
+            "continue",
+            "reject",
+            "restart"
+           ]
+          },
+          "by": {
+           "type": "string",
+           "enum": [
+            "user",
+            "deadline"
+           ]
+          },
+          "reason": {
+           "type": "string"
+          },
+          "restart_from": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "outcome",
+          "effect",
+          "by"
+         ],
+         "additionalProperties": false
+        },
+        "outputs": {
+         "type": "object",
+         "propertyNames": {
+          "type": "string"
+         },
+         "additionalProperties": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "id",
+        "index",
+        "kind",
+        "key",
+        "status",
+        "attempts"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "id",
+     "status",
+     "steps"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "loops": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "jobs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "iterations": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+     },
+     "max_iterations": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+     },
+     "verdict": {
+      "type": "string",
+      "enum": [
+       "done",
+       "exhausted",
+       "canceled"
+      ]
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "running",
+       "success",
+       "failed",
+       "skipped",
+       "canceled",
+       "budget_exceeded"
+      ]
+     },
+     "reason": {
+      "type": "string"
+     },
+     "cause": {
+      "type": "string",
+      "enum": [
+       "expect_failed",
+       "timeout",
+       "spawn_failed",
+       "until_not_met",
+       "loop_exhausted",
+       "budget_exceeded",
+       "canceled",
+       "backend_rate_limited",
+       "backend_unauthenticated"
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "jobs",
+     "iterations",
+     "max_iterations",
+     "status"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "budget": {
+   "type": "object",
+   "properties": {
+    "tokens_used": {
+     "type": "number"
+    },
+    "tokens_limit": {
+     "type": "number"
+    },
+    "cost_used_usd": {
+     "type": "number"
+    },
+    "cost_limit_usd": {
+     "type": "number"
+    },
+    "cost_unreported_attempts": {
+     "type": "number"
+    },
+    "cost_source": {
+     "type": "string",
+     "enum": [
+      "reported",
+      "catalog",
+      "mixed"
+     ]
+    },
+    "cost_catalog_as_of": {
+     "type": "string"
+    },
+    "wallclock_ms": {
+     "type": "number"
+    },
+    "wallclock_limit_ms": {
+     "type": "number"
+    },
+    "exceeded": {
+     "type": "object",
+     "properties": {
+      "scope": {
+       "type": "string"
+      },
+      "dimension": {
+       "type": "string",
+       "enum": [
+        "tokens",
+        "cost",
+        "wallclock",
+        "rate_limit"
+       ]
+      },
+      "used": {
+       "type": "number"
+      },
+      "limit": {
+       "type": "number"
+      },
+      "at": {
+       "type": "string"
+      },
+      "job": {
+       "type": "string"
+      },
+      "step": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "scope",
+      "used",
+      "limit",
+      "at",
+      "job",
+      "step"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "tokens_used",
+    "wallclock_ms"
+   ],
+   "additionalProperties": false
+  },
+  "resume": {
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string"
+    },
+    "blocked_by": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "command"
+   ],
+   "additionalProperties": false
+  },
+  "wake_at": {
+   "type": "string"
+  },
+  "awaiting": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "wait_id": {
+      "type": "string"
+     },
+     "job": {
+      "type": "string"
+     },
+     "step": {
+      "type": "string"
+     },
+     "outcomes": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "effect": {
+         "type": "string",
+         "enum": [
+          "continue",
+          "reject",
+          "restart"
+         ]
+        },
+        "label": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "effect"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "prompt": {
+      "type": "string"
+     },
+     "since": {
+      "type": "string"
+     },
+     "deadline": {
+      "type": "string"
+     },
+     "on_expire": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "wait_id",
+     "job",
+     "step",
+     "outcomes",
+     "since"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "restart_from": {
+   "type": "string"
+  },
+  "updated_at": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "pipeline",
+  "lock_hash",
+  "status",
+  "workspace",
+  "inputs",
+  "jobs",
+  "budget",
+  "updated_at"
+ ],
+ "additionalProperties": false
+}

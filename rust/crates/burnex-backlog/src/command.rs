@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use burnex_base::units::js_to_number;
+use burnex_base::cli::{self, Args};
 use burnex_journal::{atomic_write, clock, find_project_root, short_run_id};
 use serde_json::{Map, Value, json};
 
@@ -18,8 +18,8 @@ use crate::parse::Entry;
 use burnex_document::config::resolve::{Resolved, has_foreign_plugins};
 
 use crate::runs::{ProjectRuns, config, js_key_order, merge_job_data, runs_root};
-use crate::select::{DEFAULT_STALE_HOURS, OwnerState, Selection, check_needs, declares_needs, missing_refs, needs_met, parse_moment, parse_run_owner, run_owner, statuses, unmet_needs};
-use crate::text::{Fail, Kind, Res, basename, dirname, is_kebab, join, node_io_message, read_text, relative, resolve, trim, utf16_len};
+use crate::select::{DEFAULT_STALE_HOURS, OwnerState, Selection, check_needs, declares_needs, missing_refs, needs_met, parse_run_owner, run_owner, statuses, unmet_needs};
+use crate::text::{Fail, Kind, Res, basename, dirname, is_kebab, join, read_text, relative, resolve, trim, utf16_len};
 
 const ACTIONS: [&str; 6] = ["list", "pick", "finish", "settle", "add", "show"];
 
@@ -28,101 +28,6 @@ const SETTLE_REASON: &str = "заход до сведения дорожки н�
 
 /// Статусы, с которыми пункт можно завести: исход и работу проставляет петля, не автор.
 const ADD_STATUSES: [&str; 2] = ["todo", "postponed"];
-
-/// Флаги команды в порядке справки: имя, числовой ли, описание.
-const FLAGS: [(&str, bool, &str); 19] = [
-    ("file", false, "путь к файлу очереди, по умолчанию backlog.md в рабочем каталоге"),
-    ("slots", true, "pick: сколько пунктов взять за раз, по умолчанию 1"),
-    ("lanes", false, "pick: раздать по дорожкам, имена через запятую — a,b"),
-    ("only", false, "pick: взять именно этот пункт по слагу, а не первый свободный по очерёдности"),
-    ("stale-hours", true, "pick: порог давности зависшего in_progress в часах, по умолчанию 6; для пунктов без владельца или с владельцем, о котором не судить"),
-    ("run-dir", false, "pick --lanes: каталог для файлов item-<дорожка>.json на каждую заполненную дорожку; settle: тот же каталог, обязателен; show: записать пункт в item-a.json этого каталога"),
-    ("owner", false, "pick: записать владельца пункта run:<id прогона>; finish: проставить исход, только если пункт не забран другим прогоном"),
-    ("status", false, "finish: исход done либо failed; add: статус нового пункта, todo (по умолчанию) либо postponed"),
-    ("title", false, "add: заголовок пункта, обязателен"),
-    ("why", false, "add: зачем пункт нужен, обязателен"),
-    ("done-when", false, "add: по чему пункт признаётся выполненным, обязателен"),
-    ("group", false, "add: слаг группы смежности"),
-    ("track", false, "add: метка веса, например express"),
-    ("repos", false, "add: репозитории пункта через запятую, . — корень; без ключа пункт относится к корню"),
-    ("needs", false, "add: слаги зависимостей через запятую"),
-    ("goal", false, "add: путь файла цели от каталога очереди"),
-    ("details", false, "add: пути файлов подробностей через запятую"),
-    ("after", false, "add: поставить пункт сразу за этим пунктом, по умолчанию в конец"),
-    ("reason", false, "finish --status failed: причина отказа"),
-];
-
-fn usage() -> String {
-    let mut lines = vec!["  burnex backlog <action> <slug> — вести очередь улучшений backlog.md: list|pick|finish|settle|add|show, см. docs/backlog.md".to_string()];
-    lines.extend(FLAGS.iter().map(|(flag, _, description)| format!("      --{flag} — {description}")));
-    lines.join("\n")
-}
-
-enum Flag {
-    Text(String),
-    Number(f64),
-}
-
-struct Args {
-    positional: Vec<String>,
-    flags: HashMap<&'static str, Flag>,
-}
-
-impl Args {
-    fn text(&self, name: &str) -> Option<&str> {
-        match self.flags.get(name) {
-            Some(Flag::Text(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    fn number(&self, name: &str) -> Option<f64> {
-        match self.flags.get(name) {
-            Some(Flag::Number(value)) => Some(*value),
-            _ => None,
-        }
-    }
-}
-
-/// Разбор доводов по правилам `parseArgs` (`kernel/cli/args.ts`).
-fn parse_args(argv: &[String]) -> Res<Args> {
-    let mut args = Args { positional: Vec::new(), flags: HashMap::new() };
-    let mut rest = argv.iter().peekable();
-    while let Some(token) = rest.next() {
-        if !token.starts_with('-') {
-            args.positional.push(token.clone());
-            continue;
-        }
-        let (raw_name, inline) = match token.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_string())),
-            None => (token.as_str(), None),
-        };
-        let name = raw_name.strip_prefix("--").or_else(|| raw_name.strip_prefix('-')).unwrap_or(raw_name);
-        let Some((name, numeric, _)) = FLAGS.iter().find(|(flag, _, _)| *flag == name) else {
-            return Err(Fail::new(format!("Неизвестный флаг --{name} у команды backlog")).hint(usage()));
-        };
-        let value = match inline {
-            Some(value) => value,
-            None => match rest.next_if(|next| !next.starts_with('-')) {
-                Some(next) => next.clone(),
-                None => return Err(Fail::new(format!("Флаг --{name} требует значения"))),
-            },
-        };
-        if *numeric {
-            let parsed = js_to_number(&value);
-            if !parsed.is_finite() {
-                return Err(Fail::new(format!("Флаг --{name} требует числа, получено {value}")));
-            }
-            args.flags.insert(*name, Flag::Number(parsed));
-        } else {
-            args.flags.insert(*name, Flag::Text(value));
-        }
-    }
-    if args.positional.len() > 2 {
-        return Err(Fail::new(format!("Команда backlog принимает не больше 2 позиционных аргументов, получено {}", args.positional.len())).hint(usage()));
-    }
-    Ok(args)
-}
 
 /// Куда команда пишет и что берёт из окружения процесса.
 pub struct Io<'a> {
@@ -150,11 +55,6 @@ fn pretty(value: &Value) -> String {
 
 fn internal(error: impl std::fmt::Display) -> Fail {
     Fail::new(error.to_string()).kind(Kind::Internal)
-}
-
-/// Вызов, который Rust целиком исполнить не берётся: его ведёт Node.
-fn defer() -> Fail {
-    Fail::new("вызов отдан Node").kind(Kind::Defer)
 }
 
 impl Call<'_, '_> {
@@ -214,7 +114,7 @@ impl Call<'_, '_> {
 
         if let Some(lanes) = self.args.text("lanes").map(str::to_string) {
             // Формы выдачи не смешиваются: у `--lanes` число пунктов задаёт перечень дорожек.
-            if self.args.flags.contains_key("slots") {
+            if self.args.flag("slots").is_some() {
                 return Err(Fail::new("ключи --lanes и --slots взаимно исключают друг друга: форма выдачи одна"));
             }
             return self.pick_lanes(&lanes, owner.as_deref(), now_ms, stale_ms);
@@ -236,10 +136,6 @@ impl Call<'_, '_> {
         with_backlog_lock(&file, "backlog pick", LockWait::default(), || {
             let text = read_backlog_file(&file)?;
             let entries = parse_backlog_file(&file, &text)?;
-            // Момент взятия в записи, которую этот движок не разбирает, — дело Node.
-            if entries.iter().any(|entry| entry.data.status == "in_progress" && entry.data.started_at.as_deref().is_some_and(|started| !started.is_empty() && parse_moment(started).is_none())) {
-                return Err(defer());
-            }
             let statuses = self.checked_statuses(&entries)?;
             let owners = self.judge_owners(&entries);
             let selection = Selection { now_ms, stale_ms, owners: owners.as_ref() };
@@ -557,7 +453,7 @@ fn parse_lanes(raw: &str) -> Res<Vec<&str>> {
 /// Каталог дорожек готовится до правки очереди: помеченный `in_progress` пункт,
 /// чей `item-<дорожка>.json` не записался, сведение не найдёт.
 fn prepare_run_dir(path: &str) -> Res<()> {
-    fs::create_dir_all(path).map_err(|error| Fail::new(format!("Не удалось подготовить каталог дорожек {path}: {}", node_io_message(&error, "mkdir", path))).file(path))
+    fs::create_dir_all(path).map_err(|error| Fail::new(format!("Не удалось подготовить каталог дорожек {path}: {}", burnex_base::io_message(&error, "mkdir", path))).file(path))
 }
 
 /// Проставить `status: in_progress`, общую метку `started_at` и владельца
@@ -584,11 +480,8 @@ fn taken_lanes(run_dir: &str) -> Vec<String> {
 fn read_lane_slug(run_dir: &str, lane: &str) -> Res<String> {
     let path = join(run_dir, &format!("item-{lane}.json"));
     let unreadable = |reason: String| Fail::new(format!("Не удалось прочитать файл пункта дорожки {lane}: {reason}")).file(&path);
-    let text = read_text(&path).map_err(|error| unreadable(node_io_message(&error, "open", &path)))?;
-    if trim(&text).is_empty() {
-        return Err(unreadable("Unexpected end of JSON input".to_string()));
-    }
-    let raw: Value = serde_json::from_str(&text).map_err(|error| unreadable(error.to_string()))?;
+    let text = read_text(&path).map_err(|error| unreadable(burnex_base::io_message(&error, "open", &path)))?;
+    let raw = burnex_base::parse_json(&text).map_err(unreadable)?;
     match raw.get("slug").and_then(Value::as_str) {
         Some(slug) if !slug.is_empty() => Ok(slug.to_string()),
         _ => Err(Fail::new(format!("Файл пункта дорожки {lane} не содержит слага")).file(&path)),
@@ -633,13 +526,23 @@ fn commit_path(dir: &str, rel_path: &str, message: &str) -> Res<bool> {
     Ok(true)
 }
 
-/// Исполнить команду: `Some(код)` — исполнена, `None` — вызов целиком ведёт Node.
+/// Исполнить команду: `Some(код)` — исполнена, `None` — в проекте чужой плагин на JS:
+/// он вправе вмешаться в состав команд, и вызов целиком ведёт Node.
 pub fn run_with(args: &[String], cwd: &Path, burnex_home: &Path, io: &mut Io) -> Option<i32> {
-    // Node собирает конфигурацию и плагины до любой команды: отказ конфигурации
-    // он печатает сам, а чужой плагин вправе вмешаться в состав команд.
-    let resolved = config(cwd, burnex_home, &io.user_home).ok().filter(|resolved| !has_foreign_plugins(resolved, cwd))?;
+    let refuse = |error: Fail, io: &mut Io| {
+        for line in error.report() {
+            let _ = writeln!(io.err, "{line}");
+        }
+        Some(cli::CONFIG_ERROR)
+    };
+    // Конфигурация разрешается до разбора доводов: первым звучит её отказ.
+    let resolved = match config(cwd, burnex_home, &io.user_home) {
+        Ok(resolved) if has_foreign_plugins(&resolved, cwd) => return None,
+        Ok(resolved) => resolved,
+        Err(error) => return refuse(error, io),
+    };
     let cwd = cwd.to_string_lossy().into_owned();
-    let outcome = parse_args(args).and_then(|args| {
+    let outcome = cli::parse("backlog", args).map_err(Fail::from).and_then(|args| {
         let file = resolve(&cwd, args.text("file").unwrap_or("backlog.md"));
         let action = args.positional.first().cloned().unwrap_or_default();
         let mut call = Call { args, file, cwd: cwd.clone(), burnex_home, config: &resolved, io: &mut *io };
@@ -655,12 +558,6 @@ pub fn run_with(args: &[String], cwd: &Path, burnex_home: &Path, io: &mut Io) ->
     });
     match outcome {
         Ok(code) => Some(code),
-        Err(error) if error.kind == Kind::Defer => None,
-        Err(error) => {
-            for line in error.report() {
-                let _ = writeln!(io.err, "{line}");
-            }
-            Some(2)
-        }
+        Err(error) => refuse(error, io),
     }
 }

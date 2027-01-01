@@ -118,7 +118,7 @@ fn read_content_hash(absolute: &str) -> Result<String, String> {
 
 /// Отказ чтения, который прежний движок не предвидел: печатается как внутренняя ошибка словами Node.
 fn unforeseen(error: &std::io::Error, path: &str) -> anyhow::Error {
-    anyhow::anyhow!("Error: {}", crate::text::node_read_error(error, path))
+    anyhow::anyhow!("Error: {}", burnex_base::io_message(error, "open", path))
 }
 
 fn read_file(absolute: &str) -> Result<String> {

@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use burnex_document::model::Pipeline;
+use burnex_lanes::composite::canonical_nested;
 use indexmap::IndexMap;
 
-use crate::anchor::{Anchor, Anchorer, Kind, canonical_nested, git_in, is_git_worktree, walk};
+use crate::anchor::{Anchor, Anchorer, Kind, git_in, is_git_worktree, walk};
 use crate::make_dir;
 
 /// Чем наполняется новый каталог дерева.

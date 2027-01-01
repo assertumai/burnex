@@ -6,10 +6,9 @@ use std::path::Path;
 
 use anyhow::Result;
 use burnex_base::Fault;
+use burnex_base::cli::{parse, report};
 use burnex_base::units::js_trim;
 use burnex_document::config::resolve::cabinet_dir;
-
-use crate::cli::{Flag, parse, report};
 
 const PIPELINE: &str = include_str!("templates/pipeline.yml");
 const EXAMPLE_JOB: &str = include_str!("templates/example-job.yml");
@@ -73,11 +72,14 @@ fn init_knowledge(cwd: &Path, force: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// Исполнить `init`. `None` — аргументы с ошибкой: её печатает движок.
+/// Исполнить `init`: конфигурации проекта команда не читает.
 pub fn run(args: &[String], cwd: &Path) -> Result<Option<i32>> {
-    let Some(parsed) = parse(args, &[("force", Flag::Boolean), ("knowledge", Flag::Text)], 0) else { return Ok(None) };
-    let force = parsed.switches.iter().any(|name| name == "force");
-    if let Some(knowledge) = parsed.texts.get("knowledge") {
+    let parsed = match parse("init", args) {
+        Ok(parsed) => parsed,
+        Err(fault) => return Ok(Some(report(&fault))),
+    };
+    let force = parsed.on("force");
+    if let Some(knowledge) = parsed.text("knowledge") {
         if knowledge != "fs" {
             return Ok(Some(report(&Fault::new(format!("Неизвестный источник знания: {knowledge}")).hint("Разворачивается только встроенный источник: --knowledge fs. Свой объявляется вручную — provider: cmd"))));
         }

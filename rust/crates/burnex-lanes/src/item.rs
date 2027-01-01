@@ -46,8 +46,8 @@ pub fn taken_lanes(run_dir: &Path) -> Vec<String> {
 pub fn read_lane_item(run_dir: &Path, lane: &str) -> Result<LaneItem> {
     let path = item_path(run_dir, lane);
     let raw: Value = fs::read_to_string(&path)
-        .map_err(|error| error.to_string())
-        .and_then(|content| serde_json::from_str(&content).map_err(|error| error.to_string()))
+        .map_err(|error| burnex_base::io_message(&error, "open", &path.to_string_lossy()))
+        .and_then(|content| burnex_base::parse_json(&content))
         .map_err(|error| fault(format!("Не удалось прочитать файл пункта дорожки {lane}: {error}")).file(Some(&text(&path))))?;
     let slug = raw.get("slug").and_then(Value::as_str).filter(|slug| !slug.is_empty());
     let Some(slug) = slug else {

@@ -23,6 +23,7 @@ impl Builtin for Interface {
             "serve" => crate::serve::run(kernel.clone(), &args.iter().map(String::as_str).collect::<Vec<_>>()),
             "up" => crate::daemon::up(kernel, args, crate::checks::engine_root(self.node_bin.as_deref())),
             "down" => crate::daemon::down(args),
+            "widgets" => crate::pipelines::call(kernel, self.node_bin.as_deref(), command, args),
             _ => crate::pipelines::exec_node(self.node_bin.as_deref(), command, args),
         }
     }

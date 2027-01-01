@@ -8,7 +8,7 @@
 mod agent;
 mod anchor;
 mod backend;
-mod context;
+pub mod context;
 mod decision;
 mod discuss;
 mod job;
@@ -22,6 +22,7 @@ pub mod resume;
 mod review;
 mod scheduler;
 pub mod secrets;
+pub mod shadow;
 pub use secrets::Refusal as SecretRefusal;
 mod slots;
 mod startup;
@@ -86,6 +87,12 @@ pub struct RunOptions<'a> {
     pub env_overrides: IndexMap<String, String>,
     /// Профиль или бэкенд агента на этот прогон (`--agent`): конфигурация уже разрешена с ним, здесь — запись манифеста.
     pub agent_override: Option<String>,
+    /// Адрес `<пакет>:<имя>`, которым назвали пайплайн пакета.
+    pub pipeline_address: Option<String>,
+    /// Прогон насухо (`--shadow`): действия шагов с `external: true` записываются, а не совершаются.
+    pub shadow: bool,
+    /// Запись расписания, по которой начат прогон (`--scheduled`), — для манифеста.
+    pub trigger: Option<Value>,
     /// Прогон записан и закончен: исход документом, для события пакетам.
     pub finished: Box<dyn Fn(&Value) + 'a>,
 }
@@ -247,6 +254,7 @@ pub(crate) struct Engine<'a> {
     /// Переопределения верхнеуровневого `env` на этот прогон: ложатся поверх него буквально,
     /// замок и ключи шагов остаются прежними.
     pub env_overrides: IndexMap<String, String>,
+    pub shadow: bool,
     cancel: &'a AtomicBool,
     pub graph: Graph,
     started: Instant,
@@ -607,6 +615,15 @@ pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
     if let Some(agent) = &options.agent_override {
         manifest["agent_override"] = json!(agent);
     }
+    if let Some(address) = &options.pipeline_address {
+        manifest["pipeline_address"] = json!(address);
+    }
+    if options.shadow {
+        manifest["mode"] = json!("shadow");
+    }
+    if let Some(trigger) = &options.trigger {
+        manifest["trigger"] = trigger.clone();
+    }
     let typed: RunManifest = serde_json::from_value(manifest.clone()).context("run.json не подходит под схему журнала")?;
     writer.write_manifest(&typed)?;
 
@@ -639,6 +656,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
         cwd: options.cwd,
         engine_root: options.engine_root,
         env_overrides: options.env_overrides,
+        shadow: options.shadow,
         prices,
         vault,
         resume: options.resume,

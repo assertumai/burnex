@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::parse::BACKLOG_STATUSES;
-use crate::text::{Fail, Kind, Res, is_status_word, node_io_message, read_text};
+use crate::text::{Fail, Kind, Res, is_status_word, read_text};
 
 /// Встроенные колонки доски: три состояния формата очереди и архив — не
 /// состояние, а файл `archived.md`.
@@ -286,7 +286,7 @@ pub fn read_board_columns(project_root: &str) -> Res<Vec<ColumnSpec>> {
         return Ok(default_columns());
     }
     let invalid_yaml = |reason: String| Fail::new(format!("Board columns file is not valid YAML: {reason}")).file(&path);
-    let text = read_text(&path).map_err(|error| invalid_yaml(node_io_message(&error, "open", &path)))?;
+    let text = read_text(&path).map_err(|error| invalid_yaml(burnex_base::io_message(&error, "open", &path)))?;
     let raw: Value = yaml_serde::from_str(&text).map_err(|error| invalid_yaml(error.to_string()))?;
 
     // Отказ объясняет замечание о лишнем ключе, затем — самое глубокое по пути;
@@ -422,7 +422,7 @@ pub fn write_board_columns(project_root: &str, columns: &[ColumnSpec]) -> Res<()
     }
     let path = Path::new(project_root).join(BOARD_FILE);
     let shown = path.to_string_lossy().into_owned();
-    let internal = |error: std::io::Error, call: &str, path: &str| Fail::new(node_io_message(&error, call, path)).kind(Kind::Internal);
+    let internal = |error: std::io::Error, call: &str, path: &str| Fail::new(burnex_base::io_message(&error, call, path)).kind(Kind::Internal);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|error| internal(error, "mkdir", &dir.to_string_lossy()))?;
     }

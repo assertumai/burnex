@@ -56,6 +56,6 @@ pub fn evaluate_lane(jobs: &[JobRecord], lane: &str) -> LaneOutcome {
 }
 
 /// Слово исхода, как оно записано в журнале.
-pub(crate) fn status_word(status: StatusValue) -> String {
+pub fn status_word(status: StatusValue) -> String {
     serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_string)).unwrap_or_default()
 }

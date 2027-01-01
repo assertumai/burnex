@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::dashboards::dashboard_fingerprint;
 use crate::routes::is_safe_segment;
-use crate::shared::shared;
+use crate::shared::{TABLE_VERSION, shared};
 use crate::zod::{self, Shape, text};
 use crate::{Reply, read_body};
 
@@ -168,13 +168,18 @@ impl Sources {
         self.packages.iter().find(|(_, name, _)| name == package).map_or(Located::Missing, |found| self.found("screens", id, found))
     }
 
-    /// Виджеты проекта по именам: вид без признака устаревания и файл.
-    fn widgets(&self) -> Vec<(Value, Option<String>)> {
+    fn ids(&self) -> Vec<String> {
         let mut ids = list_widget_ids_in(&self.own);
         ids.extend(self.packages.iter().flat_map(|(_, _, dir)| list_widget_ids_in(&join(&[dir, "widgets"]))));
         ids.sort();
         ids.dedup();
-        ids.into_iter()
+        ids
+    }
+
+    /// Виджеты проекта по именам: вид без признака устаревания и файл.
+    fn widgets(&self) -> Vec<(Value, Option<String>)> {
+        self.ids()
+            .into_iter()
             .filter_map(|id| match self.widget(&id) {
                 Located::Found { file, source } => Some((json!({ "id": id, "version": widget_version(&file)?, "source": source.view() }), Some(file))),
                 Located::Conflict { packages: [first, second], source } => Some((json!({ "id": id, "version": "conflict", "source": source.view(), "error": format!("Виджет {id} приносят два пакета одного слоя — {first} и {second}") }), None)),
@@ -246,14 +251,21 @@ pub fn widgets_fingerprint(project: &str, home: &Path) -> String {
     views.map(|view| view.to_string()).collect::<Vec<_>>().join(",")
 }
 
-/// Первый импорт, которого общие модули страницы не дают: такой виджет устарел.
-/// Разбор построчный и осторожный: чего не понял, о том молчит.
-fn unresolved_import(source: &str) -> Option<Value> {
+/// Импорт виджета из общего модуля: имя модуля и имена из фигурных скобок.
+struct WidgetImport {
+    specifier: String,
+    names: Vec<String>,
+}
+
+/// Импорты виджета, кроме файлов рядом. Разбор построчный и осторожный: чего не понял, о том молчит.
+fn widget_imports(source: &str) -> Vec<WidgetImport> {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*[\s\S]*?\*/").expect("постоянное выражение"));
     static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::with_flags(r"(^|[^:])//.*$", "m").expect("постоянное выражение"));
     static IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*import\s+(?:type\s+)?([^;]+?)\s+from\s+['"]([^'"]+)['"]\s*;?\s*$"#).expect("постоянное выражение"));
+    static RENAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+as\s+").expect("постоянное выражение"));
     let text = BLOCK.replace_all(source, "");
     let text = LINE.replace_all(&text, "$1");
+    let mut imports = Vec::new();
     for line in text.split('\n') {
         let Some(found) = IMPORT.find(line) else { continue };
         let part = |group: usize| found.group(group).map(|range| &line[range]).unwrap_or_default();
@@ -261,14 +273,53 @@ fn unresolved_import(source: &str) -> Option<Value> {
         if specifier.starts_with('.') || specifier.starts_with('/') {
             continue;
         }
-        let Some(entry) = shared(specifier) else { return Some(json!({ "kind": "specifier", "name": specifier })) };
         let named = clause.split_once('{').and_then(|(_, rest)| rest.split_once('}')).map(|(names, _)| names).unwrap_or_default();
-        let mut names = named.split(',').map(|name| name.split_whitespace().next().unwrap_or_default()).filter(|name| !name.is_empty());
-        if let Some(name) = names.find(|name| !entry.names.contains(name)) {
-            return Some(json!({ "kind": "name", "name": name }));
-        }
+        // `Table as T`: таблица сверяет исходное имя.
+        let names = named.split(',').map(|name| RENAMED.find(name.trim()).map_or(name.trim(), |found| &name.trim()[..found.start()]));
+        imports.push(WidgetImport { specifier: specifier.to_string(), names: names.filter(|name| !name.is_empty()).map(str::to_string).collect() });
     }
-    None
+    imports
+}
+
+/// Чего общие модули страницы не дают: вид (`specifier` — модуля, `name` — имени в нём), модуль и имя.
+fn unresolved(imports: &[WidgetImport]) -> Vec<(&'static str, &str, &str)> {
+    imports
+        .iter()
+        .flat_map(|import| {
+            let specifier = import.specifier.as_str();
+            match shared(specifier) {
+                None => vec![("specifier", specifier, specifier)],
+                Some(entry) => import.names.iter().filter(|name| !entry.names.contains(&name.as_str())).map(|name| ("name", specifier, name.as_str())).collect(),
+            }
+        })
+        .collect()
+}
+
+/// Первый импорт, которого общие модули страницы не дают: такой виджет устарел.
+fn unresolved_import(source: &str) -> Option<Value> {
+    unresolved(&widget_imports(source)).first().map(|(kind, _, name)| json!({ "kind": kind, "name": name }))
+}
+
+/// Состав виджетов проекта для команды `burnex widgets --json`.
+pub fn widgets_summary(project: &str, home: &Path) -> Value {
+    let sources = Sources::of(project, home);
+    let widgets: Vec<Value> = sources
+        .ids()
+        .into_iter()
+        .filter_map(|id| match sources.widget(&id) {
+            Located::Found { file, source } => {
+                let text = fs::read(&file).ok()?;
+                let imports = widget_imports(&String::from_utf8_lossy(&text));
+                let specifiers: Vec<&str> = imports.iter().map(|import| import.specifier.as_str()).collect();
+                let unresolved: Vec<Value> = unresolved(&imports).into_iter().map(|(kind, specifier, name)| json!({ "kind": kind, "specifier": specifier, "name": name })).collect();
+                Some(json!({ "id": id, "file": file, "source": source.view(), "imports": specifiers, "unresolved": unresolved }))
+            }
+            // Страница такой виджет не отдаёт; здесь он назван с причиной, а не пропадает из состава молча.
+            Located::Conflict { packages: [first, second], source } => Some(json!({ "id": id, "source": { "layer": source.layer }, "imports": [], "unresolved": [], "error": format!("declared by two packages of one layer: {first} and {second}") })),
+            Located::Missing => None,
+        })
+        .collect();
+    json!({ "widgets": widgets, "tableVersion": TABLE_VERSION })
 }
 
 /// Корень проекта по ключу: реестр `added-projects.json`, без него — указатель `projects.json`.

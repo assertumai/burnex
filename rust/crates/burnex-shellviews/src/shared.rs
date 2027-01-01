@@ -13,6 +13,9 @@ pub struct Shared {
     pub names: &'static [&'static str],
 }
 
+/// Версия таблицы (`SHARED_MODULE_TABLE_VERSION`): её печатает `burnex widgets`.
+pub const TABLE_VERSION: u32 = 4;
+
 /// Таблица; с таблицей движка на Node её сверяет `tests/widgets.rs`.
 pub const SHARED: &[Shared] = &[
     Shared {

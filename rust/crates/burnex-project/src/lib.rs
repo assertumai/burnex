@@ -5,7 +5,6 @@
 #[macro_use]
 extern crate burnex_base;
 
-mod cli;
 pub mod config_agents;
 pub mod edit;
 pub mod graph;
@@ -50,7 +49,7 @@ impl Refusal {
     }
 }
 
-/// Исполнить команду CLI. `None` — вызов этот крейт целиком не умеет, его ведёт движок на Node.
+/// Исполнить команду CLI. `None` — в проекте чужой плагин на JS либо команда чужая: вызов ведёт Node.
 pub fn run(command: &str, args: &[String], cwd: &Path, burnex_home: &Path) -> anyhow::Result<Option<i32>> {
     match command {
         "init" => init::run(args, cwd),

@@ -1,0 +1,13 @@
+version: 1
+kind: pipeline
+name: scheduled
+triggers:
+  schedule:
+    - cron: '0 3 * * *'
+    - cron: '30 4 * * 1'
+      timezone: Europe/Berlin
+jobs:
+  only:
+    steps:
+      - id: say
+        run: 'true'

@@ -3,6 +3,7 @@
 // (crates/burnex-base, crates/burnex-document), а тест `rust-vectors` в
 // `npm run check` сверяет их с TypeScript: разойтись молча реализации не могут.
 // Запись: `npm run vectors:rust`. Сверка без записи: флаг `--check`.
+import { RunManifestSchema, RunStatusSchema } from '../dist/src/parts/pipeline/run/journal/schema.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -50,12 +51,16 @@ import { displayInputs } from '../dist/src/parts/pipeline/document/displayInputs
 import { findProjectRoot } from '../dist/src/parts/pipeline/run/journal/paths.js';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
 import { resolveWithPlugins } from '../dist/src/parts/resolve.js';
+import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
+import { inspectPluginTree } from '../dist/src/parts/load.js';
 import { BUNDLED_BACKENDS } from '../dist/src/parts/backends/bundled.js';
 import { packagedWrapperNames } from '../dist/src/parts/pipeline/domain/package-schema.js';
 
 import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
 
+import { renderDesignHtml } from '../dist/src/parts/pipeline/render/designDoc.js';
+import { COMMAND_ROW_IDS, COMMAND_ROWS } from '../dist/src/parts/cli/rows.js';
 import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
 import { buildGraph, executionOrder, loopEntryPoints, loopExit, loopMembersInOrder, loopOf } from '../dist/src/parts/pipeline/domain/graph.js';
@@ -1582,6 +1587,16 @@ const files = {
   },
 };
 
+// Слова отказа `JSON.parse`: их несёт диагностика команд.
+files['json-errors.json'] = ['','  ','{','[','{"a"','{"a":','{"a":1','{"a":1,','{"a":1,}','{a:1}','{,}','[1,]','[1 2]','[1 "a"]','tru','trux','nul','NaN','undefined','Infinity','"abc','"a\\x"','"a\\u12g4"','"a\\u12','"a\nb"','-','-a','01','1.','1.a','1e','1e+','1 2','{} x','{"a":1}\n\n}','{\n "a": 1\n "b": 2}','{"a" 1}','abcdefghijklmnopqrstuvwxyz','[1,2,3,4,5,6,7,8,9,10,x,11,12,13,14]','[1,2,3,4,5,6,7,8,9,10,11,12,x]','{"x": привет всем людям на свете}','<html><body></body></html>','[1,2,3,4,x','{"a":1,2}','{"a":1,b:2}','{1:2}','\r\n\r\nx','{"a":tru}','[01]','[-]','"\\','[1,"a" 5]','[x12345678901234567]','[x1234567890123456789]','😀','["a", 😀😀]','{"a":"b",\n"c":}','[nulx]','-"a"','{"a":5"b"}','not json','{broken','[fals','{"a": "unterminated','[,1]','["a":1]'].map((text) => {
+  try {
+    JSON.parse(text);
+    return { text, error: null };
+  } catch (error) {
+    return { text, error: error.message.toWellFormed() };
+  }
+});
+
 // Схемы и встроенные умолчания нужны Rust во время работы, а не только в тестах:
 // они лежат рядом с кодом и вшиваются в исполняемый файл.
 for (const [name, schema] of Object.entries(documentSchemas)) {
@@ -1595,6 +1610,10 @@ for (const [name, schema] of Object.entries({
   'review-strategy': ReviewStrategySchema,
   'discussion-strategy': DiscussionStrategySchema,
 })) {
+  files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema, true);
+}
+// Документы журнала: отказ чтения называет то же место и теми же словами.
+for (const [name, schema] of Object.entries({ 'run-manifest': RunManifestSchema, 'run-status': RunStatusSchema })) {
   files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema, true);
 }
 files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
@@ -1624,6 +1643,15 @@ files['../crates/burnex-document/schemas/config.shipped.json'] = {
       `plugins:\n${BUNDLED_BACKENDS.map((entry) => `  - ${entry.specifier}\n`).join('')}backends:\n${['claude', ...names].map((name) => `  ${name}: { structured_output: true, strict_permissions: true, mcp: true }\n`).join('')}`,
     );
     const { resolved, registry } = await resolveWithPlugins({ cwd: root, home: root }, {});
+    // Осмотр дерева плагинов (`burnex plugins`): строки поставки и по строке на каждый поставляемый модуль.
+    const { introspection } = await inspectPluginTree(
+      resolveConfig({ cwd: root, home: root, builtinRows: COMMAND_ROW_IDS, independentRowIds: COMMAND_ROWS.filter((row) => row.independent).map((row) => row.id) }),
+      { projectRoot: root, builtinRows: COMMAND_ROWS },
+    );
+    files['../crates/burnex/schemas/plugins.json'] = {
+      ...introspection,
+      rows: introspection.rows.map((row) => (row.layer.kind === 'file' ? { ...row, layer: { ...row.layer, path: '' } } : row)),
+    };
     const builtin = builtinRegistry();
     files['../crates/burnex-document/schemas/lint-registry.json'] = {
       backends: Object.fromEntries(
@@ -1647,11 +1675,23 @@ files['../crates/burnex-document/schemas/config.rules.json'] = {
   globalOnly: GLOBAL_ONLY_KEYS,
   projectOnly: PROJECT_ONLY_KEYS,
 };
+// Доводы и справка команд: разбор и отказы у обоих движков одни.
+mkdirSync(fileURLToPath(new URL('../rust/crates/burnex/schemas/', import.meta.url)), { recursive: true });
+mkdirSync(fileURLToPath(new URL('../rust/crates/burnex-base/schemas/', import.meta.url)), { recursive: true });
+files['../crates/burnex-base/schemas/commands.json'] = Object.fromEntries(
+  COMMAND_ROWS.map(({ command }) => [command.name, { description: command.spec.description, positional: command.spec.positional ?? [], flags: command.spec.flags ?? {} }]),
+);
+// Сценарий страницы с диаграммами: второй тег `script` страницы, где бандл Mermaid пуст.
+{
+  const diagram = { id: 'G', title: '', kind: 'mermaid', source: '', decisions: [] };
+  const page = renderDesignHtml({ title: '', summary: '', decisions: [], diagrams: [diagram], risks: [], open_questions: [] }, '');
+  files['../crates/burnex-runcmd/src/mermaid-boot.js'] = page.split('<script></script><script>')[1].split('</script>')[0];
+}
 
 let stale = false;
 for (const [name, content] of Object.entries(files)) {
   const path = fileURLToPath(new URL(`../rust/vectors/${name}`, import.meta.url));
-  const text = `${JSON.stringify(content, null, 1)}\n`;
+  const text = typeof content === 'string' ? content : `${JSON.stringify(content, null, 1)}\n`;
   if (process.argv.includes('--check')) {
     let current;
     try {

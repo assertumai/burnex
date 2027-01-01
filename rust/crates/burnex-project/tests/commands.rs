@@ -118,9 +118,8 @@ fn init(base: &Path, home: &Path) {
         assert!(both(home, &cwd, &["init", "--knowledge", "fs"], None));
         assert!(both(home, &cwd, &["init", "--knowledge", "fs", "--force"], None));
     }
-    // Ошибку в аргументах печатает движок.
     for args in [vec!["init", "лишнее"], vec!["init", "--help"], vec!["init", "--knowledge"], vec!["init", "--force=да"]] {
-        assert!(!both(home, &base.join("init"), &args, None), "{args:?}");
+        assert!(both(home, &base.join("init"), &args, None), "{args:?}");
     }
 }
 
@@ -168,15 +167,17 @@ fn project(base: &Path, home: &Path) {
         assert!(both(home, &cwd, &["project", "list"], None));
         assert!(both(home, &cwd, &["project"], None));
     }
-    // Негодный JSON из стандартного ввода: код и первая часть сообщения те же, причина разбора — своими словами.
+    // Негодный JSON, отсутствующий файл, ошибка в аргументах, негодная конфигурация; чужой плагин — у Node.
     let cwd = base.join("full");
-    let (expected, actual) = (node(home, &cwd, &["project", "repos"], Some("{ нет")), rust(home, &cwd, &["project", "repos"], Some("{ нет")));
-    assert_eq!((&actual.0, actual.2), (&expected.0, expected.2));
-    assert!(actual.1.starts_with("ошибка: Документ дорожек не разбирается как JSON: ") && expected.1.starts_with("ошибка: Документ дорожек не разбирается как JSON: "), "{actual:?} {expected:?}");
-    // Негодный JSON в файле, отсутствующий файл, ошибка в аргументах, чужой плагин — у движка.
+    assert!(both(home, &cwd, &["project", "repos"], Some("{ нет")));
     write(&cwd.join("bad.json"), "{ нет");
     for args in [vec!["project", "repos", "--file", "bad.json"], vec!["project", "repos", "--file", "absent.json"], vec!["project", "repos", "лишнее"], vec!["project", "repos", "--nope"]] {
-        assert!(!both(home, &cwd, &args, None), "{args:?}");
+        assert!(both(home, &cwd, &args, None), "{args:?}");
+    }
+    write(&cwd.join(".burnex/config.yml"), "nope: 1\n");
+    for cwd in [cwd.clone(), cwd.join("deep")] {
+        assert!(both(home, &cwd, &["project", "--nope"], None));
+        assert!(both(home, &cwd, &["project", "repos"], Some("{}")));
     }
     write(&cwd.join(".burnex/config.yml"), "plugins:\n  - ./mine.mjs\n");
     assert!(!both(home, &cwd, &["project", "repos"], Some("{}")));

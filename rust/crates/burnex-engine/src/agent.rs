@@ -535,7 +535,7 @@ impl Engine<'_> {
                 Err(error) => {
                     // Шаг, до запуска которого дело не дошло, каталога в журнале не оставляет.
                     let _ = fs::remove_dir(step_dir);
-                    return Err(error);
+                    return Err(context::worded(error));
                 }
             };
             self.write(&step_dir.join("context.json"), &document(&json!({ "session": alias, "entries": assembled.entries, "total_tokens": Num(assembled.total_tokens) })))?;

@@ -68,9 +68,8 @@ pub fn run_knowledge(args: &[String], cwd: &Path, burnex_home: &Path) -> anyhow:
 }
 
 /// `burnex propose …`: `args` — доводы после имени команды. `None` — вызов
-/// целиком не исполнен (в проекте участвуют плагины либо манифест прогона этим
-/// читателем не разбирается), его ведёт прежний движок; до этого места команда
-/// ничего не пишет.
+/// не исполнен: в проекте участвуют плагины, которых Rust не ведёт; до этого
+/// места команда ничего не пишет.
 pub fn run_propose(args: &[String], cwd: &Path, burnex_home: &Path) -> anyhow::Result<Option<i32>> {
     in_process(cwd, burnex_home, |place, io| propose::run(args, place, io))
 }
