@@ -1,0 +1,1181 @@
+{
+ "version": 2,
+ "surface": "cli",
+ "rows": [
+  {
+   "place": 1,
+   "id": "pipeline",
+   "use": "burnex:pipeline",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [
+    {
+     "name": "backends",
+     "slot": false
+    },
+    {
+     "name": "predicates",
+     "slot": false
+    },
+    {
+     "name": "steps",
+     "slot": false
+    },
+    {
+     "name": "secretProviders",
+     "slot": false
+    }
+   ],
+   "requestedServices": [],
+   "contributions": {}
+  },
+  {
+   "place": 2,
+   "id": "backend-claude",
+   "use": "burnex:backend-claude",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "backends": [
+     "claude"
+    ]
+   }
+  },
+  {
+   "place": 3,
+   "id": "predicates",
+   "use": "burnex:predicates",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "predicates",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "predicates": [
+     "exit_code",
+     "file_exists",
+     "schema",
+     "matches",
+     "not_matches",
+     "changed_only",
+     "knowledge_valid",
+     "cmd",
+     "script",
+     "check",
+     "judge"
+    ]
+   }
+  },
+  {
+   "place": 4,
+   "id": "step-run",
+   "use": "burnex:step-run",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "run"
+    ]
+   }
+  },
+  {
+   "place": 5,
+   "id": "step-uses",
+   "use": "burnex:step-uses",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "uses"
+    ]
+   }
+  },
+  {
+   "place": 6,
+   "id": "step-script",
+   "use": "burnex:step-script",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "script"
+    ]
+   }
+  },
+  {
+   "place": 7,
+   "id": "step-agent",
+   "use": "burnex:step-agent",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "agent"
+    ]
+   }
+  },
+  {
+   "place": 8,
+   "id": "step-review",
+   "use": "burnex:step-review",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "review"
+    ]
+   }
+  },
+  {
+   "place": 9,
+   "id": "step-discuss",
+   "use": "burnex:step-discuss",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "discuss"
+    ]
+   }
+  },
+  {
+   "place": 10,
+   "id": "step-decision",
+   "use": "burnex:step-decision",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "steps": [
+     "decision"
+    ]
+   }
+  },
+  {
+   "place": 11,
+   "id": "secret-providers",
+   "use": "burnex:secret-providers",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "secretProviders",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "secretProviders": [
+     "env-file",
+     "keychain"
+    ]
+   }
+  },
+  {
+   "place": 12,
+   "id": "command-run",
+   "use": "burnex:command-run",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "run"
+    ]
+   }
+  },
+  {
+   "place": 13,
+   "id": "command-resume",
+   "use": "burnex:command-resume",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "resume"
+    ]
+   }
+  },
+  {
+   "place": 14,
+   "id": "command-diff",
+   "use": "burnex:command-diff",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "diff"
+    ]
+   }
+  },
+  {
+   "place": 15,
+   "id": "command-decide",
+   "use": "burnex:command-decide",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "decide"
+    ]
+   }
+  },
+  {
+   "place": 16,
+   "id": "command-propose",
+   "use": "burnex:command-propose",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "propose"
+    ]
+   }
+  },
+  {
+   "place": 17,
+   "id": "command-widgets",
+   "use": "burnex:command-widgets",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "widgets"
+    ]
+   }
+  },
+  {
+   "place": 18,
+   "id": "command-apply",
+   "use": "burnex:command-apply",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "apply"
+    ]
+   }
+  },
+  {
+   "place": 19,
+   "id": "command-lint",
+   "use": "burnex:command-lint",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "lint"
+    ]
+   }
+  },
+  {
+   "place": 20,
+   "id": "command-status",
+   "use": "burnex:command-status",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "status"
+    ]
+   }
+  },
+  {
+   "place": 21,
+   "id": "command-logs",
+   "use": "burnex:command-logs",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "logs"
+    ]
+   }
+  },
+  {
+   "place": 22,
+   "id": "command-config",
+   "use": "burnex:command-config",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "config"
+    ]
+   }
+  },
+  {
+   "place": 23,
+   "id": "command-schema",
+   "use": "burnex:command-schema",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "schema"
+    ]
+   }
+  },
+  {
+   "place": 24,
+   "id": "command-plugins",
+   "use": "burnex:command-plugins",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "plugins"
+    ]
+   }
+  },
+  {
+   "place": 25,
+   "id": "command-package",
+   "use": "burnex:command-package",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "package"
+    ]
+   }
+  },
+  {
+   "place": 26,
+   "id": "command-gc",
+   "use": "burnex:command-gc",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "gc"
+    ]
+   }
+  },
+  {
+   "place": 27,
+   "id": "command-init",
+   "use": "burnex:command-init",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "init"
+    ]
+   }
+  },
+  {
+   "place": 28,
+   "id": "command-context",
+   "use": "burnex:command-context",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "context"
+    ]
+   }
+  },
+  {
+   "place": 29,
+   "id": "command-up",
+   "use": "burnex:command-up",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "up"
+    ]
+   }
+  },
+  {
+   "place": 30,
+   "id": "command-down",
+   "use": "burnex:command-down",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "down"
+    ]
+   }
+  },
+  {
+   "place": 31,
+   "id": "command-update",
+   "use": "burnex:command-update",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "update"
+    ]
+   }
+  },
+  {
+   "place": 32,
+   "id": "command-skill",
+   "use": "burnex:command-skill",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "skill"
+    ]
+   }
+  },
+  {
+   "place": 33,
+   "id": "command-usage",
+   "use": "burnex:command-usage",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "usage"
+    ]
+   }
+  },
+  {
+   "place": 34,
+   "id": "command-backlog",
+   "use": "burnex:command-backlog",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "backlog"
+    ]
+   }
+  },
+  {
+   "place": 35,
+   "id": "command-knowledge",
+   "use": "burnex:command-knowledge",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "knowledge"
+    ]
+   }
+  },
+  {
+   "place": 36,
+   "id": "command-data",
+   "use": "burnex:command-data",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "data"
+    ]
+   }
+  },
+  {
+   "place": 37,
+   "id": "command-render",
+   "use": "burnex:command-render",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "render"
+    ]
+   }
+  },
+  {
+   "place": 38,
+   "id": "command-merge-lanes",
+   "use": "burnex:command-merge-lanes",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "merge-lanes"
+    ]
+   }
+  },
+  {
+   "place": 39,
+   "id": "command-assert-clean",
+   "use": "burnex:command-assert-clean",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "assert-clean"
+    ]
+   }
+  },
+  {
+   "place": 40,
+   "id": "command-project",
+   "use": "burnex:command-project",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    },
+    {
+     "name": "predicates",
+     "resolved": true
+    },
+    {
+     "name": "steps",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "commands": [
+     "project"
+    ]
+   }
+  },
+  {
+   "place": 41,
+   "id": "command-migrate-stepcast",
+   "use": "burnex:command-migrate-stepcast",
+   "layer": {
+    "kind": "builtin"
+   },
+   "state": {
+    "kind": "active"
+   },
+   "declaredServices": [],
+   "requestedServices": [],
+   "contributions": {
+    "commands": [
+     "migrate-stepcast"
+    ]
+   }
+  },
+  {
+   "place": 42,
+   "id": "burnex/backends/codex",
+   "use": "burnex/backends/codex",
+   "layer": {
+    "kind": "file",
+    "path": ""
+   },
+   "state": {
+    "kind": "active"
+   },
+   "plugin": {
+    "name": "codex",
+    "version": "0.1.0"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "backends": [
+     "codex"
+    ]
+   }
+  },
+  {
+   "place": 43,
+   "id": "burnex/backends/cursor",
+   "use": "burnex/backends/cursor",
+   "layer": {
+    "kind": "file",
+    "path": ""
+   },
+   "state": {
+    "kind": "active"
+   },
+   "plugin": {
+    "name": "cursor",
+    "version": "0.1.0"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "backends": [
+     "cursor-agent"
+    ]
+   }
+  },
+  {
+   "place": 44,
+   "id": "burnex/backends/copilot",
+   "use": "burnex/backends/copilot",
+   "layer": {
+    "kind": "file",
+    "path": ""
+   },
+   "state": {
+    "kind": "active"
+   },
+   "plugin": {
+    "name": "copilot",
+    "version": "0.1.0"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "backends": [
+     "copilot"
+    ]
+   }
+  },
+  {
+   "place": 45,
+   "id": "burnex/backends/antigravity",
+   "use": "burnex/backends/antigravity",
+   "layer": {
+    "kind": "file",
+    "path": ""
+   },
+   "state": {
+    "kind": "active"
+   },
+   "plugin": {
+    "name": "antigravity",
+    "version": "0.1.0"
+   },
+   "declaredServices": [],
+   "requestedServices": [
+    {
+     "name": "backends",
+     "resolved": true
+    }
+   ],
+   "contributions": {
+    "backends": [
+     "antigravity"
+    ]
+   }
+  }
+ ],
+ "builtin": {
+  "owner": "встроенный",
+  "contributions": {},
+  "declaredServices": [
+   {
+    "name": "commands",
+    "slot": false
+   }
+  ]
+ },
+ "attribution": {
+  "available": true
+ },
+ "browser": {
+  "available": false,
+  "reason": "осмотр не запрашивал состав браузерной половины"
+ }
+}

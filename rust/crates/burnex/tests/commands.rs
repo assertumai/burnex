@@ -604,3 +604,109 @@ fn update_without_a_manifest_tells_how_it_was_inferred() {
     assert!(code == Some(0) && stderr.contains("переименован в") && stdout.contains(".burnex/install.json"), "{stdout}{stderr}");
     assert!(bed.home().join(".stepcast").is_symlink());
 }
+
+#[test]
+fn widgets_are_listed_with_their_imports() {
+    let bed = Bed::new();
+    assert_eq!(bed.same(&["widgets"]).1, "виджетов нет\n");
+    bed.same(&["widgets", "--json"]);
+    bed.write("project/.burnex/widgets/fine.tsx", "import React, { useState as s, useMemo } from 'react';\nimport { Button } from \"@burnex/ui\";\nimport { x } from './near';\n// import { Нет } from 'react'\n/* import { Тоже } from 'left' */\nexport default 1;\n");
+    bed.write("project/.burnex/widgets/old.tsx", "import type { Gone, useRef } from 'react';\nimport { Button } from '@stepcast/ui';\nimport * as left from 'left-pad';\nimport { type Foo, } from 'react';\n");
+    bed.write("project/.burnex/widgets/plain.tsx", "export default 1;\n");
+    bed.write("project/.burnex/widgets/notes.md", "");
+    for (layer, name) in [("project/.burnex", "one"), ("project/.burnex", "two"), ("home/.burnex", "far")] {
+        package(&bed, layer, name);
+        bed.write(&format!("{layer}/packages/{name}/widgets/{name}-own.tsx"), "import { Card } from '@burnex/ui';\n");
+        bed.write(&format!("{layer}/packages/{name}/widgets/shared.tsx"), "export default 1;\n");
+    }
+    bed.write("project/outside.tsx", "");
+    std::os::unix::fs::symlink(bed.project().join("outside.tsx"), bed.project().join(".burnex/widgets/link.tsx")).unwrap();
+    let (code, stdout, stderr) = bed.same(&["widgets"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    for said in ["устарел: Gone (из react)", "left-pad", "fine (", "[package far (home)]", "shared [project packages] — ошибка"] {
+        assert!(stdout.contains(said), "{said}: {stdout}");
+    }
+    bed.same(&["widgets", "--json"]);
+    bed.refused(&["widgets", "--help"], "Неизвестный флаг");
+    bed.refused(&["widgets", "лишнее"], "позиционных");
+    bed.write("project/.burnex/config.yml", "version: 1\nчужой: 1\n");
+    bed.refused(&["widgets", "--help"], "неизвестный ключ");
+}
+
+/// Сервер, отвечающий на каждый запрос одним и тем же; возвращает порт.
+fn answering(status: &'static str, body: String) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            assert!(request[..read].starts_with(b"GET /api/plugins "));
+            write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).ok();
+        }
+    });
+    port
+}
+
+#[test]
+fn plugins_of_the_supply_and_of_the_daemon_are_listed() {
+    let bed = Bed::new();
+    assert_eq!(bed.same(&["plugins"]).0, Some(0));
+    bed.same(&["plugins", "--json"]);
+    bed.write("home/.burnex/config.yml", "version: 1\nplugins: [burnex/backends/codex]\n");
+    bed.write("project/.burnex/config.yml", "version: 1\nplugins: [stepcast/backends/copilot, burnex/backends/codex, burnex/backends/cursor]\n");
+    let (code, stdout, _) = bed.same(&["plugins", "--dump"]);
+    assert!(code == Some(0) && stdout.contains("stepcast/backends/copilot") && stdout.contains("демон витрины не запущен"), "{stdout}");
+    let (_, json, _) = bed.same(&["plugins", "--json"]);
+
+    // Демон: его осмотр, отказ, непонятный ответ, молчание.
+    let record = |port: u16| bed.write("home/.burnex/ui.pid", &serde_json::json!({ "pid": std::process::id(), "port": port, "started_at": "2999-01-01T00:00:00.000Z" }).to_string());
+    let mut tree = serde_json::from_str::<Value>(&json).unwrap()["own"].take();
+    tree["surface"] = "daemon".into();
+    tree["rows"][0]["layer"] = serde_json::json!({ "kind": "directory", "dir": "/d", "layer": "home", "package": "p" });
+    tree["rows"][1]["layer"] = serde_json::json!({ "kind": "directory", "dir": "/d", "layer": "project" });
+    tree["rows"][1]["state"] = serde_json::json!({ "kind": "failed", "reason": "сломан" });
+    tree["rows"][2]["state"] = serde_json::json!({ "kind": "disabled" });
+    tree["rows"][3]["state"] = serde_json::json!({ "kind": "not-attempted" });
+    tree["rows"][3]["requestedServices"] = serde_json::json!([{ "name": "нужен", "resolved": false }]);
+    tree["builtin"]["declaredServices"] = serde_json::json!([{ "name": "slot:x", "slot": true }]);
+    tree["attribution"] = serde_json::json!({ "available": false, "reason": "потому" });
+    let old = { let mut old = tree.clone(); old["version"] = 1.into(); old };
+    let silent = { let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); listener.local_addr().unwrap().port() };
+    for (port, said) in [
+        (answering("200 OK", tree.to_string()), "отказ: сломан"),
+        (answering("404 Not Found", "{}".to_string()), "демон ответил кодом 404"),
+        (answering("200 OK", old.to_string()), "не разобрался как осмотр"),
+        (answering("200 OK", "[1]".to_string()), "не разобрался как осмотр"),
+        (answering("200 OK", "{".to_string()), "демон не отвечает"),
+        (silent, "демон не отвечает: fetch failed"),
+    ] {
+        record(port);
+        let (code, stdout, _) = bed.same(&["plugins"]);
+        assert!(code == Some(0) && stdout.contains(said), "{said}: {stdout}");
+        bed.same(&["plugins", "--json"]);
+    }
+    bed.refused(&["plugins", "--help"], "Неизвестный флаг");
+    bed.write("project/.burnex/config.yml", "version: 1\nчужой: 1\n");
+    bed.refused(&["plugins"], "неизвестный ключ");
+
+    // Каталог плагина осматривает движок; без него вызов отказывает, а не молчит о строке.
+    bed.write("project/.burnex/config.yml", "version: 1\n");
+    bed.write("project/.burnex/plugins/own/plugin.json", r#"{"browser":"main.js"}"#);
+    let (code, _, stderr) = bed.rust(&["plugins"]);
+    assert!(code == Some(1) && stderr.contains("не запущен node"), "{stderr}");
+}
+
+#[test]
+fn a_command_of_a_foreign_plugin_goes_to_the_engine() {
+    let bed = Bed::new();
+    bed.program("bin/node", "shift; echo \"движок: $*\"; exit 4");
+    bed.write("project/.burnex/config.yml", "version: 1\n");
+    let (code, _, stderr) = bed.rust(&["greet", "мир"]);
+    assert!(code == Some(1) && stderr.contains("нет команды «greet»"), "{stderr}");
+    bed.write("project/.burnex/config.yml", "version: 1\nplugins: [./greet.mjs]\n");
+    for words in [&["greet", "мир"][..], &["plugins", "--json"], &["lint"]] {
+        assert_eq!(bed.rust(words), (Some(4), format!("движок: {}\n", words.join(" ")), String::new()));
+    }
+}

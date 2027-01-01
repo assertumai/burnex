@@ -583,7 +583,7 @@ fn schema(cwd: &Path, out: Option<String>) -> Result<i32> {
 }
 
 /// Конфигурация каталога вызова со слоем флагов.
-fn resolve_at(cwd: &Path, burnex_home: &Path, flags: Vec<(String, Value)>) -> std::result::Result<Resolved, Fault> {
+pub(crate) fn resolve_at(cwd: &Path, burnex_home: &Path, flags: Vec<(String, Value)>) -> std::result::Result<Resolved, Fault> {
     resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: user_home(), global_path: Some(burnex_home.join("config.yml")), flags, ..ResolveOptions::default() })
 }
 

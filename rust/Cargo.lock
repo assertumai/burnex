@@ -419,6 +419,7 @@ version = "0.1.0"
 dependencies = [
  "burnex-base",
  "burnex-document",
+ "regress",
  "serde_json",
  "sha2",
  "tempfile",

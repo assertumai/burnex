@@ -10,6 +10,7 @@ use burnex_base::Fault;
 use burnex_base::cli::{CONFIG_ERROR, report};
 use std::sync::Arc;
 
+use burnex_document::config::resolve::has_foreign_plugins;
 use burnex_kernel::{Builtin, Kernel};
 use burnex_manifest::{PIPELINES, PackageManifest, shipped_package};
 
@@ -24,21 +25,23 @@ impl Builtin for Pipelines {
     }
 
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
-        let done = match ported(&kernel.paths.home, self.node_bin.as_deref(), command, args) {
-            Ok(done) => done,
-            Err(error) => Some(match error.downcast::<Fault>() {
-                Ok(fault) => report(&fault),
-                // Не отказ, а поломка: о ней говорится отдельным словом, чтобы её не приняли за ошибку в настройках.
-                Err(error) => {
-                    eprintln!("внутренняя ошибка: {error:#}");
-                    CONFIG_ERROR
-                }
-            }),
-        };
-        match done {
-            Some(code) => Ok(code),
-            None => exec_node(self.node_bin.as_deref(), command, args),
-        }
+        call(kernel, self.node_bin.as_deref(), command, args)
+    }
+}
+
+/// Исполнить команду: отказ печатается словами движка, вызов с чужим плагином уходит ему.
+pub(crate) fn call(kernel: &Kernel, node_bin: Option<&Path>, command: &str, args: &[String]) -> Result<i32> {
+    match ported(&kernel.paths.home, node_bin, command, args) {
+        Ok(Some(code)) => Ok(code),
+        Ok(None) => exec_node(node_bin, command, args),
+        Err(error) => Ok(match error.downcast::<Fault>() {
+            Ok(fault) => report(&fault),
+            // Не отказ, а поломка: о ней говорится отдельным словом, чтобы её не приняли за ошибку в настройках.
+            Err(error) => {
+                eprintln!("внутренняя ошибка: {error:#}");
+                CONFIG_ERROR
+            }
+        }),
     }
 }
 
@@ -56,9 +59,17 @@ fn ported(home: &Path, node_bin: Option<&Path>, command: &str, args: &[String]) 
         "init" | "project" => burnex_project::run(command, args, &cwd, home),
         "skill" => crate::skill::run(node_bin, args, &cwd).map(Some),
         "migrate-stepcast" => crate::migrate::run(args, &cwd).map(Some),
+        "widgets" => crate::widgets::run(home, args, &cwd).map(Some),
+        "plugins" => crate::plugins::run(home, args, &cwd),
         "update" => crate::update::run(node_bin, args).map(Some),
         _ => Ok(None),
     }
+}
+
+/// Подключены ли здесь чужие плагины: они вправе вносить свои команды.
+pub(crate) fn has_foreign_commands(kernel: &Kernel) -> bool {
+    let Ok(cwd) = std::env::current_dir() else { return false };
+    kernel.require_builtin(PIPELINES).is_ok() && crate::checks::resolve_at(&cwd, &kernel.paths.home, Vec::new()).is_ok_and(|resolved| has_foreign_plugins(&resolved, &cwd))
 }
 
 /// Отдать вызов движку на Node.

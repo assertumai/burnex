@@ -28,6 +28,7 @@ impl Builtin for Interface {
                 }
                 crate::pipelines::exec_node(self.node_bin.as_deref(), command, args)
             }
+            "widgets" => crate::pipelines::call(kernel, self.node_bin.as_deref(), command, args),
             _ => crate::pipelines::exec_node(self.node_bin.as_deref(), command, args),
         }
     }

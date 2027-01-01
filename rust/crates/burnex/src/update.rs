@@ -215,6 +215,34 @@ fn new_entry(install: &Install) -> std::io::Result<PathBuf> {
     }
 }
 
+/// Живой отсоединённый демон из `ui.pid`.
+pub(crate) struct Daemon {
+    file: PathBuf,
+    pid: i32,
+    started_at: Option<i64>,
+    pub port: u16,
+    /// Каталог проекта, в котором он поднят.
+    cwd: Option<String>,
+}
+
+impl Daemon {
+    /// Осиротевшая запись стирается и не считается.
+    pub fn running(burnex_home: &Path) -> Option<Self> {
+        let file = burnex_home.join("ui.pid");
+        let record: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+        // Ноль и отрицательные номера обозначают группы процессов: сигнал по ним ушёл бы не демону.
+        let pid = record["pid"].as_i64().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0)?;
+        let port = record["port"].as_u64().and_then(|port| u16::try_from(port).ok())?;
+        let started_at = record["started_at"].as_str().and_then(parse_iso);
+        // Номер, доставшийся после перезагрузки чужому процессу, демоном не считается.
+        if !is_process_alive(pid, started_at) {
+            fs::remove_file(&file).ok();
+            return None;
+        }
+        Some(Self { file, pid, started_at, port, cwd: record["cwd"].as_str().map(str::to_string) })
+    }
+}
+
 /// Перезапустить демон на новом коде: агент launchd, иначе отсоединённый из `ui.pid`, если он жив.
 fn restart(install: &Install, user_home: &Path) -> Result<()> {
     // SAFETY: вызов без аргументов и без отказа.
@@ -234,17 +262,8 @@ fn restart(install: &Install, user_home: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let file = home_root(user_home).join("ui.pid");
-    let record: Value = fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    // Ноль и отрицательные номера обозначают группы процессов: сигнал по ним ушёл бы не демону.
-    let Some(pid) = record["pid"].as_i64().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0 && record["port"].is_number()) else { return Ok(()) };
-    // Номер, доставшийся после перезагрузки чужому процессу, демоном не считается.
-    let alive = || is_process_alive(pid, record["started_at"].as_str().and_then(parse_iso));
-    if !alive() {
-        fs::remove_file(&file).ok();
-        return Ok(());
-    }
-    let Some(cwd) = record["cwd"].as_str() else {
+    let Some(Daemon { file, pid, started_at, cwd, .. }) = Daemon::running(&home_root(user_home)) else { return Ok(()) };
+    let Some(cwd) = cwd else {
         // Остановленный демон некуда было бы вернуть: каталога проекта в записи прежней версии нет.
         println!("демон витрины поднят прежней версией и работает на старом коде");
         println!("перезапустите витрину: burnex down && burnex up в каталоге проекта");
@@ -254,11 +273,11 @@ fn restart(install: &Install, user_home: &Path) -> Result<()> {
     unsafe { libc::kill(pid, libc::SIGTERM) };
     fs::remove_file(&file).ok();
     let asked = Instant::now();
-    while alive() && asked.elapsed() < EXIT_WAIT {
+    while is_process_alive(pid, started_at) && asked.elapsed() < EXIT_WAIT {
         sleep(Duration::from_millis(100));
     }
     let mut up = Command::new(new_entry(install)?);
-    up.arg("up").current_dir(cwd);
+    up.arg("up").current_dir(&cwd);
     if !matches!(install, Install::Npm { .. }) {
         // Корень поставки новая программа находит сама: унаследованный указывал бы на прежний релиз.
         up.env_remove("BURNEX_NODE_BIN");

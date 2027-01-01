@@ -51,6 +51,8 @@ import { displayInputs } from '../dist/src/parts/pipeline/document/displayInputs
 import { findProjectRoot } from '../dist/src/parts/pipeline/run/journal/paths.js';
 import { GLOBAL_ONLY_KEYS, PROJECT_ONLY_KEYS, REPLACE_WHOLE_KEYS, TIGHTEN_ONLY_KEYS, UNION_LIST_KEYS } from '../dist/src/parts/pipeline/config/schema.js';
 import { resolveWithPlugins } from '../dist/src/parts/resolve.js';
+import { resolveConfig } from '../dist/src/parts/pipeline/config/resolve.js';
+import { inspectPluginTree } from '../dist/src/parts/load.js';
 import { BUNDLED_BACKENDS } from '../dist/src/parts/backends/bundled.js';
 import { packagedWrapperNames } from '../dist/src/parts/pipeline/domain/package-schema.js';
 
@@ -58,7 +60,7 @@ import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
 
 import { renderDesignHtml } from '../dist/src/parts/pipeline/render/designDoc.js';
-import { COMMAND_ROWS } from '../dist/src/parts/cli/rows.js';
+import { COMMAND_ROW_IDS, COMMAND_ROWS } from '../dist/src/parts/cli/rows.js';
 import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
 import { buildGraph, executionOrder, loopEntryPoints, loopExit, loopMembersInOrder, loopOf } from '../dist/src/parts/pipeline/domain/graph.js';
@@ -1641,6 +1643,15 @@ files['../crates/burnex-document/schemas/config.shipped.json'] = {
       `plugins:\n${BUNDLED_BACKENDS.map((entry) => `  - ${entry.specifier}\n`).join('')}backends:\n${['claude', ...names].map((name) => `  ${name}: { structured_output: true, strict_permissions: true, mcp: true }\n`).join('')}`,
     );
     const { resolved, registry } = await resolveWithPlugins({ cwd: root, home: root }, {});
+    // Осмотр дерева плагинов (`burnex plugins`): строки поставки и по строке на каждый поставляемый модуль.
+    const { introspection } = await inspectPluginTree(
+      resolveConfig({ cwd: root, home: root, builtinRows: COMMAND_ROW_IDS, independentRowIds: COMMAND_ROWS.filter((row) => row.independent).map((row) => row.id) }),
+      { projectRoot: root, builtinRows: COMMAND_ROWS },
+    );
+    files['../crates/burnex/schemas/plugins.json'] = {
+      ...introspection,
+      rows: introspection.rows.map((row) => (row.layer.kind === 'file' ? { ...row, layer: { ...row.layer, path: '' } } : row)),
+    };
     const builtin = builtinRegistry();
     files['../crates/burnex-document/schemas/lint-registry.json'] = {
       backends: Object.fromEntries(
@@ -1665,6 +1676,7 @@ files['../crates/burnex-document/schemas/config.rules.json'] = {
   projectOnly: PROJECT_ONLY_KEYS,
 };
 // Доводы и справка команд: разбор и отказы у обоих движков одни.
+mkdirSync(fileURLToPath(new URL('../rust/crates/burnex/schemas/', import.meta.url)), { recursive: true });
 mkdirSync(fileURLToPath(new URL('../rust/crates/burnex-base/schemas/', import.meta.url)), { recursive: true });
 files['../crates/burnex-base/schemas/commands.json'] = Object.fromEntries(
   COMMAND_ROWS.map(({ command }) => [command.name, { description: command.spec.description, positional: command.spec.positional ?? [], flags: command.spec.flags ?? {} }]),
