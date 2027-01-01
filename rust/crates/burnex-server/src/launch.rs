@@ -24,10 +24,18 @@ const RECOVERY_RETRY_DELAYS_MS: [u64; 3] = [0, 100, 1_000];
 /// Отметка процесса, который породил сервер: экран работает и без пакета «командная строка».
 pub const LAUNCHED: &str = "BURNEX_LAUNCHED";
 
-/// Породить команду `burnex` отсоединённой: своя группа процессов, без ввода и вывода.
+/// Отвязать процесс от терминала и от службы, которая держит этот: своя сессия, без ввода.
+pub fn detached(command: &mut Command) -> &mut Command {
+    // SAFETY: между `fork` и `exec` зовётся только `setsid`, он безопасен для обработчика сигналов.
+    unsafe {
+        command.stdin(Stdio::null()).pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) })
+    }
+}
+
+/// Породить команду `burnex` отсоединённой, без вывода.
 pub(crate) fn spawn_detached(launch: &Launch) -> std::io::Result<Child> {
     let burnex = std::env::current_exe()?;
-    Command::new(burnex).args(&launch.args).env(LAUNCHED, "1").current_dir(&launch.cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
+    detached(Command::new(burnex).args(&launch.args).env(LAUNCHED, "1").current_dir(&launch.cwd).stdout(Stdio::null()).stderr(Stdio::null())).spawn()
 }
 
 /// Запустить команду и забыть о ней: её завершение забирает отдельный поток.

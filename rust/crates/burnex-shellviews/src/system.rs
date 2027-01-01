@@ -19,8 +19,8 @@ use crate::exit_log::iso_from_ms;
 use crate::{NOT_PORTED, Reply};
 
 pub const AGENT_LABEL: &str = "ai.burnex.daemon";
-/// Точка входа агента, не зависящая от релиза.
-const STABLE_ENTRY: &str = "/current/dist/src/bin.js";
+/// Точки входа агента, не зависящие от релиза: программа на Rust и прежний вход Node.
+const STABLE_ENTRIES: [&str; 2] = ["/current/bin/burnex", "/current/dist/src/bin.js"];
 /// Последних строк журнала действия в ответе `GET /api/system/log`.
 const LOG_TAIL_LINES: usize = 200;
 
@@ -98,7 +98,7 @@ fn xml_unescape(value: &str) -> String {
     value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// Второй аргумент `ProgramArguments` файла агента — точка входа.
+/// Точка входа из `ProgramArguments` файла агента: программа, а в файле прежнего демона — модуль вслед за Node.
 fn plist_entry(text: &str) -> Option<String> {
     let after_key = &text[text.find("<key>ProgramArguments</key>")? + "<key>ProgramArguments</key>".len()..];
     let array = after_key.trim_start().strip_prefix("<array>")?;
@@ -111,7 +111,7 @@ fn plist_entry(text: &str) -> Option<String> {
         found.push(&tail[..end]);
         rest = &tail[end + "</string>".len()..];
     }
-    found.get(1).map(|second| xml_unescape(second))
+    found.get(usize::from(found.get(1).is_some_and(|second| *second != "up"))).map(|entry| xml_unescape(entry))
 }
 
 /// Строка `pid = <число>` вывода `launchctl print` (первая, занимающая строку целиком).
@@ -134,36 +134,41 @@ pub fn agent_state(launchd: &Launchd) -> Value {
         state.insert("pid".to_string(), json!(pid));
     }
     if let Some(entry) = fs::read_to_string(&plist_path).ok().and_then(|text| plist_entry(&text)) {
-        let stable = entry.contains(STABLE_ENTRY);
+        let stable = STABLE_ENTRIES.iter().any(|known| entry.contains(known));
         state.insert("entry".to_string(), json!(entry));
         state.insert("entryStable".to_string(), json!(stable));
     }
     Value::Object(state)
 }
 
-/// Способ установки: паспорт `install.json` либо вывод по пути. `Err` — причина словами движка.
-fn describe_install(host: &SystemHost) -> Result<(Value, &'static str), String> {
-    let manifest_path = join(&[&host.burnex_home, "install.json"]);
-    if let Ok(text) = fs::read_to_string(&manifest_path) {
-        let raw: Value = serde_json::from_str(&text).map_err(|_| "Паспорт установки не разбирается как JSON".to_string())?;
-        let method = raw.as_object().and_then(|fields| fields.get("method"));
-        let required: &[&str] = match method.and_then(Value::as_str) {
-            Some("managed") => &["repo", "ref", "version", "releases_dir"],
-            Some("checkout") => &["dir"],
-            Some("npm") => &["package"],
-            _ => {
-                return Err(match method {
-                    None => "В паспорте установки нет поля method (managed|checkout|npm)".to_string(),
-                    Some(other) => format!("Неизвестный способ установки в паспорте: {other} (допустимы managed|checkout|npm)"),
-                });
-            }
-        };
-        let optional: &[&str] = if required.len() == 4 { &["bin_dir", "installed_at"] } else { &[] };
-        let wrong = required.iter().find(|field| !raw[**field].is_string()).or_else(|| optional.iter().find(|field| raw.get(**field).is_some_and(|value| !value.is_string())));
-        if let Some(field) = wrong {
-            return Err(format!("В паспорте установки (method: {}) не задано или неверно поле {field}", method.and_then(Value::as_str).unwrap_or_default()));
+/// Паспорт установки `install.json` из дома Burnex. `Ok(None)` — файла нет, `Err` — причина словами движка.
+pub fn install_manifest(burnex_home: &Path) -> Result<Option<Value>, String> {
+    let Ok(text) = fs::read_to_string(burnex_home.join("install.json")) else { return Ok(None) };
+    let raw: Value = serde_json::from_str(&text).map_err(|_| "Паспорт установки не разбирается как JSON".to_string())?;
+    let method = raw.as_object().and_then(|fields| fields.get("method"));
+    let required: &[&str] = match method.and_then(Value::as_str) {
+        Some("managed") => &["repo", "ref", "version", "releases_dir"],
+        Some("checkout") => &["dir"],
+        Some("npm") => &["package"],
+        _ => {
+            return Err(match method {
+                None => "В паспорте установки нет поля method (managed|checkout|npm)".to_string(),
+                Some(other) => format!("Неизвестный способ установки в паспорте: {other} (допустимы managed|checkout|npm)"),
+            });
         }
-        return Ok((raw, "manifest"));
+    };
+    let optional: &[&str] = if required.len() == 4 { &["bin_dir", "installed_at"] } else { &[] };
+    let wrong = required.iter().find(|field| !raw[**field].is_string()).or_else(|| optional.iter().find(|field| raw.get(**field).is_some_and(|value| !value.is_string())));
+    if let Some(field) = wrong {
+        return Err(format!("В паспорте установки (method: {}) не задано или неверно поле {field}", method.and_then(Value::as_str).unwrap_or_default()));
+    }
+    Ok(Some(raw))
+}
+
+/// Способ установки: паспорт либо вывод по пути. `Err` — причина словами движка.
+pub fn describe_install(host: &SystemHost) -> Result<(Value, &'static str), String> {
+    if let Some(manifest) = install_manifest(Path::new(&host.burnex_home))? {
+        return Ok((manifest, "manifest"));
     }
 
     let root = &host.engine_root;

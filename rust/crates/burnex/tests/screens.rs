@@ -317,30 +317,3 @@ fn switched_off_pipelines_finish_begun_runs_and_leave_the_interface() {
     assert!(code == 1 && printed.contains("пакет «interface» отключён"), "{code} {printed}");
     assert_eq!(stage.burnex(&["package", "enable", "interface"]).0, 0);
 }
-
-/// Движок на Node живёт ровно столько, сколько работает пакет пайплайнов.
-#[test]
-fn node_engine_follows_the_pipelines_package() {
-    let home = tempfile::tempdir().unwrap();
-    fs::create_dir_all(home.path().join("project/.burnex")).unwrap();
-    fs::write(home.path().join("project/.burnex/config.yml"), "version: 1\n").unwrap();
-    let mut server = command(home.path()).args(["serve", "--port", "0"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let port = line.trim().rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or_else(|| panic!("сервер не назвал порт: {line}"));
-    // Экран «System» строит только Node.
-    let system = || http(port, "GET", "/api/system", None, "").0;
-    let engines = || String::from_utf8(Command::new("pgrep").args(["-P", &server.id().to_string()]).output().unwrap().stdout).unwrap().lines().count();
-    assert_eq!((system(), engines()), (200, 1));
-    assert!(command(home.path()).args(["package", "disable", "pipelines"]).status().unwrap().success());
-    assert_eq!(system(), 409);
-    wait("остановки движка", || (engines() == 0).then_some(()));
-    assert!(command(home.path()).args(["package", "enable", "pipelines"]).status().unwrap().success());
-    wait("возвращения движка", || (system() == 200).then_some(()));
-
-    // Остановленный сервер движок за собой не оставляет.
-    let engine = String::from_utf8(Command::new("pgrep").args(["-P", &server.id().to_string()]).output().unwrap().stdout).unwrap().trim().to_string();
-    assert!(Command::new("kill").arg(server.id().to_string()).status().unwrap().success());
-    assert!(server.wait().unwrap().success());
-    assert!(!Command::new("kill").args(["-0", &engine]).stderr(Stdio::null()).status().unwrap().success(), "движок {engine} пережил сервер");
-}

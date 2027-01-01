@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use burnex_document::config::merge::Source;
-use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_plugins, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_foreign_plugins, has_plugins, resolve_config};
 use burnex_document::cron::{ScheduleEntry, check_schedule_entry, next_occurrence};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::load::read_yaml_document;
@@ -30,7 +30,7 @@ pub struct Place {
 }
 
 impl Place {
-    pub(crate) fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
+    pub fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
         resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: self.user_home.clone(), global_path: Some(self.burnex_home.join("config.yml")), ..ResolveOptions::default() })
     }
 }
@@ -213,9 +213,17 @@ fn project_view(place: &Place, runs_root: &Path, key: &str, path: &str, now_ms: 
 }
 
 /// Корень прогонов демона: `~/.burnex/runs`, если домашняя конфигурация не называет другой.
-pub(crate) fn runs_root(place: &Place) -> Option<PathBuf> {
+pub fn runs_root(place: &Place) -> Option<PathBuf> {
     let resolved = place.resolve(&place.user_home).ok()?;
     if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Some(place.burnex_home.join("runs")) } else { resolved.runs_root().ok() }
+}
+
+/// Объявлен ли где-нибудь плагин на JavaScript не из поставки: в доме, в проекте сервера `cwd` либо в показанном
+/// проекте. Его вклады знает только движок на Node. Неразрешённая конфигурация плагинов не даёт.
+pub fn needs_node(place: &Place, cwd: &Path) -> bool {
+    let projects = runs_root(place).map(|runs_root| shown_projects(&runs_root)).unwrap_or_default();
+    let roots = [cwd.to_path_buf()].into_iter().chain(projects.into_iter().filter_map(|(_, path)| path.map(PathBuf::from)).filter(|path| path != cwd && path.exists()));
+    roots.into_iter().any(|root| place.resolve(&root).is_ok_and(|resolved| has_foreign_plugins(&resolved, &root)))
 }
 
 /// Модель экрана на момент `now_ms`; `None` — экран ведёт движок на Node.
