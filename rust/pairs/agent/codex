@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Подставной агент на месте программы `codex`: поток записей `codex exec --json`.
 // Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429.
+// Расход продолженного диалога — сумма с его начала, как у codex-cli 0.177: счёт ходов лежит в $HOME.
 // Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 const args = process.argv.slice(2);
 let prompt = '';
 process.stdin.setEncoding('utf8');
@@ -23,5 +27,8 @@ process.stdin.on('end', () => {
     process.exit(1);
   }
   out({ type: 'item.completed', item: { type: 'agent_message', text: `кодекс: ${first}${resumed ? ' (продолжение)' : ''}${args.filter((arg) => arg.startsWith('mcp_servers.') || arg.startsWith('sandbox_mode=')).map((arg) => ` | ${arg}`).join('')}` } });
-  out({ type: 'turn.completed', usage: { input_tokens: 1500, cached_input_tokens: 300, output_tokens: 40 } });
+  const ledger = join(process.env.HOME, `.codex-turns-${thread}`);
+  const turns = (resumed && existsSync(ledger) ? Number(readFileSync(ledger, 'utf8')) : 0) + 1;
+  writeFileSync(ledger, String(turns));
+  out({ type: 'turn.completed', usage: { input_tokens: 1500 * turns, cached_input_tokens: 300 * turns, output_tokens: 40 * turns } });
 });

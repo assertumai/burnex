@@ -562,6 +562,42 @@ describe('codex-backend: исполнение шага на записанном
     assert.equal(second.last?.usage.cost_usd, undefined);
     assert.equal(second.last?.usage.cost_incomplete, true);
   });
+
+  it('продолженная нить, сообщающая итог за весь диалог, учитывается приростом', async () => {
+    const dir = tempDir('codex-');
+    // Счётчики записаны с codex-cli 0.177.4: первый ход и два продолжения той же нити.
+    const totals = [
+      { input_tokens: 69180, cached_input_tokens: 64122, cache_write_input_tokens: 0, output_tokens: 676 },
+      { input_tokens: 84244, cached_input_tokens: 78893, cache_write_input_tokens: 0, output_tokens: 714 },
+      { input_tokens: 99400, cached_input_tokens: 93700, cache_write_input_tokens: 0, output_tokens: 760 },
+    ];
+    const backend = replaying((index) => [
+      JSON.stringify({ type: 'thread.started', thread_id: 'thread-1' }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'готово' } }),
+      JSON.stringify({ type: 'turn.completed', usage: totals[index] }),
+    ]);
+    const sessions = createSessionRegistry();
+    const priceCatalog = loadPriceCatalog();
+    const spent = [];
+    for (const id of ['first', 'second', 'third']) {
+      const outcome = await executeAgentStep({
+        step: step({ id, model: 'gpt-6-sol' }),
+        priceCatalog,
+        adapter: backend.adapter,
+        cwd: dir,
+        stepDir: dir,
+        sessions,
+        buildPrompt: () => 'промпт',
+        env: () => ({ PATH: process.env.PATH ?? '' }),
+      });
+      const usage = outcome.last?.usage;
+      assert.equal(usage?.pricing?.input_scope, 'turn');
+      assert.ok(usage?.cost_usd);
+      assert.equal(usage?.cost_incomplete, undefined);
+      spent.push([usage?.tokens_in, usage?.cache_read, usage?.tokens_out]);
+    }
+    assert.deepEqual(spent, [[5058, 64122, 676], [293, 14771, 38], [349, 14807, 46]]);
+  });
 });
 
 

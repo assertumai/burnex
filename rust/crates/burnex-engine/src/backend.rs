@@ -306,7 +306,7 @@ fn parse_codex(record: Value, fresh: bool) -> Event {
             let number = |key: &str| raw.get(key).and_then(Value::as_f64);
             let (cached, written) = (number("cached_input_tokens"), number("cache_write_input_tokens"));
             let input = number("input_tokens").map(|input| (input - cached.unwrap_or(0.0) - written.unwrap_or(0.0)).max(0.0));
-            // Продолженный диалог сообщает вход за весь диалог либо за ход — цена по нему не считается.
+            // Продолженный диалог сообщает вход за весь диалог либо за ход: прирост считает попытка (`turn_tokens`), без него цены нет.
             let mut usage = Map::from_iter([("pricing".to_string(), json!({ "input_scope": if fresh { "turn" } else { "thread_or_turn" }, "requested_service_tier": "standard" }))]);
             if raw.is_object() {
                 usage.extend(counters([("tokens_in", input), ("cache_read", cached), ("cache_write", written), ("tokens_out", number("output_tokens"))]).unwrap_or_default());

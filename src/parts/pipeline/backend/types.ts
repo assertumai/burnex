@@ -359,6 +359,29 @@ export function withCallCost(patch: Partial<Usage>, before: number | undefined):
   return { ...patch, reported_cost_usd: before === undefined ? total : Math.max(0, total - before) };
 }
 
+/** Счётчики токенов вызова либо сессии. */
+export type TokenCounters = Pick<Usage, 'tokens_in' | 'tokens_out' | 'cache_read' | 'cache_write'>;
+
+const TOKEN_COUNTERS = ['tokens_in', 'tokens_out', 'cache_read', 'cache_write'] as const;
+
+/**
+ * Расход хода из итога, про который бэкенд не говорит, ход это или вся нить
+ * (`thread_or_turn`), — минус счётчики нити на конец её прошлого вызова
+ * (`before`). Счётчики нити только растут, поэтому итог меньше прежнего — это
+ * расход одного хода, и вычитать нечего. Без прежних счётчиков и у хода
+ * прежних CLI запись не меняется: завысить лучше, чем занизить.
+ */
+export function withTurnTokens(patch: Partial<Usage>, before: TokenCounters | undefined): Partial<Usage> {
+  if (patch.pricing?.input_scope !== 'thread_or_turn' || before === undefined) return patch;
+  if (TOKEN_COUNTERS.some((key) => (patch[key] ?? 0) < (before[key] ?? 0))) return patch;
+  const turn: { -readonly [K in keyof Usage]?: Usage[K] } = { ...patch, pricing: { ...patch.pricing, input_scope: 'turn' } };
+  for (const key of TOKEN_COUNTERS) {
+    const total = patch[key];
+    if (total != null) turn[key] = total - (before[key] ?? 0);
+  }
+  return turn;
+}
+
 /**
  * Сложить расход двух независимых вызовов — шага и вызванного им судьи.
  * В отличие от `mergeUsage` (патч поверх того же потока), здесь складываются

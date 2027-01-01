@@ -298,7 +298,8 @@ function readUsage(
 
   return {
     // CLI 0.149 сообщал расход вызова, 0.171 на resume сообщает расход нити.
-    // JSON не различает эти случаи и не сообщает исходный счётчик форка.
+    // JSON не различает эти случаи и не сообщает исходный счётчик форка:
+    // прирост к прошлому вызову нити считает движок (`withTurnTokens`).
     pricing: { input_scope: fresh ? 'turn' : 'thread_or_turn', requested_service_tier: requestedTier },
     ...(input === undefined ? {} : { tokens_in: Math.max(0, input - (cached ?? 0) - (written ?? 0)) }),
     ...(cached === undefined ? {} : { cache_read: cached }),

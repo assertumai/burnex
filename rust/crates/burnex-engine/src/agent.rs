@@ -29,6 +29,8 @@ const READING_TOOLS: &[&str] = &["Read", "Grep", "Glob", "NotebookRead"];
 pub(crate) struct Sessions {
     started: HashMap<String, String>,
     costs: HashMap<String, f64>,
+    /// Счётчики токенов диалога на конец его прошлого вызова — у бэкенда с итогом по ходу или диалогу.
+    tokens: HashMap<String, [f64; 4]>,
 }
 
 impl Sessions {
@@ -69,6 +71,27 @@ pub(crate) struct Usage {
 }
 
 const TOKEN_FIELDS: [&str; 4] = ["tokens_in", "tokens_out", "cache_read", "cache_write"];
+
+/// Расход хода из итога, про который бэкенд не говорит, ход это или весь диалог: минус счётчики
+/// диалога на конец прошлого вызова. Они только растут, поэтому итог меньше прежнего — расход хода.
+/// Без прежних счётчиков запись не меняется: завысить лучше, чем занизить.
+fn turn_tokens(patch: &mut Map<String, Value>, before: Option<[f64; 4]>) {
+    let Some(before) = before.filter(|_| patch.get("pricing").is_some_and(|pricing| pricing["input_scope"] == "thread_or_turn")) else { return };
+    let total = counters_of(patch);
+    if total.iter().zip(before).any(|(total, before)| *total < before) {
+        return;
+    }
+    for (index, field) in TOKEN_FIELDS.iter().enumerate() {
+        if let Some(value) = patch.get_mut(*field).filter(|value| value.is_number()) {
+            *value = json!(total[index] - before[index]);
+        }
+    }
+    patch["pricing"]["input_scope"] = json!("turn");
+}
+
+fn counters_of(patch: &Map<String, Value>) -> [f64; 4] {
+    TOKEN_FIELDS.map(|field| patch.get(field).and_then(Value::as_f64).unwrap_or(0.0))
+}
 
 impl Usage {
     /// Значения, пришедшие от бэкенда, заменяют прежние.
@@ -514,7 +537,17 @@ impl Engine<'_> {
             // Непонятая строка уходит в журнал сразу: копить их до конца вызова — держать в памяти весь вывод.
             let mut unwritten = None;
             let mut on_line = |line: &str| -> bool {
-                let spent = stream.apply(backend::parse(agent, line, !resume));
+                let mut event = backend::parse(agent, line, !resume);
+                // Итог по ходу или диалогу: продолженный диалог сообщает сумму с начала, расход вызова — её прирост.
+                if let backend::Event::Usage(delta) = &mut event
+                    && caps.sessions
+                    && delta.usage.get("pricing").is_some_and(|pricing| ["turn", "thread_or_turn"].iter().any(|scope| pricing["input_scope"] == *scope))
+                    && let Some(owner) = stream.session.as_ref().or(id.as_ref())
+                {
+                    let before = self.state().sessions.tokens.insert(owner.clone(), counters_of(&delta.usage));
+                    turn_tokens(&mut delta.usage, before);
+                }
+                let spent = stream.apply(event);
                 for line in stream.unparsed.drain(..) {
                     unwritten = self.event(json!({ "kind": "backend.unparsed", "job": job_id, "step": step_id, "line": line })).err().or(unwritten.take());
                 }
@@ -714,6 +747,27 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_thread_total_is_counted_by_its_growth() {
+        let usage = |input: i64, cached: i64, output: i64, fresh: bool| {
+            let line = json!({ "type": "turn.completed", "usage": { "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": output } });
+            let backend::Event::Usage(delta) = backend::parse("codex", &line.to_string(), fresh) else { panic!("ждали расход") };
+            delta.usage
+        };
+        // Счётчики записаны с codex-cli 0.177.4.
+        let before = counters_of(&usage(69180, 64122, 676, true));
+        let mut grown = usage(84244, 78893, 714, false);
+        turn_tokens(&mut grown, Some(before));
+        assert_eq!(counters_of(&grown), [293.0, 38.0, 14771.0, 0.0]);
+        assert_eq!(grown["pricing"]["input_scope"], "turn");
+        // Итог меньше прежнего — расход хода; без прежних счётчиков вычитать не из чего.
+        for (mut kept, before) in [(usage(18448, 12032, 66, false), Some(before)), (usage(84244, 78893, 714, false), None)] {
+            let was = kept.clone();
+            turn_tokens(&mut kept, before);
+            assert_eq!(kept, was);
+        }
+    }
 
     #[test]
     fn stream_counts_a_message_once_and_takes_totals_from_the_result() {
