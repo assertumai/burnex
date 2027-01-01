@@ -183,6 +183,7 @@ dependencies = [
  "burnex-document",
  "burnex-journal",
  "indexmap",
+ "jiff",
  "libc",
  "serde_json",
  "tempfile",
@@ -193,6 +194,7 @@ dependencies = [
 name = "burnex-base"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
 ]
@@ -243,6 +245,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "burnex-base",
+ "burnex-document",
  "getrandom 0.3.4",
  "indexmap",
  "libc",

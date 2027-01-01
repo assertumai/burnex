@@ -11,6 +11,7 @@ pub mod progress;
 pub mod report;
 pub mod schema;
 mod serde_util;
+mod strict;
 mod write;
 
 use std::fs;
@@ -22,6 +23,7 @@ use serde::de::DeserializeOwned;
 pub use locate::{find_project_root, find_step_dir, find_step_dir_at, list_runs, project_key, resolve_run, short_run_id};
 pub use schema::*;
 pub use serde_util::True;
+pub use strict::{read_manifest, read_status};
 pub use write::{RunWriter, atomic_write};
 
 /// Файлы каталога одного прогона.

@@ -138,10 +138,5 @@ pub fn glob_files(pattern: &str) -> Vec<String> {
 
 /// Прочитать файл текстом; отказ — словами Node, чтобы сообщения совпадали с прежним движком.
 pub fn read_text(path: &str) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => format!("ENOENT: no such file or directory, open '{path}'"),
-        std::io::ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_string(),
-        std::io::ErrorKind::PermissionDenied => format!("EACCES: permission denied, open '{path}'"),
-        _ => error.to_string(),
-    })
+    std::fs::read_to_string(path).map_err(|error| burnex_base::io_message(&error, "open", path))
 }

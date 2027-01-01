@@ -52,3 +52,13 @@ fn units_answer_as_typescript_does() {
         }
     }
 }
+
+#[test]
+fn json_is_refused_in_the_words_of_v8() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../vectors/json-errors.json")).unwrap();
+    let wrong: Vec<String> = cases.iter().filter_map(|case| {
+        let got = json!(burnex_base::parse_json(case["text"].as_str().unwrap()).err());
+        (got != case["error"]).then(|| format!("{}: {got}, а V8: {}", case["text"], case["error"]))
+    }).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

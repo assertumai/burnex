@@ -24,12 +24,16 @@ pub enum Kind {
     PackageManifest,
     ReviewStrategy,
     DiscussionStrategy,
+    RunManifest,
+    RunStatus,
 }
 
 static STEP_MANIFEST: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/step-manifest.schema.json")));
 static PACKAGE_MANIFEST: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/package-manifest.schema.json")));
 static REVIEW_STRATEGY: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/review-strategy.schema.json")));
 static DISCUSSION_STRATEGY: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/discussion-strategy.schema.json")));
+static RUN_MANIFEST: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/run-manifest.schema.json")));
+static RUN_STATUS: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/run-status.schema.json")));
 static PIPELINE: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/pipeline.schema.json")));
 static JOB: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/job.schema.json")));
 static CONFIG: LazyLock<Value> = LazyLock::new(|| parse(include_str!("../schemas/config.schema.json")));
@@ -48,6 +52,8 @@ pub fn schema_of(kind: Kind) -> &'static Value {
         Kind::PackageManifest => &PACKAGE_MANIFEST,
         Kind::ReviewStrategy => &REVIEW_STRATEGY,
         Kind::DiscussionStrategy => &DISCUSSION_STRATEGY,
+        Kind::RunManifest => &RUN_MANIFEST,
+        Kind::RunStatus => &RUN_STATUS,
     }
 }
 
@@ -339,9 +345,13 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
     for (keyword, rule) in rules {
         match (keyword.as_str(), value) {
             ("properties", Value::Object(fields)) => {
+                // Отсутствие обязательного ключа называется в очереди ключей схемы, а не после них.
+                let required = |name: &str| rules.get("required").and_then(Value::as_array).is_some_and(|names| names.iter().any(|known| known == name));
                 for (name, inner) in rule.as_object().into_iter().flatten() {
-                    if let Some(field) = fields.get(name) {
-                        collect(inner, field, &under(name), issues);
+                    match fields.get(name) {
+                        Some(field) => collect(inner, field, &under(name), issues),
+                        None if required(name) => issues.push(Issue { path: under(name), message: missing(inner), unknown_keys: false }),
+                        None => {}
                     }
                 }
             }
@@ -360,9 +370,9 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
             ("propertyNames", Value::Object(fields)) => fields.keys().for_each(|name| collect(rule, &Value::String(name.clone()), &under(name), issues)),
             ("items", Value::Array(items)) => items.iter().enumerate().for_each(|(index, item)| collect(rule, item, &under(&index.to_string()), issues)),
             ("required", Value::Object(fields)) => {
-                for name in rule.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !fields.contains_key(*name)) {
-                    let declared = rules.get("properties").and_then(|known| known.get(name)).unwrap_or(&Value::Null);
-                    issues.push(Issue { path: under(name), message: missing(declared), unknown_keys: false });
+                let declared = |name: &str| rules.get("properties").is_some_and(|known| known.get(name).is_some());
+                for name in rule.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !fields.contains_key(*name) && !declared(name)) {
+                    issues.push(Issue { path: under(name), message: missing(&Value::Null), unknown_keys: false });
                 }
             }
             ("allOf", _) => rule.as_array().into_iter().flatten().for_each(|option| collect(option, value, path, issues)),

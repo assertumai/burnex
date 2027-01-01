@@ -3,6 +3,7 @@
 // (crates/burnex-base, crates/burnex-document), а тест `rust-vectors` в
 // `npm run check` сверяет их с TypeScript: разойтись молча реализации не могут.
 // Запись: `npm run vectors:rust`. Сверка без записи: флаг `--check`.
+import { RunManifestSchema, RunStatusSchema } from '../dist/src/parts/pipeline/run/journal/schema.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +57,7 @@ import { packagedWrapperNames } from '../dist/src/parts/pipeline/domain/package-
 import { describeSchemaFailure } from '../dist/src/kernel/schema-failure.js';
 import { rejectProposalsKeyInPipeline, rejectSecretMisuse, rejectWiringKeys, validateDocument } from '../dist/src/parts/pipeline/document/load.js';
 
+import { COMMAND_ROWS } from '../dist/src/parts/cli/rows.js';
 import { resolveParams } from '../dist/src/parts/pipeline/document/params.js';
 
 import { buildGraph, executionOrder, loopEntryPoints, loopExit, loopMembersInOrder, loopOf } from '../dist/src/parts/pipeline/domain/graph.js';
@@ -1582,6 +1584,16 @@ const files = {
   },
 };
 
+// Слова отказа `JSON.parse`: их несёт диагностика команд.
+files['json-errors.json'] = ['','  ','{','[','{"a"','{"a":','{"a":1','{"a":1,','{"a":1,}','{a:1}','{,}','[1,]','[1 2]','[1 "a"]','tru','trux','nul','NaN','undefined','Infinity','"abc','"a\\x"','"a\\u12g4"','"a\\u12','"a\nb"','-','-a','01','1.','1.a','1e','1e+','1 2','{} x','{"a":1}\n\n}','{\n "a": 1\n "b": 2}','{"a" 1}','abcdefghijklmnopqrstuvwxyz','[1,2,3,4,5,6,7,8,9,10,x,11,12,13,14]','[1,2,3,4,5,6,7,8,9,10,11,12,x]','{"x": привет всем людям на свете}','<html><body></body></html>','[1,2,3,4,x','{"a":1,2}','{"a":1,b:2}','{1:2}','\r\n\r\nx','{"a":tru}','[01]','[-]','"\\','[1,"a" 5]','[x12345678901234567]','[x1234567890123456789]','😀','["a", 😀😀]','{"a":"b",\n"c":}','[nulx]','-"a"','{"a":5"b"}','not json','{broken','[fals','{"a": "unterminated','[,1]','["a":1]'].map((text) => {
+  try {
+    JSON.parse(text);
+    return { text, error: null };
+  } catch (error) {
+    return { text, error: error.message.toWellFormed() };
+  }
+});
+
 // Схемы и встроенные умолчания нужны Rust во время работы, а не только в тестах:
 // они лежат рядом с кодом и вшиваются в исполняемый файл.
 for (const [name, schema] of Object.entries(documentSchemas)) {
@@ -1595,6 +1607,10 @@ for (const [name, schema] of Object.entries({
   'review-strategy': ReviewStrategySchema,
   'discussion-strategy': DiscussionStrategySchema,
 })) {
+  files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema, true);
+}
+// Документы журнала: отказ чтения называет то же место и теми же словами.
+for (const [name, schema] of Object.entries({ 'run-manifest': RunManifestSchema, 'run-status': RunStatusSchema })) {
   files[`../crates/burnex-document/schemas/${name}.schema.json`] = rustSchema(schema, true);
 }
 files['../crates/burnex-document/schemas/config.defaults.json'] = BUILTIN_CONFIG;
@@ -1647,6 +1663,11 @@ files['../crates/burnex-document/schemas/config.rules.json'] = {
   globalOnly: GLOBAL_ONLY_KEYS,
   projectOnly: PROJECT_ONLY_KEYS,
 };
+// Доводы и справка команд: разбор и отказы у обоих движков одни.
+mkdirSync(fileURLToPath(new URL('../rust/crates/burnex-base/schemas/', import.meta.url)), { recursive: true });
+files['../crates/burnex-base/schemas/commands.json'] = Object.fromEntries(
+  COMMAND_ROWS.map(({ command }) => [command.name, { description: command.spec.description, positional: command.spec.positional ?? [], flags: command.spec.flags ?? {} }]),
+);
 
 let stale = false;
 for (const [name, content] of Object.entries(files)) {
