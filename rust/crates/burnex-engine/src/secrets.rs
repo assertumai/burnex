@@ -1,13 +1,16 @@
 //! Секреты пайплайна и учётные данные бэкендов: разрешение до каталога прогона и маскирование значений.
-//! Перенос `run/secrets.ts`, провайдера `secrets/envFile.ts` и `run/journal/mask.ts`.
+//! Перенос `run/secrets.ts`, провайдеров `secrets/envFile.ts` и `secrets/keychain.ts`, `run/journal/mask.ts`.
 //!
 //! Значение доходит до двух мест: окружения процесса шага и маскировщика журнала. Ни в замок,
-//! ни в ключ шага, ни в манифест оно не попадает. Провайдеров два: `env-file` и источник
-//! из пакета, `<пакет>/<имя>`; связку ключей и провайдеров плагинов исполнитель называет неумением.
+//! ни в ключ шага, ни в манифест оно не попадает. Провайдеров три: `env-file`, `keychain`
+//! и источник из пакета, `<пакет>/<имя>`; провайдеры плагинов остаются движку. Параметры сверяет проверка пайплайна.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use burnex_document::config::typed::Config;
 use burnex_document::model::{Pipeline, Predicate, StepBody};
@@ -22,8 +25,10 @@ use crate::step::own_binary;
 const MIN_LENGTH: usize = 8;
 /// Чем заменяется значение секрета.
 const MASK: &str = "***";
-/// Провайдер, который исполнитель ведёт сам.
-pub(crate) const PROVIDER: &str = "env-file";
+/// Сколько ждать связку ключей: заблокированная поднимает системный диалог, и прогон без человека ждал бы вечно.
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Код `security`, когда записи нет.
+const ITEM_NOT_FOUND: i32 = 44;
 
 /// Маскировщик значений секретов: длинные значения заменяются раньше коротких.
 #[derive(Clone, Default)]
@@ -165,41 +170,89 @@ impl Target<'_> {
         self.params.get(key).and_then(Value::as_str).filter(|text| !text.is_empty())
     }
 
-    /// Чего исполнитель с записью не умеет: чужой провайдер либо параметры не по его схеме — их объясняет движок.
-    fn unsupported(&self) -> Option<String> {
-        if is_package_address(self.provider) {
-            return None;
-        }
-        if self.provider != PROVIDER {
-            return Some(format!("провайдер секретов {} ({})", self.provider, self.at));
-        }
-        let known = self.params.iter().all(|(key, value)| matches!(key.as_str(), "file" | "key") && value.as_str().is_some_and(|text| !text.is_empty()));
-        (!known || self.text("file").is_none()).then(|| format!("параметры провайдера {PROVIDER} не по схеме ({})", self.at))
-    }
-
     fn refusal(&self, reason: String, hint: Option<&str>) -> Refusal {
         Refusal { message: format!("{}: {reason}", self.refused), at: self.at.clone(), hint: hint.map(str::to_string) }
     }
 
+    fn failed(&self, what: &str) -> Refusal {
+        self.refusal(format!("провайдер {} завершился ошибкой: секрет {}: {what}", self.provider, self.secret), None)
+    }
+
     /// Значение записи; путь файла отсчитывается от `root`.
-    fn resolve(&self, root: &Path, project: &Path) -> Result<String, Refusal> {
-        let value = if is_package_address(self.provider) { self.packaged_value(project)? } else { self.file_value(root)? };
+    fn resolve(&self, root: &Path, project: &Path, cancel: &AtomicBool) -> Result<String, Refusal> {
+        let value = match self.provider {
+            "env-file" => self.file_value(root)?,
+            "keychain" => self.keychain_value("security", KEYCHAIN_TIMEOUT, cancel)?,
+            provider if is_package_address(provider) => self.packaged_value(project)?,
+            provider => return Err(self.refusal(format!("провайдер {provider} не зарегистрирован"), Some("Доступны: env-file, keychain"))),
+        };
         if value.is_empty() {
             return Err(self.refusal(format!("провайдер {} вернул пустое значение", self.provider), None));
-        }
-        // Журнал маскируется построчно: значение из нескольких строк в нём осталось бы видно.
-        if value.contains('\n') {
-            return Err(self.refusal(format!("провайдер {} вернул значение из нескольких строк", self.provider), Some("Передайте такой материал путём к файлу")));
         }
         if value.encode_utf16().count() < MIN_LENGTH {
             return Err(self.refusal(format!("значение короче {MIN_LENGTH} символов"), Some("Короткое значение нельзя надёжно замаскировать в журнале: оно совпадало бы с обычным текстом")));
         }
+        if value.contains(['\r', '\n']) {
+            return Err(self.refusal("значение содержит перевод строки".to_string(), Some("Маскирование построчное; многострочный материал (например, PEM) передайте путём к файлу")));
+        }
         Ok(value)
+    }
+
+    /// Провайдер `keychain`: вывод `security find-generic-password`. Учётка обязательна: без неё команда взяла бы
+    /// первую подходящую запись. Вывод команды в отказ не входит: он несёт чужие секреты и подробности связки.
+    fn keychain_value(&self, command: &str, timeout: Duration, cancel: &AtomicBool) -> Result<String, Refusal> {
+        let (service, account) = (self.text("service").unwrap_or_default(), self.text("account").unwrap_or_default());
+        let entry = format!("service={service}, account={account}");
+        if !cfg!(target_os = "macos") {
+            return Err(self.failed(&format!("провайдер keychain доступен только на macOS ({entry})")));
+        }
+        let ended = |code: &str| self.failed(&format!("{command} завершилась с кодом {code} ({entry})"));
+        let mut child = match Command::new(command).args(["find-generic-password", "-a", account, "-s", service, "-w"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(self.failed(&format!("команда {command} не найдена ({entry})"))),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Err(ended("EACCES")),
+            Err(error) => return Err(ended(&error.to_string())),
+        };
+        let (told, output) = mpsc::channel();
+        if let Some(mut stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = stdout.read_to_end(&mut bytes);
+                let _ = told.send(bytes);
+            });
+        }
+        let started = Instant::now();
+        let mut read = None;
+        let finished = loop {
+            read = read.or_else(|| output.recv_timeout(Duration::from_millis(10)).ok());
+            if read.is_some() && let Ok(Some(status)) = child.try_wait() {
+                break Some(status);
+            }
+            if started.elapsed() >= timeout || cancel.load(Ordering::SeqCst) {
+                break None;
+            }
+            if read.is_some() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let Some(status) = finished else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(self.failed(&format!("{command} не ответила за {} с или запуск отменён ({entry}); связка ключей заблокирована? Разблокируйте её или разрешите доступ {command} к записи («Always Allow»)", timeout.as_secs_f64())));
+        };
+        match status.code() {
+            Some(0) => {
+                let value = String::from_utf8_lossy(&read.unwrap_or_default()).into_owned();
+                Ok(value.strip_suffix('\n').map(str::to_string).unwrap_or(value))
+            }
+            Some(ITEM_NOT_FOUND) => Err(self.failed(&format!("в связке ключей нет записи {entry}"))),
+            code => Err(ended(&code.map_or_else(|| "null".to_string(), |code| code.to_string()))),
+        }
     }
 
     /// Источник из пакета: его зовёт сам `burnex` отдельным процессом. Срок ставит песочница.
     fn packaged_value(&self, project: &Path) -> Result<String, Refusal> {
-        let failed = |what: String| self.refusal(format!("провайдер {} завершился ошибкой: секрет {}: {what}", self.provider, self.secret), None);
+        let failed = |what: String| self.failed(&what);
         let (package, name) = self.provider.split_once('/').unwrap_or_default();
         let input = json!({ "params": self.params, "secret": self.secret, "env": self.env }).to_string();
         let mut child = Command::new(own_binary()).args([SECRET_COMMAND, package, name]).arg(project).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| failed(error.to_string()))?;
@@ -215,7 +268,7 @@ impl Target<'_> {
 
     /// Провайдер `env-file`.
     fn file_value(&self, root: &Path) -> Result<String, Refusal> {
-        let failed = |what: String| self.refusal(format!("провайдер {PROVIDER} завершился ошибкой: секрет {}: {what}", self.secret), None);
+        let failed = |what: String| self.failed(&what);
         let file = self.text("file").unwrap_or_default();
         let path = if Path::new(file).is_absolute() { Path::new(file).to_path_buf() } else { root.join(file) };
         if !path.exists() {
@@ -239,11 +292,6 @@ fn targets<'a>(pipeline: &'a Pipeline, config: &'a Config) -> Vec<(Option<String
         }
     }
     out
-}
-
-/// Чего исполнитель не умеет в секретах и учётных данных прогона. Файлов не читает.
-pub(crate) fn unsupported(pipeline: &Pipeline, config: &Config) -> Option<String> {
-    targets(pipeline, config).iter().find_map(|(_, target)| target.unsupported())
 }
 
 /// Бэкенды, которыми идёт хотя бы один вызов агента (шаг либо участник `review` и `discuss`) или судья пайплайна.
@@ -276,12 +324,12 @@ pub(crate) fn backends_in_use(pipeline: &Pipeline, default_agent: &str) -> Vec<S
 
 /// Разрешить секреты и учётные данные прогона. Путь секрета отсчитывается от корня проекта,
 /// путь учётных данных — от каталога глобальной конфигурации.
-pub(crate) fn resolve(pipeline: &Pipeline, config: &Config, project_root: &Path) -> Result<Vault, Refusal> {
+pub(crate) fn resolve(pipeline: &Pipeline, config: &Config, project_root: &Path, cancel: &AtomicBool) -> Result<Vault, Refusal> {
     let mut vault = Vault::default();
     for (backend, target) in targets(pipeline, config) {
         match backend {
-            None => drop(vault.secrets.insert(target.secret.clone(), target.resolve(project_root, project_root)?)),
-            Some(backend) => vault.credentials.entry(backend).or_default().push((target.env.to_string(), target.resolve(Path::new(&config.global_config_dir), project_root)?)),
+            None => drop(vault.secrets.insert(target.secret.clone(), target.resolve(project_root, project_root, cancel)?)),
+            Some(backend) => vault.credentials.entry(backend).or_default().push((target.env.to_string(), target.resolve(Path::new(&config.global_config_dir), project_root, cancel)?)),
         }
     }
     vault.masker = Masker::new(vault.secrets.values().cloned().chain(vault.credentials.values().flatten().map(|(_, value)| value.clone())));
@@ -314,18 +362,28 @@ mod tests {
             let params: &'static Map<String, Value> = Box::leak(Box::new(params.as_object().cloned().unwrap()));
             Target { refused: "Секрет x не разрешён".into(), at: "secrets.x".into(), provider, params, secret: "x".into(), env }
         };
-        let refused = |params: Value, env: &'static str| target("env-file", params, env).resolve(&dir, &dir).unwrap_err();
-        assert_eq!(target("env-file", json!({ "file": "vault.env" }), "TOKEN").resolve(&dir, &dir).unwrap(), "значение-длинное");
-        assert_eq!(target("env-file", json!({ "file": "vault.env", "key": "TOKEN_TWO" }), "TOKEN").resolve(&dir, &dir).unwrap(), "второе значение");
+        let refused = |params: Value, env: &'static str| target("env-file", params, env).resolve(&dir, &dir, &AtomicBool::new(false)).unwrap_err();
+        assert_eq!(target("env-file", json!({ "file": "vault.env" }), "TOKEN").resolve(&dir, &dir, &AtomicBool::new(false)).unwrap(), "значение-длинное");
+        assert_eq!(target("env-file", json!({ "file": "vault.env", "key": "TOKEN_TWO" }), "TOKEN").resolve(&dir, &dir, &AtomicBool::new(false)).unwrap(), "второе значение");
         let short = refused(json!({ "file": "vault.env" }), "SHORT");
         assert_eq!((short.message.as_str(), short.at.as_str(), short.hint.is_some()), ("Секрет x не разрешён: значение короче 8 символов", "secrets.x", true));
         assert_eq!(refused(json!({ "file": "vault.env" }), "EMPTY").message, "Секрет x не разрешён: провайдер env-file вернул пустое значение");
         assert_eq!(refused(json!({ "file": "vault.env" }), "NONE").message, "Секрет x не разрешён: провайдер env-file завершился ошибкой: секрет x: в файле vault.env нет ключа NONE");
         assert_eq!(refused(json!({ "file": "нет.env" }), "TOKEN").message, format!("Секрет x не разрешён: провайдер env-file завершился ошибкой: секрет x: файл нет.env не найден (искали {})", dir.join("нет.env").display()));
-        // Связка ключей и параметры не по схеме — неумение: провайдер при этом не вызывается.
-        assert_eq!(target("keychain", json!({ "service": "x" }), "TOKEN").unsupported().as_deref(), Some("провайдер секретов keychain (secrets.x)"));
-        assert_eq!(target("env-file", json!({ "file": "vault.env", "лишнее": 1 }), "TOKEN").unsupported().as_deref(), Some("параметры провайдера env-file не по схеме (secrets.x)"));
-        assert_eq!(target("env-file", json!({ "file": "vault.env" }), "TOKEN").unsupported(), None);
+        assert_eq!(target("чужой", json!({}), "TOKEN").resolve(&dir, &dir, &AtomicBool::new(false)).unwrap_err().message, "Секрет x не разрешён: провайдер чужой не зарегистрирован");
+        // Связка ключей подменена: настоящую проверка не зовёт.
+        if cfg!(target_os = "macos") {
+            let stub = concat!(env!("CARGO_MANIFEST_DIR"), "/../../pairs/bin/security");
+            let ask = |service: &str, command: &str, cancel: bool| target("keychain", json!({ "service": service, "account": "я" }), "TOKEN").keychain_value(command, Duration::from_millis(1500), &AtomicBool::new(cancel)).map_err(|refusal| refusal.message);
+            let words = |what: &str| Err(format!("Секрет x не разрешён: провайдер keychain завершился ошибкой: секрет x: {what}"));
+            assert_eq!(ask("служба", stub, false), Ok("значение-я-служба".to_string()));
+            assert_eq!(ask("pairs-нет", stub, false), words("в связке ключей нет записи service=pairs-нет, account=я"));
+            assert_eq!(ask("pairs-отказ", stub, false), words(&format!("{stub} завершилась с кодом 51 (service=pairs-отказ, account=я)")));
+            assert_eq!(ask("служба", "нет-такой-команды", false), words("команда нет-такой-команды не найдена (service=служба, account=я)"));
+            for cancel in [false, true] {
+                assert!(ask("pairs-молчит", stub, cancel).unwrap_err().contains("не ответила за 1.5 с или запуск отменён"));
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,0 +1,17 @@
+version: 1
+kind: pipeline
+name: secrets-keychain
+secrets:
+  api-token: { provider: keychain, service: pairs-служба, account: учётка }
+jobs:
+  uses:
+    steps:
+      - id: named
+        secrets: [api-token]
+        run: 'echo "токен $API_TOKEN длиной $${#API_TOKEN}"'
+        expect:
+          - matches: 'токен \*\*\*'
+      # Учётные данные бэкенда берутся из той же связки.
+      - id: ask
+        agent: claude
+        prompt: Назови переменные.

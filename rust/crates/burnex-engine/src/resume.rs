@@ -163,9 +163,9 @@ impl Plan {
 }
 
 /// Чего возобновление на Rust ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
+pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
-    if let Some(what) = crate::unsupported(expanded, config) {
+    if let Some(what) = crate::unsupported(expanded, _config) {
         return Some(what);
     }
     let job = |what: &str, job: &Job| Some(format!("возобновление пайплайна, где {what} (работа {})", job.id));

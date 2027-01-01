@@ -148,8 +148,10 @@ impl Stage<'_> {
     }
 
     /// Окружение пустое и одинаковое: события журнала зависят от переменных процесса.
+    /// Первым в PATH стоит каталог подставных программ: настоящую связку ключей сценарии не трогают.
     fn clean(&self, command: &mut Command) {
-        command.current_dir(&self.project).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("HOME", &self.home).env("LANG", "C.UTF-8");
+        let path = std::env::join_paths(std::iter::once(repo().join("rust/pairs/bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+        command.current_dir(&self.project).env_clear().env("PATH", path).env("HOME", &self.home).env("LANG", "C.UTF-8");
     }
 
     /// Позвать исполнителя. `cancel_on` — чего дождаться, прежде чем послать SIGTERM.

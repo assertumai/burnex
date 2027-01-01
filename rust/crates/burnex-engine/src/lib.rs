@@ -105,12 +105,8 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
 }
 
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, config: &Config) -> Option<String> {
+pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
-    // Секреты и учётные данные ведёт провайдер `env-file`; прочих провайдеров (связку ключей, плагины) — движок.
-    if let Some(what) = secrets::unsupported(pipeline, config) {
-        return Some(what);
-    }
     if let Some(what) = burnex_document::uses::foreign_schema(pipeline) {
         return Some(what);
     }
@@ -636,7 +632,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<i32> {
         Kind::Git | Kind::Composite => std::iter::once(".").chain(nested.iter().map(String::as_str)).filter_map(|relative| Some((relative.to_string(), anchor::git_in(&options.cwd.join(relative), &["rev-parse", "--verify", "HEAD"], &[]).ok()?.trim().to_string()))).collect(),
     };
     // Секреты разрешаются до каталога прогона: прогон без секрета не начинается и следа не оставляет.
-    let vault = secrets::resolve(pipeline, options.config, options.project_root)?;
+    let vault = secrets::resolve(pipeline, options.config, options.project_root, options.cancel)?;
     let writer = RunWriter::create(options.runs_root, options.project_root)?;
     let run_dir = writer.paths.dir.clone();
     let run_id = run_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
