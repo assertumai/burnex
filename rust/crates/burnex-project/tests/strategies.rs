@@ -101,8 +101,27 @@ fn strategies_are_saved_and_deleted_the_same() {
         assert_eq!(path.as_ref().map(|path| fs::read_to_string(path).unwrap()), written, "{save}");
         assert!(!Path::new(&format!("{}.tmp", path.unwrap_or_else(|| home.join("x").to_string_lossy().into_owned()))).exists());
     }
-    // Правку существующего файла и негодное тело ведут по-разному: первую — Node, второе — отказ формата.
-    assert_eq!(save_strategy(StrategyKind::Review, &place(&home), Some(&work), &json!({ "layer": "project", "name": "team", "document": document("team") })), None);
+    // Правка существующего файла оставляет его комментарии и вид записи.
+    let own = "# наша команда\nversion: 1\nkind: review-strategy\nname: team\nreviewers:\n  # смысл\n  - id: logic # первый\n    focus: \"Логика\"\n  - id: style\naggregator:\n  agent: claude\n";
+    let path = work.join(".burnex/review-strategies/team.yml");
+    for document in [document("team"), document("other"), json!({ "version": 1, "kind": "review-strategy", "name": "team", "reviewers": [{ "id": "logic", "focus": "Всё" }], "aggregator": { "agent": "claude", "effort": "high" } })] {
+        let save = json!({ "layer": "project", "name": "team", "document": document });
+        write(&path, own);
+        let expected = reference(&home, "changeStrategy", &json!({ "kind": "review", "home": home, "projectRoot": work, "save": save }));
+        let written = fs::read_to_string(&path).unwrap();
+        write(&path, own);
+        let actual = match save_strategy(StrategyKind::Review, &place(&home), Some(&work), &save).unwrap() {
+            Ok(body) => json!({ "status": 200, "body": body }),
+            Err((status, body)) => json!({ "status": status, "body": body }),
+        };
+        same(&actual, &expected, &save.to_string());
+        assert_eq!(fs::read_to_string(&path).unwrap(), written, "{save}");
+    }
+    write(&path, "reviewers: [\n");
+    let broken = save_strategy(StrategyKind::Review, &place(&home), Some(&work), &json!({ "layer": "project", "name": "team", "document": document("team") })).unwrap().unwrap_err();
+    assert!(broken.0 == 400 && broken.1["error"].as_str().unwrap().starts_with("The file cannot be edited by the form"), "{broken:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "reviewers: [\n");
+    write(&path, TEAM);
     let bad = save_strategy(StrategyKind::Review, &place(&home), Some(&work), &json!({ "layer": "elsewhere", "name": "x", "document": {} })).unwrap().unwrap_err();
     assert_eq!(bad, (400, json!({ "error": "Request body must name a layer, a strategy name and its document" })));
 

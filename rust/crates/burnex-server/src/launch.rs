@@ -14,6 +14,7 @@ use burnex_project::pipelines::list_pipeline_entries;
 use serde_json::{Map, Value};
 
 use crate::decide::Launch;
+use crate::exec::{self, Ended, Spawn};
 use crate::recover::{RunnerExit, finalize_interrupted_run, signal_name};
 use crate::resume::read_body;
 use crate::schedule::{Place, shown_projects};
@@ -43,6 +44,25 @@ pub(crate) fn launch_detached(launch: &Launch) {
     match spawn_detached(launch) {
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
         Err(error) => eprintln!("burnex {} не запустился: {error}", launch.args.first().map_or("", String::as_str)),
+    }
+}
+
+/// Сколько команде на проверку: пробный запуск ничего не исполняет.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Пробный запуск команды: отказ — её словами, первая непустая строка без приставки.
+pub(crate) async fn check(launch: &Launch) -> Result<(), String> {
+    let burnex = std::env::current_exe().map_err(|error| error.to_string())?;
+    let argv: Vec<String> = [burnex.to_string_lossy().into_owned()].into_iter().chain(launch.args.iter().cloned()).chain(["--dry-run".to_string()]).collect();
+    let env = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).chain([(LAUNCHED.to_string(), "1".to_string())]).collect();
+    match exec::run(Spawn { argv: &argv, cwd: Path::new(&launch.cwd), env: Some(env), stdin: "", timeout: Some(CHECK_TIMEOUT) }).await {
+        Ended::Exited { code: Some(0), .. } => Ok(()),
+        Ended::Exited { stdout, stderr, .. } => {
+            let line = stderr.lines().chain(stdout.lines()).map(str::trim).find(|line| !line.is_empty()).unwrap_or("The run cannot be resumed from this job");
+            Err(["burnex: ", "error: ", "ошибка: "].iter().find_map(|prefix| line.strip_prefix(prefix)).unwrap_or(line).to_string())
+        }
+        Ended::Timeout => Err("burnex resume --dry-run did not finish in time".to_string()),
+        Ended::NotStarted(error) => Err(error.to_string()),
     }
 }
 

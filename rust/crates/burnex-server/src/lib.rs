@@ -524,13 +524,13 @@ pub(crate) async fn ask_node(app: &App, path: &str) -> Option<Value> {
     serde_json::from_str(&answer.text().await.ok()?).ok()
 }
 
-/// Экран расписаний: модель строит Rust; проект с плагинами или пайплайнами пакетов ведёт Node.
+/// Экран расписаний: модель строит Rust; проект с чужими плагинами ведёт Node.
 async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(place) = app.place.clone() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64);
         // Модель читает файлы проектов: вне потока, который обслуживает соединения.
         if let Ok(Some(view)) = tokio::task::spawn_blocking(move || schedule::build_schedule(&place, now)).await {
-            return axum::Json(view).into_response();
+            return node_json(StatusCode::OK, &view);
         }
     }
     forward(&app, method, uri, headers, body).await
@@ -554,7 +554,7 @@ async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: Hea
 }
 
 /// Возобновление с экрана: проверку ведёт Rust, новый прогон создаёт отсоединённая команда `burnex resume`.
-/// Запрос о прогоне, который вёл Node, уходит Node.
+/// Прогон проекта с чужими плагинами возобновляет Node.
 async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
     if !own_origin(&headers, app.port) {
@@ -568,6 +568,13 @@ async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: Heade
             launch::launch_detached(&launch);
             node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
         }
+        Ok(Ok(resume::Accepted::Check(launch))) => match launch::check(&launch).await {
+            Ok(()) => {
+                launch::launch_detached(&launch);
+                node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
+            }
+            Err(message) => node_fail(StatusCode::BAD_REQUEST, message),
+        },
         Ok(Ok(resume::Accepted::Node)) => forward(&app, method, uri, headers, body).await,
         Ok(Err((status, message))) => node_fail(status, message),
         Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),

@@ -10,7 +10,7 @@ use burnex_document::packages::{PackageLayer, active_packages, build_package_ind
 use burnex_document::paths::join;
 use serde_json::{Map, Value, json};
 
-use crate::doc::{open_plain, parse_yaml, print, write_file};
+use crate::doc::{open, parse_yaml, print, write_file};
 use crate::routes::is_safe_segment;
 use crate::zod::{self, Shape, int, list, number, text};
 use crate::{Refusal, Reply, Roots, read_body};
@@ -321,7 +321,8 @@ fn write_dashboard(layer: &str, id: &str, document: &Value, base: Option<&Value>
         None => {}
     }
 
-    let mut doc = match open_plain(&path, "Dashboard file")? {
+    let (previous, source) = open(&path, "Dashboard file")?.map_or((None, String::new()), |(value, source)| (Some(value), source));
+    let mut doc = match previous {
         Some(Value::Object(fields)) => {
             let value = Value::Object(fields);
             if let Some(failure) = zod::explain(&document_shape(), &value) {
@@ -338,7 +339,7 @@ fn write_dashboard(layer: &str, id: &str, document: &Value, base: Option<&Value>
         None => Map::new(),
     };
     apply_document(&mut doc, document);
-    write_file(&path, &print(&Value::Object(doc))?)
+    write_file(&path, &print(&path, &source, &Value::Object(doc))?)
 }
 
 /// `POST /api/dashboards`: записать документ дашборда в файл слоя.

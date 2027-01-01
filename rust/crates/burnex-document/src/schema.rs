@@ -270,7 +270,8 @@ pub struct Failure {
 struct Issue {
     path: Vec<String>,
     message: String,
-    unknown_keys: bool,
+    /// Незнакомые ключи, если отказ о них.
+    unknown_keys: Vec<String>,
 }
 
 const SHAPELESS: &str = "значение не подходит под схему";
@@ -322,13 +323,18 @@ fn wording(keyword: &str, rule: &Value, rules: &serde_json::Map<String, Value>, 
 /// Отказ схемы на отсутствующем обязательном ключе.
 fn missing(schema: &Value) -> String {
     let Some(rules) = schema.as_object() else { return SHAPELESS.to_string() };
+    if let Some([inner, Value::Object(null)]) = rules.get("anyOf").and_then(Value::as_array).map(Vec::as_slice)
+        && null.get("type").is_some_and(|name| name == "null")
+    {
+        return missing(inner);
+    }
     ["type", "const", "enum"].iter().find_map(|keyword| rules.get(*keyword).map(|rule| wording(keyword, rule, rules, None))).unwrap_or_else(|| SHAPELESS.to_string())
 }
 
 fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issue>) {
     let Some(rules) = schema.as_object() else {
         if schema == &Value::Bool(false) {
-            issues.push(Issue { path: path.to_vec(), message: SHAPELESS.to_string(), unknown_keys: false });
+            issues.push(Issue { path: path.to_vec(), message: SHAPELESS.to_string(), unknown_keys: Vec::new() });
         }
         return;
     };
@@ -350,7 +356,7 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
                 if rule == &Value::Bool(false) && !extra.is_empty() {
                     let keys: Vec<&str> = extra.iter().map(|(name, _)| name.as_str()).collect();
                     let noun = if keys.len() == 1 { "неизвестный ключ" } else { "неизвестные ключи" };
-                    issues.push(Issue { path: path.to_vec(), message: format!("{noun} {}", keys.join(", ")), unknown_keys: true });
+                    issues.push(Issue { path: path.to_vec(), message: format!("{noun} {}", keys.join(", ")), unknown_keys: keys.iter().map(|key| key.to_string()).collect() });
                 } else {
                     // Значение под негодным ключом не разбирается: отказ — сам ключ.
                     let named = |name: &str| rules.get("propertyNames").is_none_or(|names| is_valid(names, &Value::String(name.to_string())));
@@ -362,14 +368,15 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
             ("required", Value::Object(fields)) => {
                 for name in rule.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !fields.contains_key(*name)) {
                     let declared = rules.get("properties").and_then(|known| known.get(name)).unwrap_or(&Value::Null);
-                    issues.push(Issue { path: under(name), message: missing(declared), unknown_keys: false });
+                    issues.push(Issue { path: under(name), message: missing(declared), unknown_keys: Vec::new() });
                 }
             }
             ("allOf", _) => rule.as_array().into_iter().flatten().for_each(|option| collect(option, value, path, issues)),
             ("anyOf" | "oneOf", _) if !holds(keyword, rule, rules, value) => {
                 // Как нынешний движок: из ветвей объединения берётся та, где замечаний меньше, при равенстве — где они глубже.
+                // Ветвь `null` — пометка «можно не задавать»: о негодном значении говорит вторая ветвь.
                 let mut best: Option<Vec<Issue>> = None;
-                for option in rule.as_array().into_iter().flatten() {
+                for option in rule.as_array().into_iter().flatten().filter(|option| option["type"] != "null") {
                     let mut branch = Vec::new();
                     collect(option, value, path, &mut branch);
                     let depth = |issues: &[Issue]| issues.iter().map(|issue| issue.path.len()).max().unwrap_or(0);
@@ -382,12 +389,12 @@ fn collect(schema: &Value, value: &Value, path: &[String], issues: &mut Vec<Issu
             }
             ("x-rules", Value::String(text)) => {
                 for failure in rule.as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|name| rule_failure(name, text).flatten()) {
-                    issues.push(Issue { path: path.to_vec(), message: failure.to_string(), unknown_keys: false });
+                    issues.push(Issue { path: path.to_vec(), message: failure.to_string(), unknown_keys: Vec::new() });
                 }
             }
             // У значения с перечнем допустимых отказ называет перечень, а не вид.
             ("type", _) if rules.contains_key("const") || rules.contains_key("enum") => {}
-            _ if !holds(keyword, rule, rules, value) => issues.push(Issue { path: path.to_vec(), message: wording(keyword, rule, rules, Some(value)), unknown_keys: false }),
+            _ if !holds(keyword, rule, rules, value) => issues.push(Issue { path: path.to_vec(), message: wording(keyword, rule, rules, Some(value)), unknown_keys: Vec::new() }),
             _ => {}
         }
         // Значение не того вида дальше не разбирается: остальные замечания были бы шумом.
@@ -403,9 +410,23 @@ pub fn explain(schema: &Value, value: &Value) -> Option<Failure> {
     collect(schema, value, &[], &mut issues);
     let mut best: Option<&Issue> = None;
     for issue in &issues {
-        if best.is_none_or(|current| (issue.unknown_keys, issue.path.len()) > (current.unknown_keys, current.path.len())) {
+        if best.is_none_or(|current| (!issue.unknown_keys.is_empty(), issue.path.len()) > (!current.unknown_keys.is_empty(), current.path.len())) {
             best = Some(issue);
         }
     }
     best.map(|issue| Failure { message: issue.message.clone(), at: (!issue.path.is_empty()).then(|| issue.path.join(".")) })
+}
+
+/// Первый отказ схемы в порядке её полей, словами самой библиотеки схем: так экраны называют негодное тело запроса.
+pub fn first_failure(schema: &Value, value: &Value) -> Option<Failure> {
+    let mut issues = Vec::new();
+    collect(schema, value, &[], &mut issues);
+    let issue = issues.into_iter().next()?;
+    let keys: Vec<String> = issue.unknown_keys.iter().map(|key| format!("\"{key}\"")).collect();
+    let message = match keys.len() {
+        0 => issue.message,
+        1 => format!("Unrecognized key: {}", keys[0]),
+        _ => format!("Unrecognized keys: {}", keys.join(", ")),
+    };
+    Some(Failure { message, at: (!issue.path.is_empty()).then(|| issue.path.join(".")) })
 }

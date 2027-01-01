@@ -10,6 +10,7 @@ use burnex_document::model::StrategyUnresolved;
 use burnex_document::paths::normalize;
 use burnex_document::schema::{Kind, schema_of};
 use burnex_document::strategy::{StrategyKind, StrategyLoad, describe_strategy_unresolved, layer_dirs, load_strategy};
+use burnex_document::yaml_edit::edit;
 use burnex_document::yaml_out::stringify;
 use serde_json::{Map, Value, json};
 
@@ -75,7 +76,7 @@ pub fn strategy_usage(kind: StrategyKind, pipelines: &[Value], path: &str) -> Ve
 }
 
 /// Модель экрана стратегий. `project` — проект, в котором поднят демон; `pipelines` — карточки его
-/// пайплайнов. `None` — случай Node: настройки с плагинами либо файл, который не разбирается как YAML.
+/// пайплайнов. `None` — настройки не читаются, как у `read_settings`.
 pub fn read_strategies(kind: StrategyKind, place: &Place, project: Option<&Path>, pipelines: &[Value], now: &str) -> Option<Value> {
     let backends = backend_names(place)?;
     let dirs = dirs(kind, place, project);
@@ -85,9 +86,10 @@ pub fn read_strategies(kind: StrategyKind, place: &Place, project: Option<&Path>
     for (layer, dir) in &dirs {
         for name in files(dir) {
             let path = format!("{dir}/{name}.yml");
-            let text = String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned();
-            // Причину, по которой YAML не разбирается, движок называет своими словами.
-            let document: Value = yaml_serde::from_str(&text).ok()?;
+            // Файл исчез между чтением каталога и его самого.
+            let Ok(bytes) = fs::read(&path) else { continue };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let document: Value = yaml_serde::from_str(&text).unwrap_or(Value::Null);
             let error = problem(kind, &load_strategy(kind, &name, &path, layer, &backends, &home), Some(&document));
             let mut view = Map::new();
             view.insert("name".into(), json!(name));
@@ -149,8 +151,8 @@ pub fn delete_strategy(kind: StrategyKind, place: &Place, project: Option<&Path>
     }
 }
 
-/// Сохранить новую стратегию из формы (`PUT`, `create: true`). `None` — случай Node: правка
-/// существующего файла (она сохраняет его комментарии и вид записи), документ с длинными строками.
+/// Сохранить стратегию из формы (`PUT`): новую либо, без `create`, правкой существующего файла —
+/// его комментарии и вид записи остаются. `None` — настройки не читаются, как у `read_settings`.
 pub fn save_strategy(kind: StrategyKind, place: &Place, project: Option<&Path>, body: &Value) -> Option<Result<Value, Failure>> {
     let fields = body.as_object();
     let shaped = fields.is_some_and(|fields| fields.keys().all(|key| ["layer", "name", "document", "create"].contains(&key.as_str())) && fields.get("create").is_none_or(Value::is_boolean));
@@ -166,14 +168,15 @@ pub fn save_strategy(kind: StrategyKind, place: &Place, project: Option<&Path>, 
     if body["create"] == true && exists {
         return Some(Err(refusal(format!("Strategy {name} already exists in the {layer} layer: {path}"), true, Some("name"))));
     }
-    if body["create"] != true {
-        return if exists { None } else { Some(Err(refusal(format!("Strategy {name} does not exist in the {layer} layer: {path}"), false, None))) };
+    if body["create"] != true && !exists {
+        return Some(Err(refusal(format!("Strategy {name} does not exist in the {layer} layer: {path}"), false, None)));
     }
     let document = Value::Object(document.clone());
-    let text = stringify(&document, &[]);
-    if text.lines().any(|line| line.chars().count() > 80) {
-        return None;
-    }
+    let edited = if exists { fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|source| edit(&source, &document)) } else { Ok(stringify(&document, &[])) };
+    let text = match edited {
+        Ok(text) => text,
+        Err(reason) => return Some(Err(refusal(format!("The file cannot be edited by the form, edit it by hand: {reason}"), false, None))),
+    };
     let failed = |error: std::io::Error| Some(Err((500, json!({ "error": error.to_string() }))));
     if let Err(error) = fs::create_dir_all(&dir) {
         return failed(error);

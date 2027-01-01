@@ -2,49 +2,48 @@
 //! запись `pipeline_agents` либо `step_agents` в файле пользователя. Правила те
 //! же, что в `src/parts/ui/pipelineAgents.ts`.
 
+use std::sync::LazyLock;
+
 use serde_json::{Value, json};
 
-use crate::edit::{Stop, read_document, write_document};
-use crate::settings::{Change, DEFAULT, change, is_slug, read_settings, settle, trimmed};
+use crate::edit::{read_document, write_document};
+use crate::settings::{Change, DEFAULT, change, name_schema, nullable, parsed, read_settings, tier_schema};
 use crate::{Place, Refusal};
 
 const FIELDS: [&str; 4] = ["agent", "model", "model_tier", "effort"];
 
-/// Записать выбор. `None` — правку ведёт Node: она не прошла разбор либо файл настроек не в каноническом виде.
+static PATCH: LazyLock<Value> = LazyLock::new(|| {
+    let word = json!({ "type": "string", "minLength": 1 });
+    let selection = json!({
+        "type": "object",
+        "properties": { "agent": nullable(word.clone()), "model": nullable(name_schema()), "model_tier": nullable(tier_schema()), "effort": nullable(name_schema()) },
+        "additionalProperties": false,
+    });
+    json!({
+        "type": "object",
+        "properties": { "pipeline": word, "job": word, "step": word, "selection": nullable(selection) },
+        "required": ["pipeline", "selection"],
+        "additionalProperties": false,
+    })
+});
+
+/// Записать выбор. `None` — настройки не читаются, как у `read_settings`.
 pub fn write_pipeline_agent(place: &Place, input: &Value) -> Option<Result<(), Refusal>> {
-    let fields = input.as_object()?;
-    if !fields.keys().all(|key| ["pipeline", "job", "step", "selection"].contains(&key.as_str())) {
-        return None;
-    }
-    let word = |key: &str| match fields.get(key) {
-        None => Some(None),
-        Some(value) => value.as_str().filter(|text| !text.is_empty()).map(Some),
+    const WHAT: &str = "Invalid pipeline agent selection";
+    let fields = match parsed(&PATCH, input, WHAT) {
+        Ok(fields) => fields,
+        Err(refusal) => return Some(Err(refusal)),
     };
-    let pipeline = word("pipeline")??;
-    let (job, step) = (word("job")?, word("step")?);
+    let refuse = |message: &str| Some(Err(Refusal::bad(format!("{WHAT} : {message}"))));
+    let (pipeline, job, step) = (fields["pipeline"].as_str()?, fields["job"].as_str(), fields["step"].as_str());
     if job.is_some() != step.is_some() {
-        return None;
+        return refuse("job и step называются вместе: запись шага адресуется работой и шагом");
     }
     // `None` — запись удаляется целиком.
-    let selection = match fields.get("selection")? {
-        Value::Null => None,
-        Value::Object(selection) => {
-            if !selection.keys().all(|key| FIELDS.contains(&key.as_str())) {
-                return None;
-            }
-            let changes = [
-                change(selection, "agent", |value| value.as_str().filter(|text| !text.is_empty()).map(str::to_string))?,
-                change(selection, "model", trimmed)?,
-                change(selection, "model_tier", |value| value.as_str().filter(|tier| is_slug(tier)).map(str::to_string))?,
-                change(selection, "effort", trimmed)?,
-            ];
-            if matches!((&changes[1], &changes[2]), (Change::Set(_), Change::Set(_))) {
-                return None;
-            }
-            Some(changes)
-        }
-        _ => return None,
-    };
+    let selection = Some(&fields["selection"]).filter(|selection| !selection.is_null()).map(|selection| FIELDS.map(|field| change(selection, field)));
+    if let Some([_, Change::Set(_), Change::Set(_), _]) = &selection {
+        return refuse("model и model_tier в одной правке задать нельзя: выбор модели слоем целиком");
+    }
 
     if let Some([Change::Set(agent), ..]) = &selection {
         let settings = read_settings(place)?;
@@ -89,7 +88,7 @@ pub fn write_pipeline_agent(place: &Place, input: &Value) -> Option<Result<(), R
             }
         }
         document.prune_empty(&path)?;
-        write_document(&file, &document).map_err(|stop| if document.contents.is_none() { Stop::Foreign } else { stop })
+        write_document(&file, &document)
     });
-    settle(edited)
+    Some(edited.map_err(Refusal::from))
 }

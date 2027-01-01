@@ -239,35 +239,34 @@ fn reset_removes_menu_settings_of_the_layer() {
     world.agree("nav_reset_post", false, Some("{\"layer\":\"home\",\"x\":1}"), &nav_reset_post);
 }
 
-/// Файл слоя с комментариями, потоковой записью или пустым списком правит
-/// только Node (он сохраняет запись пользователя): модель отвечает
-/// `NOT_PORTED` и файла не трогает.
+/// Файл слоя с комментариями и своей записью правится на месте и читается после правки так же, как у Node.
 #[test]
-fn files_with_own_formatting_are_left_to_node() {
+fn files_with_own_formatting_are_edited_in_place() {
     let world = World::new();
     let long = format!("routes:\n  - id: screen-runs\n    nav:\n      title: {}\n", "очень длинное название пункта меню ".repeat(4).trim());
-    for text in ["# мои маршруты\nroutes:\n  - id: screen-runs\n    nav:\n      title: Мои\n", "routes:\n  - id: screen-runs\n    nav: { title: Мои }\n", "routes: []\n", "routes:\n  - id: \"screen-runs\"\n    nav:\n      title: Мои\n", "routes: [\n", long.as_str()] {
+    for (text, kept) in [
+        ("# мои маршруты\nroutes:\n  - id: screen-runs # прогоны\n    nav:\n      title: Мои\n", "# мои маршруты\nroutes:\n  - id: screen-runs # прогоны\n    nav:\n      title: Мои\n"),
+        ("routes:\n  - id: screen-runs\n    nav: { title: Мои }\n", "routes:\n  - id: screen-runs\n    nav: { title: Мои }\n"),
+        ("routes: []\n", "routes:\n"),
+        ("routes:\n  - id: \"screen-runs\"\n    nav:\n      title: Мои\n", "routes:\n  - id: \"screen-runs\"\n    nav:\n      title: Мои\n"),
+        (long.as_str(), long.as_str()),
+    ] {
         world.write("home/.burnex/routes.yml", text);
         let roots = world.roots(false);
-        let replies = [
-            routes_post(&roots, &json!({ "layer": "home", "route": { "id": "x", "path": "/x", "target": { "widget": "w" } } }).to_string()),
-            nav_post(&roots, &json!({ "layer": "home", "patch": { "routes": [{ "id": "screen-home", "title": "Дом" }] } }).to_string()),
-            nav_reset_post(&roots, "{\"layer\":\"home\"}"),
-        ];
-        for reply in replies {
-            assert_eq!(reply.unwrap_err().0, burnex_shellviews::NOT_PORTED, "{text}");
-        }
-        assert_eq!(world.read("home/.burnex/routes.yml").unwrap(), text);
+        routes_post(&roots, &json!({ "layer": "home", "route": { "id": "x", "path": "/x", "target": { "widget": "w" } } }).to_string()).unwrap();
+        nav_post(&roots, &json!({ "layer": "home", "patch": { "routes": [{ "id": "screen-home", "title": "Дом" }] } }).to_string()).unwrap();
+        let written = world.read("home/.burnex/routes.yml").unwrap();
+        assert!(written.starts_with(kept) && written.contains("- id: x\n") && written.contains("title: Дом\n"), "{written}");
+        nav_reset_post(&roots, "{\"layer\":\"home\"}").unwrap();
+        let reset = world.read("home/.burnex/routes.yml").unwrap();
+        assert!(!reset.contains("title") && reset.contains("- id: x\n"), "{reset}");
+        assert_eq!(reset.contains("# мои маршруты"), text.contains("# мои маршруты"));
     }
-    // Правка, после которой строка стала бы переноситься, тоже отдаётся Node.
-    fs_remove(&world, "home/.burnex/routes.yml");
-    let reply = nav_post(&world.roots(false), &json!({ "layer": "home", "patch": { "routes": [{ "id": "screen-home", "title": "очень длинное название пункта меню ".repeat(4) }] } }).to_string());
-    assert_eq!(reply.unwrap_err().0, burnex_shellviews::NOT_PORTED);
-    assert!(world.read("home/.burnex/routes.yml").is_none());
-}
-
-fn fs_remove(world: &World, rel: &str) {
-    std::fs::remove_file(world.root.join(rel)).unwrap();
+    // Негодный файл не переписывается.
+    world.write("home/.burnex/routes.yml", "routes: [\n");
+    let reply = nav_reset_post(&world.roots(false), "{\"layer\":\"home\"}").unwrap_err();
+    assert!(reply.0 == 400 && reply.1.contains("is not valid YAML, write cancelled"), "{reply:?}");
+    assert_eq!(world.read("home/.burnex/routes.yml").unwrap(), "routes: [\n");
 }
 
 /// Строки, которым печать YAML выбирает кавычки: текст файла после записи

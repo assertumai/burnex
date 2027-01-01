@@ -11,8 +11,8 @@ use burnex_document::paths::join;
 use serde_json::{Map, Value, json};
 
 use crate::doc::parse_yaml;
-use crate::screens::home_kernel;
-use crate::{NOT_PORTED, Reply, Roots, dashboards, routes};
+use crate::screens::{home_kernel, is_shipped_row};
+use crate::{Reply, Roots, dashboards, routes};
 
 const KIND_ORDER: [&str; 8] = ["pipelines", "steps", "scripts", "plugins", "widgets", "screens", "dashboards", "routes"];
 
@@ -135,7 +135,8 @@ fn package_conflicts(summaries: &[Value]) -> Vec<Value> {
                 }
             }
             owners.sort_by(|a, b| a.0.cmp(&b.0));
-            for (id, mut names) in owners.into_iter().filter(|(_, names)| names.len() > 1) {
+            // Имя строки поставки отказывает плагину в каждом пакете само по себе: это не спор двух пакетов.
+            for (id, mut names) in owners.into_iter().filter(|(id, names)| names.len() > 1 && !(*kind == "plugins" && is_shipped_row(id))) {
                 names.sort();
                 let message = format!("{kind} {id} приносят два пакета одного слоя — {} и {}", names[0], names[1]);
                 conflicts.push(json!({ "layer": layer, "kind": kind, "id": id, "packages": names, "message": message }));
@@ -191,17 +192,13 @@ pub fn package_index(roots: &Roots) -> PackageIndex {
 
 /// `GET /api/packages`: сводка пакетов, отказы их ресурсов и каталоги слоёв.
 ///
-/// Отказы плагинов пакетов видит только состав строк Node: дом, где пакет
-/// приносит плагин, отдаётся Node (`NOT_PORTED`).
+/// Отказы плагинов, которые исполняет движок, знает он: такой дом отдаётся ему (`home_kernel`).
 pub fn packages_get(roots: &Roots) -> Reply {
     let home = home_root(&roots.home).to_string_lossy().into_owned();
     let global_path = join(&[&home, "config.yml"]);
     let project = roots.project();
     let index = build_package_index(project.as_deref(), &global_path);
     let summaries = summarize(&index);
-    if summaries.iter().any(|summary| summary["contents"].get("plugins").is_some()) {
-        return Err((NOT_PORTED, "Отказы плагинов пакетов называет состав строк Node".to_string()));
-    }
     let plugins_error = home_kernel(roots)?;
 
     let conflicts = package_conflicts(&summaries);

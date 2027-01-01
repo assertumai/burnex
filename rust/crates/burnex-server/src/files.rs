@@ -13,10 +13,9 @@ fn text_reply(headers: [(&'static str, String); 3], text: String) -> Response {
 }
 
 /// Итог шага в офлайн-HTML или OpenSpec `design.md` — вложением для скачивания.
-/// Документ, который рендер Rust не берёт (не прошёл схему, HTML с диаграммами), ведёт Node.
 pub(crate) async fn design_render(State(app): Shared, uri: Uri, headers: HeaderMap) -> Response {
-    let node = |app: std::sync::Arc<crate::App>, uri: Uri, headers: HeaderMap| async move { forward(&app, Method::GET, uri, headers, Default::default()).await };
-    let (Some(place), Ok(Query(query))) = (app.place.clone(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else { return node(app, uri, headers).await };
+    let Some(place) = app.place.clone() else { return forward(&app, Method::GET, uri, headers, Default::default()).await };
+    let Ok(Query(query)) = Query::<Vec<(String, String)>>::try_from_uri(&uri) else { return node_fail(StatusCode::BAD_REQUEST, "Malformed query string") };
     let rendered = tokio::task::spawn_blocking(move || {
         let runs_root = schedule::runs_root(&place);
         burnex_views::design_output(&runs_root, &query).map(|found| {
@@ -34,7 +33,8 @@ pub(crate) async fn design_render(State(app): Shared, uri: Uri, headers: HeaderM
             let kind = if html { "text/html; charset=utf-8" } else { "text/markdown; charset=utf-8" };
             text_reply([("content-type", kind.to_string()), ("content-disposition", format!("attachment; filename=\"{filename}\"")), ("cache-control", "no-store".to_string())], text)
         }
-        _ => node(app, uri, headers).await,
+        Ok(Ok((_, None))) => node_fail(StatusCode::UNPROCESSABLE_ENTITY, "Документ не отрисовать: он не подходит под схему burnex:design-doc либо в поставке нет бандла Mermaid"),
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 

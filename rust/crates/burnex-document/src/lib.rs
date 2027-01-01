@@ -22,6 +22,7 @@ pub mod paths;
 pub mod schema;
 pub mod strategy;
 pub mod uses;
+pub mod yaml_edit;
 pub mod yaml_out;
 
 use serde_json::Value;

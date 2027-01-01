@@ -2,8 +2,7 @@
 //! показанных проектов, ближайшее срабатывание каждой и последний запуск по ней.
 //! Только чтение. Правила те же, что в `src/parts/ui/schedule.ts`.
 //!
-//! Проект с плагинами или с пайплайнами пакетов знает только движок на Node:
-//! тогда модель не строится, и запрос уходит ему.
+//! Проект с чужими плагинами знает только движок на Node: тогда модель не строится, и запрос уходит ему.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use burnex_document::config::merge::Source;
-use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_foreign_plugins, has_plugins, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, Resolved, has_foreign_plugins, resolve_config};
 use burnex_document::cron::{ScheduleEntry, check_schedule_entry, next_occurrence};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::load::read_yaml_document;
-use burnex_document::packages::{PackageLayer, active_packages, build_package_index};
 use burnex_journal::clock::iso;
 use burnex_journal::{RunPaths, list_runs};
+use burnex_project::pipelines::list_pipeline_entries;
 use serde_json::{Map, Value, json};
 
 /// Где сервер берёт пайплайны.
@@ -52,21 +51,6 @@ pub(crate) fn shown_projects(runs_root: &Path) -> Vec<(String, Option<String>)> 
     let mut keys: Vec<String> = fs::read_dir(runs_root).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok()).collect();
     keys.sort();
     keys.into_iter().map(|key| (index[&key]["path"].as_str().map(str::to_string), key)).map(|(path, key)| (key, path)).collect()
-}
-
-/// Файлы пайплайнов проекта: файл по умолчанию и каталог `pipelines` кабинета.
-fn pipeline_files(project: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let root = if !project.join("burnex.yml").exists() && project.join("stepcast.yml").exists() { project.join("stepcast.yml") } else { project.join("burnex.yml") };
-    if root.exists() {
-        files.push(root);
-    }
-    let mut named: Vec<PathBuf> = fs::read_dir(cabinet_dir(project).join("pipelines")).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "yml" || extension == "yaml")).collect();
-    named.sort();
-    files.extend(named);
-    let kind = regress::Regex::with_flags(r"^kind:\s*pipeline\s*$", "m").expect("постоянное выражение");
-    files.retain(|file| fs::read(file).is_ok_and(|bytes| kind.find(&String::from_utf8_lossy(&bytes).chars().take(4096).collect::<String>()).is_some()));
-    files
 }
 
 /// Входы для показа: обязательный вход без значения по умолчанию получает заглушку своего типа.
@@ -138,17 +122,18 @@ fn project_view(place: &Place, runs_root: &Path, key: &str, path: &str, now_ms: 
             return Some(view);
         }
     };
-    let index = build_package_index(Some(path), &resolved.global_path.to_string_lossy());
-    let package_pipelines = [PackageLayer::Project, PackageLayer::Home].into_iter().flat_map(|layer| active_packages(&index, layer)).any(|package| fs::read_dir(Path::new(&package.dir).join("pipelines")).is_ok_and(|mut entries| entries.next().is_some()));
-    if has_plugins(&resolved, project) || package_pipelines {
+    if has_foreign_plugins(&resolved, project) {
         return None;
     }
     let mut runs: Option<Vec<(String, Value, Option<String>)>> = None;
     let (mut pipelines, mut errors) = (Vec::new(), Vec::new());
-    for file in pipeline_files(project) {
-        let address = relative(project, &file);
-        let inputs = display_inputs(&file);
-        let expanded = expand_pipeline(&ExpandOptions { pipeline_path: &file.to_string_lossy(), config: &resolved.config, inputs: &inputs, engine_root: &place.engine_root.to_string_lossy(), home: &place.user_home.to_string_lossy(), project_root: None });
+    for entry in list_pipeline_entries(project, &place.burnex_home.join("config.yml")) {
+        let file = Path::new(&entry.path);
+        // Пайплайн пакета работает с проектом, в котором его показывают.
+        let project_root = entry.address.as_ref().map(|_| path);
+        let address = entry.address.clone().unwrap_or_else(|| relative(project, file));
+        let inputs = display_inputs(file);
+        let expanded = expand_pipeline(&ExpandOptions { pipeline_path: &entry.path, config: &resolved.config, inputs: &inputs, engine_root: &place.engine_root.to_string_lossy(), home: &place.user_home.to_string_lossy(), project_root });
         let pipeline = match expanded {
             Ok(expanded) => expanded.pipeline,
             Err(fault) => {

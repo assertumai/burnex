@@ -2,22 +2,22 @@
 //! effort по умолчанию, профили, бэкенды с уровнями моделей — и запись выбора
 //! в файл пользователя. Правила те же, что в `src/parts/ui/settings.ts`.
 //!
-//! `None` — случай, который знает только движок на Node: дом с плагинами помимо
-//! бэкендов поставки, конфигурация, которая не разрешилась, правка, не
-//! прошедшая разбор, файл настроек не в каноническом виде.
+//! `None` — настройки не читаются: конфигурация дома не разрешилась (причину даёт `home_fault`)
+//! либо в ней чужие плагины, которые исполняет только движок на Node.
 
 use std::cmp::Ordering;
 use std::fs;
+use std::sync::LazyLock;
 
 use burnex_base::Fault;
-use burnex_base::units::js_trim;
 use burnex_document::config::merge::{Source, describe_source, unflatten};
 use burnex_document::config::resolve::{ProjectFile, ResolveOptions, Resolved, has_foreign_plugins, resolve_config};
 use burnex_document::config::typed::{DEFAULT_PROFILE, SHIPPED, ShippedBackend, check_profile_name};
+use burnex_document::schema::{Kind, first_failure, normalized, schema_of};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use crate::edit::{Document, Stop, read_document, write_document};
+use crate::edit::{Document, Stop, misplaced, read_document, write_document};
 use crate::{Place, Refusal};
 
 /// Встроенные уровни моделей, в порядке показа.
@@ -173,9 +173,28 @@ pub(crate) fn is_slug(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_lowercase()) && name.chars().all(|unit| unit.is_ascii_lowercase() || unit.is_ascii_digit() || unit == '-' || unit == '_')
 }
 
-/// Непустая строка без пробелов по краям — как её принимает схема правки.
-pub(crate) fn trimmed(value: &Value) -> Option<String> {
-    Some(js_trim(value.as_str()?).to_string()).filter(|text| !text.is_empty())
+/// Непустая строка; пробелы по краям обрезает разбор.
+pub(crate) fn name_schema() -> Value {
+    json!({ "type": "string", "x-trim": true, "minLength": 1, "pattern": r"\S" })
+}
+
+pub(crate) fn tier_schema() -> Value {
+    json!({ "type": "string", "pattern": SLUG, "x-messages": { SLUG: "model tier must start with a lowercase letter and contain only lowercase letters, digits, hyphens, and underscores" } })
+}
+
+const SLUG: &str = "^[a-z][a-z0-9_-]*$";
+
+/// Значение, которое можно сбросить записью `null`.
+pub(crate) fn nullable(schema: Value) -> Value {
+    json!({ "anyOf": [schema, { "type": "null" }] })
+}
+
+/// Тело правки, разобранное схемой; `what` начинает текст отказа.
+pub(crate) fn parsed(schema: &Value, input: &Value, what: &str) -> Result<Value, Refusal> {
+    match first_failure(schema, input) {
+        Some(failure) => Err(Refusal::bad(format!("{what} {}: {}", failure.at.unwrap_or_default(), failure.message))),
+        None => Ok(normalized(schema, input)),
+    }
 }
 
 /// Поле правки: отсутствует, сброс (`null`) либо значение.
@@ -186,17 +205,12 @@ pub(crate) enum Change {
     Set(String),
 }
 
-/// Поле, которое можно задать или сбросить; негодное значение — `None`.
-pub(crate) fn change(fields: &Map<String, Value>, key: &str, read: impl Fn(&Value) -> Option<String>) -> Option<Change> {
+/// Поле разобранной правки, которое можно задать или сбросить.
+pub(crate) fn change(fields: &Value, key: &str) -> Change {
     match fields.get(key) {
-        None => Some(Change::Keep),
-        Some(Value::Null) => Some(Change::Clear),
-        Some(value) => read(value).map(Change::Set),
+        None => Change::Keep,
+        Some(value) => value.as_str().map_or(Change::Clear, |text| Change::Set(text.to_string())),
     }
-}
-
-fn only(fields: &Map<String, Value>, known: &[&str]) -> Option<()> {
-    fields.keys().all(|key| known.contains(&key.as_str())).then_some(())
 }
 
 struct TierPatch {
@@ -224,83 +238,73 @@ struct Patch {
     connect: Vec<String>,
 }
 
-/// Правка в форме схемы; `None` — правка её не проходит (ответ с причиной даёт Node).
-fn parse_patch(input: &Value) -> Option<Patch> {
-    let fields = input.as_object()?;
-    only(fields, &["agent", "model", "effort", "backends", "removeModelTiers", "profiles", "connect", "connectCodex"])?;
-    let agent = match fields.get("agent") {
-        None => None,
-        Some(value) => Some(trimmed(value)?),
-    };
-    // Модель по умолчанию: пустая строка — тоже сброс.
-    let model = match change(fields, "model", |value| value.as_str().map(|text| js_trim(text).to_string()))? {
-        Change::Set(text) if text.is_empty() => Change::Clear,
-        other => other,
-    };
-    let effort = change(fields, "effort", trimmed)?;
-    let mut backends = Vec::new();
-    for (name, backend) in fields.get("backends").map(Value::as_object).unwrap_or(Some(&Map::new()))? {
-        let backend = backend.as_object()?;
-        only(backend, &["defaultModel", "modelTiers"])?;
-        let mut tiers = Vec::new();
-        for (tier, selection) in backend.get("modelTiers").map(Value::as_object).unwrap_or(Some(&Map::new()))? {
-            let selection = selection.as_object().filter(|_| is_slug(tier))?;
-            only(selection, &["model", "effort"])?;
-            let model = match selection.get("model")? {
-                Value::Null => None,
-                value => Some(trimmed(value)?),
-            };
-            let effort = match change(selection, "effort", trimmed)? {
-                Change::Set(effort) => Some(effort),
-                _ => None,
-            };
-            tiers.push(TierPatch { tier: tier.clone(), model, effort });
-        }
-        backends.push(BackendPatch { name: name.clone(), default_model: change(backend, "defaultModel", trimmed)?, tiers });
-    }
-    let words = |key: &str, read: &dyn Fn(&Value) -> Option<String>| -> Option<Vec<String>> { fields.get(key).map(Value::as_array).unwrap_or(Some(&Vec::new()))?.iter().map(read).collect() };
-    let remove_tiers = words("removeModelTiers", &|value| value.as_str().filter(|tier| is_slug(tier)).map(str::to_string))?;
-    let mut connect = words("connect", &trimmed)?;
-    match fields.get("connectCodex") {
-        None => {}
-        Some(Value::Bool(true)) => connect.push("codex".to_string()),
-        Some(_) => return None,
-    }
-    let mut profiles = Vec::new();
-    for (name, profile) in fields.get("profiles").map(Value::as_object).unwrap_or(Some(&Map::new()))? {
-        if !is_slug(name) {
-            return None;
-        }
-        if profile.is_null() {
-            profiles.push((name.clone(), None));
-            continue;
-        }
-        // Контекст профиля разбирает схема записей контекста: такую правку ведёт Node.
-        let declared = profile.as_object()?;
-        only(declared, &["backend", "model", "model_tier", "effort"])?;
-        if declared.contains_key("model") && declared.contains_key("model_tier") {
-            return None;
-        }
-        let mut clean = Map::new();
-        clean.insert("backend".into(), json!(trimmed(declared.get("backend")?)?));
-        for key in ["model", "model_tier", "effort"] {
-            if let Some(value) = declared.get(key) {
-                let text = if key == "model_tier" { value.as_str().filter(|tier| is_slug(tier)).map(str::to_string) } else { trimmed(value) };
-                clean.insert(key.into(), json!(text?));
-            }
-        }
-        profiles.push((name.clone(), Some(Value::Object(clean))));
-    }
-    Some(Patch { agent, model, effort, backends, remove_tiers, profiles, connect })
-}
+static PATCH: LazyLock<Value> = LazyLock::new(|| {
+    let context = &schema_of(Kind::Config)["properties"]["agents"]["additionalProperties"]["properties"]["context"];
+    let profile = json!({
+        "type": "object",
+        "properties": { "backend": name_schema(), "model": name_schema(), "model_tier": tier_schema(), "effort": name_schema(), "context": context },
+        "required": ["backend"],
+        "additionalProperties": false,
+    });
+    let tier = json!({ "type": "object", "properties": { "model": nullable(name_schema()), "effort": nullable(name_schema()) }, "required": ["model"], "additionalProperties": false });
+    let backend = json!({
+        "type": "object",
+        "properties": { "defaultModel": nullable(name_schema()), "modelTiers": { "type": "object", "propertyNames": tier_schema(), "additionalProperties": tier } },
+        "additionalProperties": false,
+    });
+    let profile_name = json!({ "type": "string", "pattern": SLUG, "x-messages": { SLUG: "имя профиля должно начинаться со строчной буквы и состоять из строчных букв, цифр, дефиса и подчёркивания" } });
+    json!({
+        "type": "object",
+        "properties": {
+            "agent": name_schema(),
+            "model": nullable(json!({ "type": "string", "x-trim": true })),
+            "effort": nullable(name_schema()),
+            "backends": { "type": "object", "additionalProperties": backend },
+            "removeModelTiers": { "type": "array", "items": tier_schema() },
+            "profiles": { "type": "object", "propertyNames": profile_name, "additionalProperties": nullable(profile) },
+            "connect": { "type": "array", "items": name_schema() },
+            "connectCodex": { "const": true },
+        },
+        "additionalProperties": false,
+    })
+});
 
-/// Перевести итог правки файла в ответ экрана.
-pub(crate) fn settle<T>(outcome: Result<T, Stop>) -> Option<Result<T, Refusal>> {
-    match outcome {
-        Ok(done) => Some(Ok(done)),
-        Err(Stop::Foreign) => None,
-        Err(Stop::Failed(message)) => Some(Err(Refusal::internal(message))),
+fn parse_patch(input: &Value) -> Result<Patch, Refusal> {
+    const WHAT: &str = "Invalid settings patch";
+    let fields = parsed(&PATCH, input, WHAT)?;
+    let entries = |value: Option<&Value>| value.and_then(Value::as_object).cloned().unwrap_or_default();
+    let words = |key: &str| fields[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let set = |value: &Value| value.as_str().map(str::to_string);
+    let backends = entries(fields.get("backends"))
+        .into_iter()
+        .map(|(name, backend)| BackendPatch {
+            name,
+            default_model: change(&backend, "defaultModel"),
+            tiers: entries(backend.get("modelTiers")).into_iter().map(|(tier, selection)| TierPatch { tier, model: set(&selection["model"]), effort: set(&selection["effort"]) }).collect(),
+        })
+        .collect();
+    let mut profiles = Vec::new();
+    for (name, profile) in entries(fields.get("profiles")) {
+        if profile.get("model").is_some() && profile.get("model_tier").is_some() {
+            return Err(Refusal::bad(format!("{WHAT} profiles.{name}: профиль называет и model, и model_tier: оставьте одно из двух")));
+        }
+        profiles.push((name, Some(profile).filter(|profile| !profile.is_null())));
     }
+    let mut connect = words("connect");
+    connect.extend(fields.get("connectCodex").map(|_| "codex".to_string()));
+    Ok(Patch {
+        agent: set(&fields["agent"]),
+        // Модель по умолчанию: пустая строка — тоже сброс.
+        model: match change(&fields, "model") {
+            Change::Set(text) if text.is_empty() => Change::Clear,
+            other => other,
+        },
+        effort: change(&fields, "effort"),
+        backends,
+        remove_tiers: words("removeModelTiers"),
+        profiles,
+        connect,
+    })
 }
 
 fn apply(document: &mut Document, patch: &Patch, specifiers: &[String], known: &[String]) -> Result<(), Stop> {
@@ -308,7 +312,7 @@ fn apply(document: &mut Document, patch: &Patch, specifiers: &[String], known: &
         let mut plugins = match document.get_in(&["plugins"]) {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(plugins)) => plugins.clone(),
-            Some(_) => return Err(Stop::Foreign),
+            Some(_) => return Err(misplaced("plugins")),
         };
         if !plugins.iter().any(|plugin| plugin == specifier.as_str()) {
             plugins.push(json!(specifier));
@@ -364,9 +368,12 @@ fn apply(document: &mut Document, patch: &Patch, specifiers: &[String], known: &
 }
 
 /// Записать правку настроек в файл пользователя и вернуть настройки после неё.
-/// `None` — правку ведёт Node.
+/// `None` — настройки не читаются, как у `read_settings`.
 pub fn write_settings(place: &Place, input: &Value) -> Option<Result<Value, Refusal>> {
-    let patch = parse_patch(input)?;
+    let patch = match parse_patch(input) {
+        Ok(patch) => patch,
+        Err(refusal) => return Some(Err(refusal)),
+    };
     let current = read_settings(place)?;
     let backends = current["backends"].as_array()?;
     let known = |name: &str| backends.iter().find(|backend| backend["name"] == name);
@@ -424,9 +431,9 @@ pub fn write_settings(place: &Place, input: &Value) -> Option<Result<Value, Refu
         apply(&mut document, &patch, &unique, &names)?;
         write_document(&file, &document)
     });
-    match settle(edited)? {
+    match edited {
         Ok(()) => read_settings(place).map(Ok),
-        Err(refusal) => Some(Err(refusal)),
+        Err(stop) => Some(Err(stop.into())),
     }
 }
 

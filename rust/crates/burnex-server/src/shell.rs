@@ -10,6 +10,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use burnex_backlog::lock::LockWait;
+use burnex_document::config::resolve::Resolved;
 use burnex_document::strategy::StrategyKind;
 use burnex_shellviews::{NOT_PORTED, Roots};
 use serde_json::{Value, json};
@@ -63,6 +64,17 @@ fn home_refusal(call: &Call) -> (u16, Value) {
     burnex_project::settings::home_fault(&call.project()).map_or(NODE, refused)
 }
 
+/// Конфигурация каталога сервера. Ошибку в проекте называет его карточка: остальным хватает настроек дома.
+fn daemon_config(call: &Call) -> Result<Resolved, (u16, Value)> {
+    call.place.resolve(&call.cwd).or_else(|_| call.place.resolve(&call.place.user_home)).map_err(|fault| (500, json!({ "error": fault.message })))
+}
+
+/// Экран пайплайнов. Проект с чужими плагинами знает только Node.
+fn pipelines(call: &Call) -> Answer {
+    let daemon = daemon_config(call)?;
+    burnex_project::pipelines::build_pipelines(&call.project(), &call.runs_root, Some(&daemon.config), &call.now()).ok_or(NODE)
+}
+
 /// Экран прогонов: отказ несёт тело, которое знает маршрут.
 fn view(call: &Call, reply: burnex_views::Reply) -> Answer {
     reply.map_err(|(status, message)| (status, burnex_views::error_body(&call.path, &message)))
@@ -81,17 +93,17 @@ fn strategies_get(call: &Call, kind: StrategyKind) -> Answer {
     let project = call.roots.project_root.as_deref();
     let mut views = Vec::new();
     if let Some(root) = project.map(|root| root.to_string_lossy().into_owned()) {
-        let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
+        let daemon = daemon_config(call)?;
         let key = burnex_project::projects::shown_projects(&call.runs_root).into_iter().find(|(_, path)| path.as_deref() == Some(root.as_str())).map(|(key, _)| key).unwrap_or_default();
         let (pipelines, _) = burnex_project::pipelines::project_pipelines(&call.project(), &key, &root, &daemon.config).ok_or(NODE)?;
         views = pipelines.into_iter().map(|pipeline| pipeline.view).collect();
     }
-    burnex_project::strategies::read_strategies(kind, &call.project(), project, &views, &call.now()).ok_or(NODE)
+    burnex_project::strategies::read_strategies(kind, &call.project(), project, &views, &call.now()).ok_or_else(|| home_refusal(call))
 }
 
 fn strategies_put(call: &Call, kind: StrategyKind) -> Answer {
     let body = json_body(&call.body)?;
-    burnex_project::strategies::save_strategy(kind, &call.project(), call.roots.project_root.as_deref(), &body).ok_or(NODE)?
+    burnex_project::strategies::save_strategy(kind, &call.project(), call.roots.project_root.as_deref(), &body).ok_or_else(|| home_refusal(call))?
 }
 
 fn strategies_delete(call: &Call, kind: StrategyKind) -> Answer {
@@ -124,7 +136,7 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
             let reply = burnex_backlog::ui::add_column(&call.runs_root, &call.body);
             coded(reply.status, reply.body)
         },
-        ("GET", "/api/proposals") => |call| burnex_knowledge::ui::proposals_get(&call.runs_root, &call.place.user_home, &call.place.burnex_home).map_err(|_| NODE),
+        ("GET", "/api/proposals") => |call| burnex_knowledge::ui::proposals_get(&call.runs_root, &call.place.user_home, &call.place.burnex_home).map_err(|error| (500, json!({ "error": error.to_string() }))),
         ("POST", "/api/proposals") => |call| {
             let (status, reply) = burnex_knowledge::ui::proposals_post(&call.runs_root, &call.body);
             coded(status, reply)
@@ -134,22 +146,15 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
         ("DELETE", "/api/projects") => |call| burnex_project::projects::change_projects(&call.runs_root, "DELETE", &call.body, &call.now()).map_err(refused),
         ("GET", "/api/settings") => |call| burnex_project::settings::read_settings(&call.project()).ok_or_else(|| home_refusal(call)),
         ("PUT", "/api/settings") => |call| {
-            let input: Value = serde_json::from_str(&call.body).map_err(|_| NODE)?;
-            burnex_project::settings::write_settings(&call.project(), &input).ok_or(NODE)?.map_err(refused)
+            let input = json_body(&call.body)?;
+            burnex_project::settings::write_settings(&call.project(), &input).ok_or_else(|| home_refusal(call))?.map_err(refused)
         },
-        ("GET", "/api/pipelines") => |call| {
-            let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
-            burnex_project::pipelines::build_pipelines(&call.project(), &call.runs_root, Some(&daemon.config), &call.now()).ok_or(NODE)
-        },
+        ("GET", "/api/pipelines") => pipelines,
         ("PUT", "/api/pipelines/agents") => |call| {
-            let input: Value = json_body(&call.body)?;
-            let pipelines = |call: &Call| {
-                let daemon = call.place.resolve(&call.cwd).map_err(|_| NODE)?;
-                burnex_project::pipelines::build_pipelines(&call.project(), &call.runs_root, Some(&daemon.config), &call.now()).ok_or(NODE)
-            };
+            let input = json_body(&call.body)?;
             // Ответ — экран пайплайнов: если его строит только Node, он же ведёт и запись.
             pipelines(call)?;
-            burnex_project::pipeline_agents::write_pipeline_agent(&call.project(), &input).ok_or(NODE)?.map_err(refused)?;
+            burnex_project::pipeline_agents::write_pipeline_agent(&call.project(), &input).ok_or_else(|| home_refusal(call))?.map_err(refused)?;
             pipelines(call)
         },
         ("GET", "/api/review-strategies") => |call| strategies_get(call, StrategyKind::Review),
@@ -201,8 +206,10 @@ pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers
     if method != Method::GET && !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
-    let (Ok(cwd), Ok(Query(query))) = (std::env::current_dir(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
-        return forward(&app, method, uri, headers, body).await;
+    let Ok(Query(query)) = Query::<Vec<(String, String)>>::try_from_uri(&uri) else { return node_fail(StatusCode::BAD_REQUEST, "Malformed query string") };
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     };
     let call = Call {
         roots: Roots { home: place.user_home.clone(), project_root: app.kernel.paths.project.clone(), engine_root: place.engine_root.clone() },
@@ -218,6 +225,7 @@ pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers
     match tokio::task::spawn_blocking(move || model(&call)).await {
         Ok(Ok(view)) => node_json(StatusCode::OK, &view),
         Ok(Err((status, refusal))) if status != NOT_PORTED => node_json(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), &refusal),
-        _ => forward(&app, method, uri, headers, body).await,
+        Ok(Err(_)) => forward(&app, method, uri, headers, body).await,
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
