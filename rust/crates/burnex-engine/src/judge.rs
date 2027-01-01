@@ -204,7 +204,7 @@ impl Engine<'_> {
         // Свежий разговор без продолжения: судья не попадает в сессию шага. Идентификатор заводится только там, где его принимает бэкенд.
         let session = (!caps.backend_ids).then(uuid);
         let scratch = trial.run.job_dir.join("scratch");
-        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None, project: self.project_root };
+        let invocation = Invocation { prompt: &prompt, model, effort: None, session: session.as_deref(), resume: false, fork: None, permissions: None, scratch: &scratch, schema: (!text_mode).then_some(schema.as_path()), mcp: None, project: self.project_root };
         let launch = backend::launch(name, config, &invocation)?;
         let dir = trial.dir.join(format!("judge-{call}"));
         make_dir(&dir)?;

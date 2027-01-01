@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use burnex_document::lint::tree_key;
-use burnex_document::model::{Participant, Predicate, Step, StepBody};
+use burnex_document::model::{ImplementerRef, Job, Participant, Predicate, Step, StepBody};
 use burnex_document::strategy::describe_strategy_unresolved;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -370,7 +370,9 @@ impl Engine<'_> {
     /// Текстовый выход шага имплементатора — свежему защитнику: итоговый текст последней попытки
     /// из её вывода, разобранного бэкендом агента, а без него — структурированный выход.
     fn implementer_text(&self, job: &str, step: &str, record: &Value) -> Option<String> {
-        let dir = find_step_dir(&self.job_dir(job), step)?;
+        // Перенесённый шаг читается из каталога исходного прогона.
+        let source = self.resume.filter(|_| record.get("reused_from").is_some()).map(|plan| plan.source_dir.join("jobs").join(job));
+        let dir = find_step_dir(&source.unwrap_or_else(|| self.job_dir(job)), step)?;
         let attempt = record["attempts"].as_array().map_or(0, Vec::len);
         let stdout = dir.join(if attempt <= 1 { "stdout.log".to_string() } else { format!("stdout.{attempt}.log") });
         let declared = self.job(job)?.steps.iter().find(|candidate| candidate.common.id == step)?;
@@ -392,8 +394,9 @@ impl Engine<'_> {
     }
 
     /// Выбор защитника режима `defend`. Первое подходящее: сама сессия имплементатора (`resume`),
-    /// иначе свежий агент `defender` стратегии с причиной. Форк сессии исполнитель не ведёт.
-    fn choose_defender(&self, place: &Place, fresh: &Participant, implementer: Option<&burnex_document::model::ImplementerRef>) -> Result<(DefenderChoice, Option<String>)> {
+    /// один её форк на шаг, когда она принадлежит исходному прогону или её может продолжить кто-то ещё,
+    /// иначе свежий агент `defender` стратегии с причиной. Второе — его диалог: сессия и форк ли это.
+    fn choose_defender(&self, place: &Place, fresh: &Participant, implementer: Option<&ImplementerRef>) -> (DefenderChoice, Option<(String, bool)>) {
         let job = place.run.job;
         let participant = Participant { id: DEFENDER.to_string(), ..fresh.clone() };
         let named = implementer.map(|named| format!("{}.{}", named.job, named.step));
@@ -407,7 +410,7 @@ impl Engine<'_> {
                 record["model"] = json!(model);
             }
             record["reason"] = json!(reason);
-            Ok((DefenderChoice { record, participant: participant.clone(), implementer_text: report }, None))
+            (DefenderChoice { record, participant: participant.clone(), implementer_text: report }, None)
         };
         let (Some(implementer), Some(named)) = (implementer, &named) else { return fresh_choice("no_implementer", None) };
         let record = self.state().records.get(&implementer.job).and_then(|record| record["steps"].as_array()).and_then(|steps| steps.iter().find(|candidate| candidate["id"] == implementer.step.as_str())).cloned();
@@ -423,20 +426,40 @@ impl Engine<'_> {
             return fresh_choice("no_schema", report);
         }
         // Сессию исходного прогона либо ту, что может продолжить кто-то ещё, движок форкает.
-        if record.as_ref().is_some_and(|record| record.get("reused_from").is_some()) {
-            if matches!(agent.as_str(), "claude" | "codex") {
-                bail!("защитник режима defend — форк сессии имплементатора {named} из исходного прогона: исполнитель на Rust форк не ведёт");
-            }
+        let reason = if record.as_ref().is_some_and(|record| record.get("reused_from").is_some()) {
+            Some("reused")
+        } else {
+            (!self.continuable_in_place(implementer, job, &place.step.common.id)).then_some("shared")
+        };
+        if reason.is_some() && !caps.forks {
             return fresh_choice("no_fork", report);
         }
-        let mut record = json!({ "kind": "defender", "implementer": named, "agent": agent });
-        if let Some(model) = model {
-            record["model"] = json!(model);
+        // Форк сообщает цену вместе с исходной сессией; цену перенесённой знает только её запись.
+        if let Some(cost) = record.as_ref().and_then(|record| record["attempts"].as_array()?.last()?["usage"]["session_cost_usd"].as_f64()) {
+            self.note_session_cost(session, cost);
         }
-        record["mode"] = json!("resume");
+        let mut choice = json!({ "kind": "defender", "implementer": named, "agent": agent });
+        if let Some(model) = model {
+            choice["model"] = json!(model);
+        }
+        choice["mode"] = json!(if reason.is_some() { "fork" } else { "resume" });
+        if let Some(reason) = reason {
+            choice["reason"] = json!(reason);
+        }
         // Агент, модель и effort — имплементатора.
         let participant = Participant { id: DEFENDER.to_string(), agent: agent.clone(), model: model.clone(), effort: effort.clone(), ..Participant::default() };
-        Ok((DefenderChoice { record, participant, implementer_text: None }, Some(session.to_string())))
+        (DefenderChoice { record: choice, participant, implementer_text: None }, Some((session.to_string(), reason.is_some())))
+    }
+
+    /// Можно ли продолжить сессию имплементатора на месте: шаги одной работы идут по очереди, а законченную
+    /// работу без `session_group` продолжить некому, если на того же имплементатора не ссылается другой шаг review.
+    /// Правило статическое: захват «кто первый» дал бы прогону случайную раскладку диалогов.
+    fn continuable_in_place(&self, implementer: &ImplementerRef, job: &Job, step: &str) -> bool {
+        let named_by_other = || {
+            let steps = self.pipeline.jobs.iter().flat_map(|other| other.steps.iter().map(move |candidate| (other, candidate)));
+            steps.filter(|(other, candidate)| !(other.id == job.id && candidate.common.id == step)).any(|(_, candidate)| matches!(&candidate.body, StepBody::Review { implementer: Some(named), .. } if named == implementer))
+        };
+        implementer.job == job.id || self.job(&implementer.job).is_none_or(|other| other.session_group.is_none()) && !named_by_other()
     }
 
     /// Исполнить шаг `review`. Исход шага — исход агрегатора: его выход, попытки и результаты проверок.
@@ -472,12 +495,13 @@ impl Engine<'_> {
         }
 
         let prompt = if mode == "defend" {
-            let (choice, resume) = self.choose_defender(place, defender.as_ref().unwrap_or(aggregator), implementer.as_ref())?;
-            // У `resume` псевдоним защитника засевается сессией имплементатора: ходы продолжают её саму, а контекст она уже получила.
+            let (choice, dialog) = self.choose_defender(place, defender.as_ref().unwrap_or(aggregator), implementer.as_ref());
+            // У `resume` псевдоним защитника засевается сессией имплементатора: ходы продолжают её саму,
+            // у `fork` — её форк; контекст в ней уже есть.
             let alias = crate::agent::session_alias(place.run, &choice.participant.agent, &participant_session(step, DEFENDER));
             self.forget_session(&alias);
-            if let Some(session) = &resume {
-                self.seed_session(&alias, session);
+            if let Some((session, fork)) = &dialog {
+                self.seed_session(place.run, &alias, session, *fork);
             }
             let review = Review { panel: &panel, prompt, aggregator, reviewers, choice: Some(&choice) };
             match review.defend(&findings, rounds.map_or(DEFAULT_DEFEND_ROUNDS, |rounds| rounds.0 as u32))? {

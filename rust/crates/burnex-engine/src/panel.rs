@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use burnex_base::units::Num;
-use burnex_document::model::{Attempts, EscalationStep, Job, Participant, Permissions, Pipeline, Predicate, Step, StepBody};
+use burnex_document::model::{Attempts, EscalationStep, Participant, Permissions, Predicate, Step, StepBody};
 use burnex_journal::atomic_write;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -265,6 +265,9 @@ impl Panel<'_, '_> {
             record["focus"] = json!(focus);
         }
         record["session"] = json!(session);
+        if let Some(source) = engine.fork_source(&crate::agent::session_alias(self.place.run, agent, session)) {
+            record["fork_from"] = json!(source);
+        }
         if let Some((_, id)) = done.extra.iter().find(|(key, _)| *key == "session") {
             record["session_id"] = id.clone();
         }
@@ -578,22 +581,11 @@ pub(crate) fn members(step: &Step) -> Vec<(&str, &Participant)> {
 
 /// Чего исполнитель не умеет в шаге `review` или `discuss`: участник — вызов агента, и к нему
 /// те же требования, что к шагу агента.
-pub(crate) fn unsupported(pipeline: &Pipeline, job: &Job, step: &Step) -> Option<String> {
+pub(crate) fn unsupported(step: &Step) -> Option<String> {
     for (id, who) in members(step) {
         let at = |what: String| Some(format!("{what} (участник {id})"));
         if who.profile_context.as_deref().and_then(|entries| crate::uncollectable(entries, false)).is_some() {
             return at("запись знания или шаблон со скобками в контексте профиля".to_string());
-        }
-    }
-    // Защитником режима `defend` может стать форк сессии имплементатора: его исполнитель не ведёт.
-    if let StepBody::Review { mode, implementer: Some(implementer), .. } = &step.body
-        && mode == "defend"
-        && implementer.job != job.id
-    {
-        let shared = pipeline.jobs.iter().find(|other| other.id == implementer.job).is_some_and(|other| other.session_group.is_some())
-            || pipeline.jobs.iter().any(|other| other.steps.iter().any(|candidate| !(other.id == job.id && candidate.common.id == step.common.id) && matches!(&candidate.body, StepBody::Review { implementer: Some(named), .. } if named == implementer)));
-        if shared {
-            return Some("защитник режима defend — форк сессии имплементатора (её может продолжить другой шаг)".to_string());
         }
     }
     None

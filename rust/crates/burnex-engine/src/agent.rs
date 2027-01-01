@@ -28,6 +28,8 @@ const READING_TOOLS: &[&str] = &["Read", "Grep", "Glob", "NotebookRead"];
 #[derive(Default)]
 pub(crate) struct Sessions {
     started: HashMap<String, String>,
+    /// Чужие диалоги, форком которых псевдоним начинает свой: исходный диалог при этом не меняется.
+    forks: HashMap<String, String>,
     costs: HashMap<String, f64>,
     /// Счётчики токенов диалога на конец его прошлого вызова — у бэкенда с итогом по ходу или диалогу.
     tokens: HashMap<String, [f64; 4]>,
@@ -372,20 +374,14 @@ impl Engine<'_> {
     pub(crate) fn continue_session(&self, run: &crate::job::JobRun, step: &str, (agent, session): (&str, &str), previous: &Value, source: &str) -> Result<()> {
         let id = previous["session"].as_str().unwrap_or_default();
         let alias = session_alias(run, agent, session);
-        {
-            let mut state = self.state();
-            state.sessions.started.insert(alias.clone(), id.to_string());
-            state.context_sent.insert(job_mark(run, &alias));
-            state.context_sent.insert(alias);
-            state.interrupted.insert(format!("{}/{step}", run.job.id));
-        }
+        self.seed_session(run, &alias, id, false);
+        self.state().interrupted.insert(format!("{}/{step}", run.job.id));
         self.event(json!({ "kind": "session.continued", "job": run.job.id, "step": step, "session": id, "source": source }))?;
         let Some(usage) = previous["attempts"].as_array().and_then(|attempts| attempts.last()?.get("usage")) else { return Ok(()) };
         let weight = self.config.backends.get(usage["backend"].as_str().unwrap_or_default()).map_or(1.0, |config| config.cache_read_weight.0);
-        let mut state = self.state();
-        state.usage.carry(&run.job.id, step, usage, weight);
+        self.state().usage.carry(&run.job.id, step, usage, weight);
         if let Some(cost) = usage["session_cost_usd"].as_f64() {
-            state.sessions.costs.insert(id.to_string(), cost);
+            self.note_session_cost(id, cost);
         }
         Ok(())
     }
@@ -394,15 +390,29 @@ impl Engine<'_> {
     pub(crate) fn forget_session(&self, alias: &str) {
         let mut state = self.state();
         state.sessions.started.remove(alias);
+        state.sessions.forks.remove(alias);
         let profile = format!("{alias}\0");
         state.context_sent.retain(|sent| sent != alias && !sent.starts_with(&profile));
     }
 
-    /// Посадить под псевдоним готовый диалог: вызовы псевдонима продолжат его, контекст он уже получил.
-    pub(crate) fn seed_session(&self, alias: &str, id: &str) {
+    /// Посадить под псевдоним готовый диалог: вызовы псевдонима продолжат его либо начнут его форком
+    /// (`fork`). Контекст в нём уже есть.
+    pub(crate) fn seed_session(&self, run: &crate::job::JobRun, alias: &str, id: &str, fork: bool) {
         let mut state = self.state();
-        state.sessions.started.insert(alias.to_string(), id.to_string());
+        let sessions = &mut state.sessions;
+        if fork { &mut sessions.forks } else { &mut sessions.started }.insert(alias.to_string(), id.to_string());
+        state.context_sent.insert(job_mark(run, alias));
         state.context_sent.insert(alias.to_string());
+    }
+
+    /// Диалог, форком которого начинается диалог псевдонима.
+    pub(crate) fn fork_source(&self, alias: &str) -> Option<String> {
+        self.state().sessions.forks.get(alias).cloned()
+    }
+
+    /// Отметить цену диалога, если этот прогон её ещё не знает: её сообщил исходный прогон.
+    pub(crate) fn note_session_cost(&self, id: &str, usd: f64) {
+        self.state().sessions.costs.entry(id.to_string()).or_insert(usd);
     }
 
     /// Попытки шага агента.
@@ -478,6 +488,8 @@ impl Engine<'_> {
                 (Some(id), resume)
             };
             let resume = caps.sessions && resume;
+            // Форк — только у начала диалога: следующие вызовы продолжают уже сам форк.
+            let fork = self.fork_source(&alias).filter(|_| caps.forks && !resume);
             session_id = id.clone().or(session_id);
             let resolved_model = plan_model.or(model.as_deref());
 
@@ -533,7 +545,7 @@ impl Engine<'_> {
                 Some(schema) => format!("{text}\n\n{}", schema_section(schema)),
                 None => text,
             };
-            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref(), project: self.project_root };
+            let invocation = Invocation { prompt: &text, model: resolved_model, effort: effort.as_deref().filter(|_| caps.effort), session: id.as_deref(), resume, fork: fork.as_deref(), permissions: permissions.as_deref(), scratch: &scratch, schema: native_schema, mcp: mcp.as_deref(), project: self.project_root };
             let launch = backend::launch(agent, config, &invocation)?;
             let suffix = if number == 1 { String::new() } else { format!(".{number}") };
             let prompt_file = step_dir.join(format!("prompt{suffix}.txt"));
@@ -553,8 +565,8 @@ impl Engine<'_> {
             let started_at = iso(now_ms());
             let clock = Instant::now();
             let mut stream = Stream { usage: Usage { backend: agent.clone(), model: resolved_model.map(str::to_string), ..Usage::default() }, ..Stream::default() };
-            // Цена вызова — прирост цены сессии: продолженная сессия сообщает сумму с начала.
-            let cost_before = if resume { id.as_ref().and_then(|id| self.state().sessions.costs.get(id).copied()) } else { Some(0.0) };
+            // Цена вызова — прирост цены сессии: продолженная сессия сообщает сумму с начала, форк — вместе с исходной.
+            let cost_before = if let Some(source) = &fork { self.state().sessions.costs.get(source).copied() } else if resume { id.as_ref().and_then(|id| self.state().sessions.costs.get(id).copied()) } else { Some(0.0) };
             let weight = config.cache_read_weight.0;
             // Учесть расход попытки, как он известен на этот момент.
             let account = |stream: &mut Stream| -> Value {
@@ -570,7 +582,7 @@ impl Engine<'_> {
             // Непонятая строка уходит в журнал сразу: копить их до конца вызова — держать в памяти весь вывод.
             let mut unwritten = None;
             let mut on_line = |line: &str| -> bool {
-                let mut event = backend::parse(agent, line, !resume, tier);
+                let mut event = backend::parse(agent, line, !resume && fork.is_none(), tier);
                 // Итог по ходу или диалогу: продолженный диалог сообщает сумму с начала, расход вызова — её прирост.
                 if let backend::Event::Usage(delta) = &mut event
                     && caps.sessions
@@ -627,6 +639,10 @@ impl Engine<'_> {
             if number == 1 && resume && matches!(ended, Ended::Exited(code) if code != Some(0)) && stream.init.is_none() {
                 self.forget_session(&alias);
                 self.state().context_sent.remove(&job_mark(run, &alias));
+            }
+            // Форка не случилось: следующая попытка форкает снова, а не продолжает выданный движком идентификатор.
+            if fork.is_some() && matches!(ended, Ended::Exited(code) if code != Some(0)) && stream.init.is_none() {
+                self.state().sessions.started.remove(&alias);
             }
             // Структура попытки: из итогового текста по схеме движка либо от бэкенда.
             let mut text_check = None;

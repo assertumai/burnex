@@ -174,23 +174,6 @@ pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<Stri
     crate::unsupported(expanded, _config)
 }
 
-/// Шаг `review` режима `defend` переисполняется, а его имплементатор перенесён из исходного
-/// прогона: защитником движок берёт форк сессии имплементатора; исполнитель форк не ведёт.
-/// Бэкенд без форка даёт свежего защитника — такой прогон возобновляется.
-fn forked_defender(expanded: &ExpandedPipeline, plan: &Plan) -> Option<String> {
-    let decision = |job: &str, step: &str| plan.steps.iter().find(|entry| entry.job == job && entry.step == step).map(|entry| &entry.decision);
-    expanded.pipeline.jobs.iter().find_map(|job| {
-        job.steps.iter().find_map(|step| {
-            let StepBody::Review { mode, implementer: Some(implementer), .. } = &step.body else { return None };
-            let author = expanded.pipeline.jobs.iter().find(|other| other.id == implementer.job)?.steps.iter().find(|candidate| candidate.common.id == implementer.step)?;
-            let forks = matches!(&author.body, StepBody::Agent { agent, .. } if matches!(agent.as_str(), "claude" | "codex"));
-            let reruns = matches!(decision(&job.id, &step.common.id), Some(Decision::Rerun(_)));
-            let reused = matches!(decision(&implementer.job, &implementer.step), Some(Decision::Reuse(_)));
-            (mode == "defend" && forks && reruns && reused).then(|| format!("защитник режима defend — форк сессии имплементатора {}.{} из исходного прогона (работа {}, шаг {})", implementer.job, implementer.step, job.id, step.common.id))
-        })
-    })
-}
-
 /// Заметка о том, на чём оборвался прошлый прогон: её получит первый переисполняемый шаг агента.
 /// Работа, продолжающая оборванную сессию, не упала: ей достаётся запись о прерывании.
 fn previous_failure(source: &Source, continuing: &HashSet<String>) -> Option<String> {
@@ -443,9 +426,6 @@ pub fn plan(expanded: &ExpandedPipeline, config: &Config, source: &Source, cwd: 
     let built = build(expanded, config, source, &tree, from.as_ref(), engine_root);
     drop(anchorer);
     let _ = fs::remove_dir_all(&state);
-    if let Some(what) = forked_defender(expanded, &built) {
-        return Err(Refusal { message: format!("Исполнитель на Rust пока не умеет: {what}"), hint: Some("Запустите пайплайн заново командой burnex run".to_string()) }.into());
-    }
     Ok(built)
 }
 

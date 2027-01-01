@@ -3,6 +3,7 @@
 // Запрос приходит на вход. Слова запроса: ОТКАЗ — ход не удался, код 1; ОКНО — отказ с кодом 429;
 // ДАЙ-JSON — ответ одним JSON по схеме; ВЕРДИКТ-ДА, ВЕРДИКТ-НЕТ, ВЕРДИКТ-КРИВОЙ — вердикт судьи тем же видом.
 // Расход продолженного диалога — сумма с его начала, как у codex-cli 0.177: счёт ходов лежит в $HOME.
+// Форк (`exec fork <нить>`) получает нить `fork-<нить>`; STUB_FORK=раз — первый форк в каталоге шага не удаётся.
 // Идентификатор диалога выдаёт сам агент: он выводится из первого запроса и повторяется при продолжении.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,8 +17,16 @@ process.stdin.on('data', (chunk) => (prompt += chunk));
 process.stdin.on('end', async () => {
   const first = (prompt.split('\n').find((line) => line.trim() !== '') ?? '').trim();
   const resumed = args[1] === 'resume';
-  const thread = resumed ? args[2] : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
+  const forked = args[1] === 'fork';
+  const thread = resumed ? args[2] : forked ? `fork-${args[2]}` : `thread-${[...first].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 1000003, 7)}`;
   const out = (record) => console.log(JSON.stringify(record));
+  if (forked && process.env.STUB_FORK === 'раз') {
+    const mark = join(process.env.BURNEX_STEP_DIR, 'stub-fork-once');
+    if (!existsSync(mark)) {
+      writeFileSync(mark, '');
+      process.exit(1);
+    }
+  }
   out({ type: 'thread.started', thread_id: thread });
   out({ type: 'item.completed', item: { type: 'command_execution', command: 'ls', aggregated_output: 'pipeline.yml', exit_code: 0 } });
   console.log('строка не по формату');

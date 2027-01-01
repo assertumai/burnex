@@ -1,0 +1,11 @@
+version: 1
+kind: review-strategy
+name: strategy
+mode: defend
+defend: { rounds: 2 }
+reviewers:
+  - id: alpha
+    agent: claude
+    focus: НАХОДКА-ПОТОМ-ПРИМИ, НАХОДКА-СПОР
+aggregator:
+  agent: claude

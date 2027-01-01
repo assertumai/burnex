@@ -1,0 +1,59 @@
+version: 1
+kind: pipeline
+name: review-fork
+fail_fast: false
+context: [{ text: Контекст пайплайна }]
+jobs:
+  # На одного имплементатора ссылаются два шага review: каждый защищает свой форк его сессии.
+  build:
+    steps:
+      - id: write
+        prompt: Напиши изменение.
+  first:
+    needs: [build]
+    context: [{ text: Контекст работы }]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: build.write
+        prompt: Проведи ревью изменения.
+        output_schema: ./schemas/verdict.json
+  second:
+    needs: [build]
+    env: { STUB_FORK: раз }
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: build.write
+        prompt: Проведи второе ревью.
+        output_schema: ./schemas/verdict.json
+  # Сессию работы из группы может продолжить её сосед.
+  grouped:
+    session_group: pair
+    agent: codex
+    steps:
+      - id: write
+        prompt: Напиши другое изменение.
+  defended:
+    needs: [grouped]
+    env: { STUB_FORK: раз }
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: grouped.write
+        prompt: Проведи ревью соседа.
+        output_schema: ./schemas/verdict.json
+  # Единственный защитник законченной работы продолжает её сессию сам.
+  alone:
+    steps:
+      - id: write
+        prompt: Напиши третье изменение.
+  kept:
+    needs: [alone]
+    context: [{ text: Контекст работы }]
+    steps:
+      - id: look
+        review: ./strategy.yml
+        implementer: alone.write
+        prompt: Проведи третье ревью.
+        output_schema: ./schemas/verdict.json

@@ -35,7 +35,8 @@
 //   ГОТОВ-ЖДИ — агент кладёт в дом файл `ready` и ждёт полминуты: его успевают отменить; после возобновления не ждёт;
 //            со словом ПОТОК ждёт, выдав записи потока: у оборванной попытки есть расход;
 //   ПИШИ-файл — агент дописывает строку в файл рабочего каталога; НЕ-ПОМНЮ — продолжить сессию нельзя: код 1 без записей.
-// Продолженная сессия (`--resume`) сообщает цену с начала диалога.
+// Продолженная сессия (`--resume`) сообщает цену с начала диалога; форк (`--fork-session`) назван в ответе.
+// Переменная STUB_FORK=раз — первый форк в каталоге шага не удаётся: код 1 без записей.
 import { appendFileSync, existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -51,6 +52,7 @@ process.stdin.on('data', (chunk) => (prompt += chunk));
 process.stdin.on('end', async () => {
   const first = prompt.split('\n').find((line) => line.trim() !== '') ?? '';
   const resumed = process.argv.includes('--resume');
+  const forked = process.argv.includes('--fork-session');
   const lines = [];
   const meeting = /ВСТРЕЧА-([А-Я]+)-(\d)/.exec(prompt);
   if (meeting !== null) {
@@ -98,7 +100,7 @@ process.stdin.on('end', async () => {
   let text = `принято: ${first.trim()}${mcpConfig === undefined ? '' : ` | серверы ${mcpConfig}`}`;
   // Роль участника review и discuss: ответ её формы.
   const role = panelAnswer(prompt);
-  if (role !== undefined) text = role.fail ? text : `Ответ участника.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
+  if (role !== undefined) text = role.fail ? text : `Ответ участника${forked ? ' (форк)' : ''}.\n\`\`\`json\n${JSON.stringify(role.answer)}\n\`\`\``;
   if (prompt.includes('КЛЮЧ')) {
     text += ` | ключ ${process.env.STUB_API_KEY ?? 'нет'}`;
     process.stderr.write(`ключ ${process.env.STUB_API_KEY ?? 'нет'}\n`);
@@ -133,6 +135,7 @@ process.stdin.on('end', async () => {
     writeFileSync(file, '');
     return true;
   };
+  if (forked && process.env.STUB_FORK === 'раз' && once('stub-fork-once')) process.exit(1);
   const limited = (ms) => Object.assign(result, { is_error: true, api_error_status: 429, result: `usage limit reached; resets ${new Date(Date.now() + ms).toISOString()}` });
   if (prompt.includes('ЛИМИТ-РАЗ') && once('stub-limit-once')) limited(2000);
   if (prompt.includes('ЛИМИТ-ВСЕГДА')) limited(5000);

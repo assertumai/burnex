@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "job.finished", "job": "first", "status": "success"},
+    {"kind": "job.finished", "job": "second", "status": "success"},
+    {"kind": "job.finished", "job": "defended", "status": "success"},
+    {"kind": "job.finished", "job": "kept", "status": "success"}
+  ]
+}

@@ -141,7 +141,7 @@ pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<Stri
                 StepBody::Script { .. } => {}
                 // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
                 StepBody::Review { .. } | StepBody::Discuss { .. } => {
-                    if let Some(what) = panel::unsupported(pipeline, job, step) {
+                    if let Some(what) = panel::unsupported(step) {
                         return at(&what);
                     }
                     if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
