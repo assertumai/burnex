@@ -21,6 +21,7 @@ pub mod params;
 pub mod paths;
 pub mod schema;
 pub mod strategy;
+pub mod target;
 pub mod uses;
 pub mod yaml_out;
 

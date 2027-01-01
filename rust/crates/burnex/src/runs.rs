@@ -1,116 +1,100 @@
-//! Команды чтения прогонов: `status`, `logs`, `usage`. Их исполняет Rust, каталог
-//! прогона при этом пишет нынешний движок на Node. Вызов, которого эта часть не
-//! умеет (`status --explain`, `--help`, незнакомый флаг), уходит движку.
+//! Команды чтения прогонов: `status`, `logs`, `usage`. Движку на Node остаются проект с чужими
+//! плагинами на JS и `status --explain` прогона, который Node и начал.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+use burnex_base::Fault;
+use burnex_base::cli::parse;
 use burnex_document::config::merge::Source;
-use burnex_document::config::resolve::{ResolveOptions, resolve_config};
-use burnex_journal::{Run, RunPaths, find_project_root, find_step_dir, report, resolve_run};
-
-/// Разобранный вызов команды чтения.
-pub enum Call {
-    Status { run: Option<String> },
-    Usage { run: Option<String> },
-    Logs { run: Option<String>, step: Option<String>, follow: bool },
-}
-
-/// Вызов, если Rust умеет исполнить его целиком; иначе `None`, и команду ведёт движок.
-pub fn parse(command: &str, args: &[String]) -> Option<Call> {
-    let mut positional = Vec::new();
-    let mut run_flag = None;
-    let mut follow = false;
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match (command, arg.as_str()) {
-            ("status", "--run") => run_flag = Some(rest.next()?.clone()),
-            ("status", flag) if flag.starts_with("--run=") => run_flag = Some(flag["--run=".len()..].to_string()),
-            ("logs", "--follow") => follow = true,
-            (_, flag) if flag.starts_with('-') => return None,
-            _ => positional.push(arg.clone()),
-        }
-    }
-    let mut positional = positional.into_iter();
-    let call = match command {
-        "status" => Call::Status { run: run_flag },
-        "usage" => Call::Usage { run: positional.next() },
-        "logs" => Call::Logs { run: positional.next(), step: positional.next(), follow },
-        _ => return None,
-    };
-    positional.next().is_none().then_some(call)
-}
+use burnex_document::config::resolve::{ResolveOptions, Resolved, has_foreign_plugins, resolve_config};
+use burnex_journal::{Run, RunPaths, find_project_root, find_step_dir, read_status, report, resolve_run};
 
 /// Корень прогонов: `runs.root` действующей конфигурации. Пока ключ не задан,
 /// прогоны лежат в доме Burnex — он может быть не в доме пользователя.
-fn runs_root(home: &Path, cwd: &Path) -> Result<PathBuf> {
-    let options = ResolveOptions {
-        cwd: cwd.to_path_buf(),
-        home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
-        global_path: Some(home.join("config.yml")),
-        ..ResolveOptions::default()
-    };
-    let config = resolve_config(&options)?;
+fn runs_root(home: &Path, config: &Resolved) -> Result<PathBuf> {
     if config.merged.provenance.get("runs.root") == Some(&Source::Builtin) {
         return Ok(home.join("runs"));
     }
     Ok(config.runs_root()?)
 }
 
-pub fn run(home: &Path, call: Call) -> Result<i32> {
+/// Исполнить команду. `None` — вызов ведёт движок.
+pub fn run(home: &Path, node_bin: Option<&Path>, command: &str, args: &[String]) -> Result<Option<i32>> {
     let cwd = std::env::current_dir()?;
-    let runs_root = runs_root(home, &cwd)?;
-    let project = find_project_root(&cwd);
-    let locate = |run: &Option<String>| resolve_run(&runs_root, &project, run.as_deref());
+    let config = resolve_config(&ResolveOptions {
+        cwd: cwd.clone(),
+        home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+        global_path: Some(home.join("config.yml")),
+        ..ResolveOptions::default()
+    })?;
+    if has_foreign_plugins(&config, &cwd) {
+        return Ok(None);
+    }
+    let args = parse(command, args)?;
+    let wanted = if command == "status" { args.text("run") } else { args.positional(0) };
+    let paths = resolve_run(&runs_root(home, &config)?, &find_project_root(&cwd), wanted)?;
     let mut out = std::io::stdout().lock();
-    match call {
-        Call::Status { run } => {
-            let (lines, code) = report::status_lines(&Run::read(locate(&run)?)?)?;
-            for line in lines {
-                writeln!(out, "{line}")?;
-            }
-            Ok(code)
+    if command == "logs" {
+        return logs(&paths, args.positional(1), args.on("follow"), &mut out).map(Some);
+    }
+    read_status(&paths)?;
+    let run = Run::read(paths)?;
+    if command == "usage" {
+        for line in report::usage_lines(&run)? {
+            writeln!(out, "{line}")?;
         }
-        Call::Usage { run } => {
-            for line in report::usage_lines(&Run::read(locate(&run)?)?)? {
-                writeln!(out, "{line}")?;
-            }
-            Ok(0)
-        }
-        Call::Logs { run, step, follow } => {
-            let paths = locate(&run)?;
-            let files = match &step {
-                None => vec![paths.events()],
-                Some(target) => step_logs(&paths, target)?,
-            };
-            if follow {
-                return follow_file(&files[0], &mut out);
-            }
-            for file in &files {
-                let Ok(content) = fs::read(file) else { continue };
-                if content.is_empty() {
-                    continue;
-                }
-                if files.len() > 1 {
-                    writeln!(out, "--- {} ---", file.display())?;
-                }
-                let text = String::from_utf8_lossy(&content);
-                writeln!(out, "{}", text.strip_suffix('\n').unwrap_or(&text))?;
-            }
-            Ok(0)
+        return Ok(Some(0));
+    }
+    // Отказ объяснения звучит после состояния; прогон, начатый Node, объясняет он же — целиком.
+    let explained = args.on("explain").then(|| crate::checks::explain(&config, &cwd, node_bin, &run.paths));
+    if matches!(explained, Some(Ok(None))) {
+        return Ok(None);
+    }
+    let (lines, code) = report::status_lines(&run)?;
+    for line in lines {
+        writeln!(out, "{line}")?;
+    }
+    if let Some(explained) = explained {
+        writeln!(out, "\nпри возобновлении:")?;
+        for line in explained?.unwrap_or_default() {
+            writeln!(out, "  {line}")?;
         }
     }
+    Ok(Some(code))
 }
 
-fn step_logs(paths: &RunPaths, target: &str) -> Result<Vec<PathBuf>> {
+fn logs(paths: &RunPaths, step: Option<&str>, follow: bool, out: &mut impl Write) -> Result<i32> {
+    let files = match step {
+        None => vec![paths.events()],
+        Some(target) => step_logs(paths, target)?,
+    };
+    if follow {
+        return follow_file(&files[0], out);
+    }
+    for file in &files {
+        let Ok(content) = fs::read(file) else { continue };
+        if content.is_empty() {
+            continue;
+        }
+        if files.len() > 1 {
+            writeln!(out, "--- {} ---", file.display())?;
+        }
+        let text = String::from_utf8_lossy(&content);
+        writeln!(out, "{}", text.strip_suffix('\n').unwrap_or(&text))?;
+    }
+    Ok(0)
+}
+
+fn step_logs(paths: &RunPaths, target: &str) -> std::result::Result<Vec<PathBuf>, Fault> {
     let Some((job, step)) = target.split_once('/') else {
-        bail!("Шаг адресуется как <работа>/<шаг>, получено {target}\n  Например: implement/write-code");
+        return Err(Fault::new(format!("Шаг адресуется как <работа>/<шаг>, получено {target}")).hint("Например: implement/write-code"));
     };
     let Some(dir) = find_step_dir(paths, job, step) else {
-        bail!("Шаг {target} в прогоне не найден ({})", paths.dir.display());
+        return Err(Fault::new(format!("Шаг {target} в прогоне не найден")).file(Some(&paths.dir.to_string_lossy())));
     };
     Ok(vec![dir.join("stdout.log"), dir.join("stderr.log")])
 }
@@ -139,29 +123,5 @@ fn follow_file(file: &Path, out: &mut impl Write) -> Result<i32> {
             }
         }
         std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|word| word.to_string()).collect()
-    }
-
-    #[test]
-    fn rust_takes_only_calls_it_can_finish() {
-        assert!(matches!(parse("status", &args(&[])), Some(Call::Status { run: None })));
-        assert!(matches!(parse("status", &args(&["--run", "ab12cd"])), Some(Call::Status { run: Some(run) }) if run == "ab12cd"));
-        assert!(matches!(parse("status", &args(&["--run=latest"])), Some(Call::Status { run: Some(run) }) if run == "latest"));
-        assert!(matches!(parse("usage", &args(&["ab12cd"])), Some(Call::Usage { run: Some(_) })));
-        assert!(matches!(parse("logs", &args(&["latest", "build/compile", "--follow"])), Some(Call::Logs { step: Some(_), follow: true, .. })));
-        // Объяснение возобновления, справка и незнакомые флаги остаются движку.
-        assert!(parse("status", &args(&["--explain"])).is_none());
-        assert!(parse("usage", &args(&["--help"])).is_none());
-        assert!(parse("status", &args(&["--run"])).is_none());
-        assert!(parse("usage", &args(&["a", "b"])).is_none());
-        assert!(parse("run", &args(&["pipeline.yml"])).is_none());
     }
 }

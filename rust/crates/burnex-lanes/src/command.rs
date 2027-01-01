@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Error, Result};
+use anyhow::Result;
 use burnex_base::cli::{CONFIG_ERROR, parse, report};
 use burnex_document::config::merge::Source;
 use burnex_document::config::resolve::{ResolveOptions, has_foreign_plugins, resolve_config};
@@ -65,18 +65,6 @@ fn is_run_or_ancestor(runs_root: &Path, key: &str, ancestor: &str, run_id: &str)
     false
 }
 
-/// Отказ с подсказкой из ошибки вида «сообщение\n  подсказка».
-fn refusal(error: Error) -> Error {
-    if as_fault(&error).is_some() {
-        return error;
-    }
-    let shown = error.to_string();
-    match shown.split_once("\n  ") {
-        Some((message, hint)) => fault(message).hint(hint).into(),
-        None => fault(shown).into(),
-    }
-}
-
 fn execute(args: &[String], cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
     // Конфигурация разрешается до разбора доводов: первым звучит её отказ.
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -100,7 +88,7 @@ fn execute(args: &[String], cwd: &Path, burnex_home: &Path) -> Result<Option<i32
     // Пока ключ `runs.root` не задан, прогоны лежат в доме Burnex.
     let runs_root = if config.merged.provenance.get("runs.root") == Some(&Source::Builtin) { burnex_home.join("runs") } else { config.runs_root()? };
     let project_root = find_project_root(cwd);
-    let paths = resolve_run(&runs_root, &project_root, Some(&run_id)).map_err(refusal)?;
+    let paths = resolve_run(&runs_root, &project_root, Some(&run_id))?;
     // Команда нередко исполняется из worktree работы. Публикуется всегда
     // checkout, из которого стартовал прогон, записанный в манифесте.
     let manifest = read_manifest(&paths)?;

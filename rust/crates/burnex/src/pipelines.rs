@@ -1,11 +1,13 @@
-//! Встроенный пакет «пайплайны» переходного периода: чтение прогонов (`runs.rs`) и
-//! проверки `lint`, `config`, `schema` (`checks.rs`) ведёт Rust, остальные команды исполняет нынешний движок на Node. Пакет остаётся отключаемым, как любой другой.
+//! Встроенный пакет «пайплайны»: его команды исполняет Rust, а движку на Node уходит вызов,
+//! которому нужен чужой плагин на JS. Пакет остаётся отключаемым, как любой другой.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use burnex_base::Fault;
+use burnex_base::cli::{CONFIG_ERROR, report};
 use std::sync::Arc;
 
 use burnex_kernel::{Builtin, Kernel};
@@ -22,34 +24,37 @@ impl Builtin for Pipelines {
     }
 
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
-        // Чтение прогонов ведёт Rust; остальное и то, чего он не умеет, — движок.
-        if let Some(call) = crate::runs::parse(command, args) {
-            return crate::runs::run(&kernel.paths.home, call);
-        }
-        if let Some(call) = crate::checks::parse(command, args)
-            && let Some(code) = crate::checks::run(&kernel.paths.home, self.node_bin.as_deref(), call)?
-        {
-            return Ok(code);
-        }
-        // Команды над готовыми прогонами: крейт сам отдаёт движку вызов, который не умеет закончить.
-        if matches!(command, "decide" | "diff" | "apply" | "gc" | "assert-clean" | "data" | "render")
-            && let Some(code) = burnex_runcmd::run(command, args, &std::env::current_dir()?, &kernel.paths.home)?
-        {
-            return Ok(code);
-        }
-        let cwd = std::env::current_dir()?;
-        let ported = match command {
-            "backlog" => burnex_backlog::run(args, &cwd, &kernel.paths.home)?,
-            "knowledge" => burnex_knowledge::run_knowledge(args, &cwd, &kernel.paths.home)?,
-            "propose" => burnex_knowledge::run_propose(args, &cwd, &kernel.paths.home)?,
-            "merge-lanes" => burnex_lanes::run(args, &cwd, &kernel.paths.home)?,
-            "init" | "project" => burnex_project::run(command, args, &cwd, &kernel.paths.home)?,
-            _ => None,
+        let done = match ported(&kernel.paths.home, self.node_bin.as_deref(), command, args) {
+            Ok(done) => done,
+            Err(error) => Some(match error.downcast::<Fault>() {
+                Ok(fault) => report(&fault),
+                // Не отказ, а поломка: о ней говорится отдельным словом, чтобы её не приняли за ошибку в настройках.
+                Err(error) => {
+                    eprintln!("внутренняя ошибка: {error:#}");
+                    CONFIG_ERROR
+                }
+            }),
         };
-        if let Some(code) = ported {
-            return Ok(code);
+        match done {
+            Some(code) => Ok(code),
+            None => exec_node(self.node_bin.as_deref(), command, args),
         }
-        exec_node(self.node_bin.as_deref(), command, args)
+    }
+}
+
+/// Исполнить команду на Rust. `None` — вызов ведёт движок на Node.
+fn ported(home: &Path, node_bin: Option<&Path>, command: &str, args: &[String]) -> Result<Option<i32>> {
+    let cwd = std::env::current_dir()?;
+    match command {
+        "status" | "usage" | "logs" => crate::runs::run(home, node_bin, command, args),
+        "lint" | "run" | "resume" | "config" | "schema" => crate::checks::run(home, node_bin, command, args),
+        "decide" | "diff" | "apply" | "gc" | "assert-clean" | "data" | "render" => burnex_runcmd::run(command, args, &cwd, home),
+        "backlog" => burnex_backlog::run(args, &cwd, home),
+        "knowledge" => burnex_knowledge::run_knowledge(args, &cwd, home),
+        "propose" => burnex_knowledge::run_propose(args, &cwd, home),
+        "merge-lanes" => burnex_lanes::run(args, &cwd, home),
+        "init" | "project" => burnex_project::run(command, args, &cwd, home),
+        _ => Ok(None),
     }
 }
 

@@ -112,13 +112,7 @@ impl Call<'_> {
 impl Place {
     /// Прогон по идентификатору, его хвосту или слову `latest`.
     pub fn run(&self, wanted: Option<&str>) -> Outcome<RunPaths> {
-        resolve_run(&self.runs_root, &self.project_root, wanted).map_err(|error| {
-            let text = error.to_string();
-            match text.split_once("\n  ") {
-                Some((message, hint)) => Fault::new(message).hint(hint).into(),
-                None => Fault::new(text).into(),
-            }
-        })
+        Ok(resolve_run(&self.runs_root, &self.project_root, wanted)?)
     }
 
     /// Объявленные вложенные репозитории проекта.

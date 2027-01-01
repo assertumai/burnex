@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "status": "success",
+  "events": [
+    {"kind": "step.action", "job": "deploy", "step": "push", "n": 1},
+    {"kind": "step.action", "job": "deploy", "step": "ask", "n": 1},
+    {"kind": "step.finished", "job": "deploy", "step": "push", "status": "success", "reason": "shadow"},
+    {"kind": "job.finished", "job": "deploy", "status": "success"},
+    {"kind": "job.finished", "job": "after", "status": "success"}
+  ],
+  "project": { "built.txt": "собрано\n", "pushed.txt": null, "sent.txt": null }
+}
