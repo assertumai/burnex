@@ -13,7 +13,8 @@ fn burnex(home: &Path, args: &[&str]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_burnex"))
         .args(args)
         .env("BURNEX_HOME", home)
-        .env_remove("BURNEX_NODE_BIN")
+        // Без неё программа нашла бы движок этого чекаута сама.
+        .env("BURNEX_NODE_BIN", home.join("no-engine/bin.js"))
         .current_dir(home)
         .output()
         .unwrap();
@@ -38,6 +39,28 @@ fn shipped_example_package_of_version_1_works() {
 
     let help = burnex(home.path(), &["package", "hello", "--help"]);
     assert!(help.out.contains("hello 0.1.0") && help.out.contains("Команд нет."));
+}
+
+/// Поставка рядом с программой находится без переменной и без `node` в PATH.
+#[test]
+fn shipped_resources_are_found_next_to_the_program() {
+    let home = tempfile::tempdir().unwrap();
+    let release = home.path().join("release");
+    for dir in ["bin", "src", "dist/src"] {
+        std::fs::create_dir_all(release.join(dir)).unwrap();
+    }
+    for part in ["src/builtin", "schema"] {
+        std::os::unix::fs::symlink(repo().join(part), release.join(part)).unwrap();
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_burnex"), release.join("bin/burnex")).unwrap();
+    std::fs::write(release.join("package.json"), "{}").unwrap();
+    std::fs::write(release.join("dist/src/bin.js"), "").unwrap();
+    // Лаунчер — ссылка: корень ищется от настоящего места программы.
+    std::os::unix::fs::symlink(release.join("bin/burnex"), home.path().join("launcher")).unwrap();
+    std::fs::create_dir(home.path().join("project")).unwrap();
+    std::fs::write(home.path().join("project/burnex.yml"), "version: 1\nkind: pipeline\nname: p\njobs:\n  a:\n    steps:\n      - id: s\n        run: [echo, ok]\n").unwrap();
+    let output = Command::new(home.path().join("launcher")).args(["run", "--quiet"]).env_clear().env("HOME", home.path()).env("PATH", "/usr/bin:/bin").current_dir(home.path().join("project")).output().unwrap();
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]

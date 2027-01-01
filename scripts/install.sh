@@ -5,6 +5,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/assertumai/burnex/main/scripts/install.sh | bash
 #   bash scripts/install.sh [--repo URL] [--ref REF] [--force]
+#   bash scripts/install.sh --archive burnex-<версия>-<платформа>.tar.gz
 #
 # `burnex update` в режиме managed запускает копию этого скрипта из текущего
 # релиза, поэтому флаги держатся обратно совместимыми. Флаги — в usage() ниже:
@@ -18,6 +19,8 @@ install.sh — установка burnex в $BURNEX_HOME/releases (по умол
 
   --repo URL     откуда клонировать (по умолчанию GitHub; подойдёт и путь)
   --ref REF      тег, ветка или sha; по умолчанию последний тег vX.Y.Z
+  --archive FILE поставить готовый архив scripts/pack-release.sh: ни git, ни
+                 Node, ни Rust не нужны. Рядом обязан лежать FILE.sha256
   --force        заменить чужой файл на месте лаунчера
   --from-dir DIR разложить уже собранное дерево без клонирования
                  (только для scripts/release-local.sh; паспорт и лаунчер
@@ -31,6 +34,7 @@ REPO="$DEFAULT_REPO"
 REF=""
 FORCE=0
 FROM_DIR=""
+ARCHIVE=""
 NAME=""
 
 # Прежние имена STEPCAST_* читаются один выпуск переходного периода.
@@ -61,6 +65,7 @@ while [ "$#" -gt 0 ]; do
     --repo) need_arg "$@"; REPO="$2"; shift 2 ;;
     --ref) need_arg "$@"; REF="$2"; shift 2 ;;
     --from-dir) need_arg "$@"; FROM_DIR="$2"; shift 2 ;;
+    --archive) need_arg "$@"; ARCHIVE="$2"; shift 2 ;;
     --name) need_arg "$@"; NAME="$2"; shift 2 ;;
     --force) FORCE=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -75,10 +80,35 @@ if [ -n "$FROM_DIR" ] && [ -n "$BURNEX_RELEASES_DIR" ]; then
   RELEASES_DIR="$BURNEX_RELEASES_DIR"
 fi
 
-command -v git >/dev/null 2>&1 || die "нужен git"
-command -v npm >/dev/null 2>&1 || die "нужен npm"
-command -v node >/dev/null 2>&1 || die "нужен Node.js 22.13+ (ветка 22) или >= 23.4"
-node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 23 || (major === 23 && minor >= 4) || (major === 22 && minor >= 13) ? 0 : 1)' || die "нужен Node.js 22.13+ (ветка 22) или >= 23.4, найден $(node -v)"
+if [ -n "$ARCHIVE" ] && [ -n "$FROM_DIR" ]; then die "--archive и --from-dir вместе не задаются"; fi
+if [ -n "$ARCHIVE" ]; then
+  [ -f "$ARCHIVE" ] || die "нет архива $ARCHIVE"
+  [ -f "$ARCHIVE.sha256" ] || die "рядом с архивом нет $ARCHIVE.sha256: проверить его нечем"
+else
+  command -v git >/dev/null 2>&1 || die "нужен git"
+  command -v npm >/dev/null 2>&1 || die "нужен npm"
+  command -v node >/dev/null 2>&1 || die "нужен Node.js 22.13+ (ветка 22) или >= 23.4"
+  node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 23 || (major === 23 && minor >= 4) || (major === 22 && minor >= 13) ? 0 : 1)' || die "нужен Node.js 22.13+ (ветка 22) или >= 23.4, найден $(node -v)"
+fi
+
+# Версия из package.json без Node: архив ставится и там, где его нет.
+version_of() {
+  sed -n 's/^  "version": "\([^"]*\)",*$/\1/p' "$1/package.json" | head -n 1
+}
+
+# Строка JSON: в путях бывают кавычки и обратные черты, переводов строк нет.
+json_string() {
+  printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+}
+
+# Программа на Rust собирается, если она есть в исходниках: прежние версии — только движок на Node.
+build_rust() {
+  [ -f "$1/rust/Cargo.toml" ] || return 0
+  command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+  command -v cargo >/dev/null 2>&1 || die "нужен Rust (cargo): https://rustup.rs — либо поставьте готовый архив: --archive"
+  echo "==> cargo build --release"
+  (cd "$1/rust" && cargo build --release --locked --quiet -p burnex) || die "сборка программы на Rust не удалась"
+}
 
 # Временные каталоги убираются при любом выходе; current при сбое не трогается:
 # он переключается последним шагом, после того как релиз полностью разложен.
@@ -117,7 +147,18 @@ check_launcher_free() {
 }
 check_launcher_free "$LAUNCHER"
 
-if [ -n "$FROM_DIR" ]; then
+if [ -n "$ARCHIVE" ]; then
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/burnex-install.XXXXXX")"
+  if command -v shasum >/dev/null 2>&1; then SUM="$(shasum -a 256 <"$ARCHIVE")"; else SUM="$(sha256sum <"$ARCHIVE")"; fi
+  [ "${SUM%% *}" = "$(cut -d' ' -f1 <"$ARCHIVE.sha256")" ] || die "архив $ARCHIVE не совпал с $ARCHIVE.sha256"
+  mkdir "$WORK/release"
+  tar -xzf "$ARCHIVE" -C "$WORK/release" || die "архив $ARCHIVE не распакован"
+  "$WORK/release/bin/burnex" --version >/dev/null 2>&1 || die "программа из архива не запускается: он собран для другой платформы?"
+  SRC_VERSION="$(version_of "$WORK/release")"
+  [ -n "$SRC_VERSION" ] || die "в архиве нет версии (package.json)"
+  REF="v$SRC_VERSION"
+  NAME="$SRC_VERSION"
+elif [ -n "$FROM_DIR" ]; then
   SRC="$(cd "$FROM_DIR" && pwd)"
   [ -f "$SRC/dist/src/bin.js" ] || die "в $SRC нет dist/src/bin.js: сначала npm run build"
   [ -n "$NAME" ] || NAME="$(date -u +%Y%m%dT%H%M%SZ)-from-dir"
@@ -155,7 +196,9 @@ else
   (cd "$SRC" && npm run build >"$WORK/build.log" 2>&1) \
     || { cat "$WORK/build.log" >&2; die "сборка не удалась"; }
 
-  SRC_VERSION="$(node -p 'require(process.argv[1]).version' "$SRC/package.json")"
+  build_rust "$SRC"
+
+  SRC_VERSION="$(version_of "$SRC")"
   if printf '%s' "$REF" | grep -Eq "$STRICT_TAG"; then
     # По тегу ставит этот скрипт, по версии — npm: расхождение дало бы две разные «0.3.0».
     [ "${REF#v}" = "$SRC_VERSION" ] \
@@ -171,21 +214,31 @@ FINAL="$RELEASES_DIR/$NAME"
 STAGE="$RELEASES_DIR/$NAME.tmp-$$"
 echo "==> Раскладываю релиз $NAME"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/src"
-cp -R "$SRC/dist" "$STAGE/dist"
-# tsc пишет bin.js как 0644, а лаунчер — симлинк прямо на него: без бита
-# исполнения оболочка отвечает «permission denied: stepcast».
-chmod +x "$STAGE/dist/src/bin.js"
-cp -R "$SRC/schema" "$STAGE/schema"
-# Файлы поставки (routes.yml, встроенные шаги и пайплайны) рантайм ищет по
-# <корень пакета>/src/builtin — через tsc они не проходят.
-cp -R "$SRC/src/builtin" "$STAGE/src/builtin"
-cp "$SRC/package.json" "$SRC/package-lock.json" "$STAGE/"
-# Исходник лежит в scripts/ (границы правок репозитория), в релизе — в корне. Копия — то, что запускает `burnex update`.
-cp "$SRC/scripts/install.sh" "$STAGE/install.sh"
+if [ -n "$ARCHIVE" ]; then
+  mkdir -p "$RELEASES_DIR"
+  mv "$WORK/release" "$STAGE"
+else
+  mkdir -p "$STAGE/src"
+  cp -R "$SRC/dist" "$STAGE/dist"
+  # tsc пишет bin.js как 0644, а лаунчер — симлинк прямо на него: без бита
+  # исполнения оболочка отвечает «permission denied: stepcast».
+  chmod +x "$STAGE/dist/src/bin.js"
+  cp -R "$SRC/schema" "$STAGE/schema"
+  # Файлы поставки (routes.yml, встроенные шаги и пайплайны) рантайм ищет по
+  # <корень пакета>/src/builtin — через tsc они не проходят.
+  cp -R "$SRC/src/builtin" "$STAGE/src/builtin"
+  cp "$SRC/package.json" "$SRC/package-lock.json" "$STAGE/"
+  # Исходник лежит в scripts/ (границы правок репозитория), в релизе — в корне. Копия — то, что запускает `burnex update`.
+  cp "$SRC/scripts/install.sh" "$STAGE/install.sh"
 
-echo "==> npm ci --omit=dev"
-npm ci --omit=dev --prefix "$STAGE" --no-audit --no-fund >/dev/null
+  echo "==> npm ci --omit=dev"
+  # Из самого каталога: с --prefix npm путается, когда путь идёт через ссылку (/var на macOS).
+  (cd "$STAGE" && npm ci --omit=dev --no-audit --no-fund >/dev/null)
+  if [ -f "$SRC/rust/target/release/burnex" ] && [ -f "$SRC/rust/Cargo.toml" ]; then
+    mkdir -p "$STAGE/bin"
+    cp "$SRC/rust/target/release/burnex" "$STAGE/bin/burnex"
+  fi
+fi
 
 # Повтор той же версии пересобирает каталог: частично разложенный релиз от
 # прерванной установки иначе жил бы вечно. Прежний каталог отодвигается, а не
@@ -212,8 +265,11 @@ if [ -n "$FROM_DIR" ]; then
 fi
 
 mkdir -p "$BIN_DIR"
-ln -sfn "$RELEASES_DIR/current/dist/src/bin.js" "$LAUNCHER"
-echo "==> лаунчер: $LAUNCHER -> $RELEASES_DIR/current/dist/src/bin.js"
+# Вход — программа на Rust; движок на Node она находит рядом сама и зовёт только ради плагинов на JS.
+ENTRY="$RELEASES_DIR/current/bin/burnex"
+[ -x "$ENTRY" ] || ENTRY="$RELEASES_DIR/current/dist/src/bin.js"
+ln -sfn "$ENTRY" "$LAUNCHER"
+echo "==> лаунчер: $LAUNCHER -> $ENTRY"
 if [ -L "$LEGACY_LAUNCHER" ]; then
   case "$(readlink "$LEGACY_LAUNCHER")" in
     "$RELEASES_DIR"/*|"$HOME/.stepcast/releases"/*|"$HOME/.burnex/releases"/*)
@@ -228,12 +284,17 @@ mkdir -p "$BURNEX_HOME"
 PASSPORT_TMP="$BURNEX_HOME/install.json.tmp-$$"
 # bin_dir нужен `burnex update`: без него обновление нестандартной установки
 # поставило бы второй лаунчер в ~/.local/bin.
-INSTALL_REPO="$REPO" INSTALL_REF="$REF" INSTALL_VERSION="$SRC_VERSION" INSTALL_RELEASES="$RELEASES_DIR" \
-INSTALL_BIN_DIR="$BIN_DIR" \
-INSTALL_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  node -e 'const e = process.env; console.log(JSON.stringify({
-    method: "managed", repo: e.INSTALL_REPO, ref: e.INSTALL_REF, version: e.INSTALL_VERSION,
-    releases_dir: e.INSTALL_RELEASES, bin_dir: e.INSTALL_BIN_DIR, installed_at: e.INSTALL_AT }, null, 2))' > "$PASSPORT_TMP"
+cat >"$PASSPORT_TMP" <<EOF
+{
+  "method": "managed",
+  "repo": $(json_string "$REPO"),
+  "ref": $(json_string "$REF"),
+  "version": $(json_string "$SRC_VERSION"),
+  "releases_dir": $(json_string "$RELEASES_DIR"),
+  "bin_dir": $(json_string "$BIN_DIR"),
+  "installed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+EOF
 mv "$PASSPORT_TMP" "$BURNEX_HOME/install.json"
 PASSPORT_TMP=""
 

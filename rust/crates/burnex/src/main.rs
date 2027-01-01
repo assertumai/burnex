@@ -58,7 +58,21 @@ burnex — движок пайплайнов для ИИ-агентов
 Встроенные пакеты cli, interface, marketplace и pipelines отключаются как любые другие.
 ";
 
+/// Поставка лежит рядом с программой: `bin/burnex` релиза либо `rust/target/…` чекаута. Её корень — каталог
+/// выше с `package.json` и `src/builtin`; все остальные узнают его из `BURNEX_NODE_BIN`.
+fn shipped_engine() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let root = program.ancestors().find(|dir| dir.join("package.json").is_file() && dir.join("src/builtin").is_dir())?;
+    Some(root.join("dist/src/bin.js")).filter(|bin| bin.is_file())
+}
+
 fn main() -> ExitCode {
+    if std::env::var_os("BURNEX_NODE_BIN").is_none_or(|value| value.is_empty())
+        && let Some(bin) = shipped_engine()
+    {
+        // SAFETY: первая строка программы — других нитей, читающих окружение, ещё нет.
+        unsafe { std::env::set_var("BURNEX_NODE_BIN", bin) };
+    }
     // Аргументы разбираются как текст: иной их вид — отказ, а не паника.
     let args: Result<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().map_err(|arg| anyhow::anyhow!("аргумент не в UTF-8: {}", arg.to_string_lossy()))).collect();
     match args.and_then(|args| run(&args)) {

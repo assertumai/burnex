@@ -55,7 +55,7 @@ impl Builtin for Pipelines {
 
 /// Отдать вызов движку на Node.
 pub(crate) fn exec_node(bin: Option<&Path>, command: &str, args: &[String]) -> Result<i32> {
-    let Some(bin) = bin else {
+    let Some(bin) = bin.filter(|bin| bin.is_file()) else {
         bail!("движок на Node не найден: задайте путь к его bin.js в переменной BURNEX_NODE_BIN");
     };
     // Процесс заменяется, а не порождается: сигналы и pid должны быть у того, кто ведёт вызов.
