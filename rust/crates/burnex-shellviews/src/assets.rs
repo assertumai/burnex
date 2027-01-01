@@ -4,13 +4,19 @@
 
 use std::fs;
 
+use serde_json::json;
 use sha2::{Digest, Sha256};
+
+use crate::shared::import_map;
 
 /// Имя метатега с отпечатком сборки страницы.
 pub const BUILD_META: &str = "burnex-build";
 
 /// Рамку витрина открывает только со своего адреса (`PAGE_POLICY`, `daemon/assets.ts`).
 pub const PAGE_POLICY: &str = "frame-src 'self'";
+
+/// Документ рамки: чужой код в ней живёт без прав страницы и без сети (`FRAME_POLICY`, `daemon/assets.ts`).
+pub const FRAME_POLICY: &str = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// Страница витрины и отпечаток её сборки.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +59,20 @@ pub struct Asset {
 
 /// Ответ на любой не-API адрес: страница витрины либо 503, если она не собрана.
 pub fn page_reply(file: &str) -> Asset {
-    match dashboard_page(file) {
-        Some(page) => Asset { status: 200, headers: vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"), ("content-security-policy", PAGE_POLICY)], body: page.html },
+    html_reply(dashboard_page(file).map(|page| page.html), PAGE_POLICY)
+}
+
+/// Страница изолированной рамки: в ней живут виджеты и экраны пакетов из внешнего источника.
+/// Карта общих модулей стоит до первого модульного скрипта.
+pub fn frame_reply(engine_root: &str) -> Asset {
+    let page = fs::read_to_string(format!("{}/dist/ui-web/widget-frame.html", engine_root.trim_end_matches('/'))).ok();
+    let map = json!({ "imports": import_map() });
+    html_reply(page.map(|page| page.replacen("<head>", &format!("<head><script type=\"importmap\">{map}</script>"), 1)), FRAME_POLICY)
+}
+
+fn html_reply(html: Option<String>, policy: &'static str) -> Asset {
+    match html {
+        Some(body) => Asset { status: 200, headers: vec![("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"), ("content-security-policy", policy)], body },
         None => Asset { status: 503, headers: vec![("content-type", "text/plain; charset=utf-8")], body: "The dashboard is not built. Run npm run build:ui.\n".to_string() },
     }
 }

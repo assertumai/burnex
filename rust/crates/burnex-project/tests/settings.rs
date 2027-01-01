@@ -32,7 +32,7 @@ fn shaped(outcome: Result<Value, Refusal>) -> Value {
 }
 
 /// Правка у Node и у Rust с одного и того же файла: сверяются ответ и файл после неё.
-/// `false` — Rust отдал правку Node; файл тогда остаётся таким, каким его оставил Node.
+/// `false` — настройки не читаются; файл тогда остаётся таким, каким его оставил Node.
 fn both(home: &Path, action: &str, patch: &Value) -> bool {
     let before = file_text(home);
     let expected = reference(home, action, &json!({ "home": home, "patch": patch }));
@@ -113,12 +113,55 @@ fn settings_are_written_the_same() {
     restore(&home, &Some("agent_policy: force\n".to_string()));
     assert!(both(&home, "writeSettings", &json!({ "model": null })));
     restore(&home, &None);
-    assert!(both(&home, "writeSettings", &json!({ "effort": null })) || file_text(&home).is_some_and(|text| text.is_empty()) || file_text(&home).is_none());
+    // Файла нет: сбрасывать нечего. Node отвечает здесь внутренней ошибкой 500.
+    assert!(write_settings(&place(&home), &json!({ "effort": null })).unwrap().is_ok());
+    assert_eq!(file_text(&home), None);
 
-    // Негодная правка, контекст профиля, файл с комментарием — у Node.
-    restore(&home, &Some("# мои настройки\ndefaults:\n  model: opus\n".to_string()));
-    for patch in [json!({ "model": 5 }), json!({ "nope": 1 }), json!({ "profiles": { "doc": { "backend": "claude", "context": ["a.md"] } } }), json!({ "model": "sonnet" })] {
-        assert_eq!(write_settings(&place(&home), &patch), None, "{patch}");
+    // Негодная правка отвергается теми же словами и файла не трогает.
+    for patch in [
+        json!({ "model": 5 }),
+        json!({ "nope": 1 }),
+        json!({ "nope": 1, "more": 2 }),
+        json!([]),
+        json!({ "agent": " " }),
+        json!({ "agent": null }),
+        json!({ "effort": "" }),
+        json!({ "connect": "codex" }),
+        json!({ "connectCodex": false }),
+        json!({ "removeModelTiers": ["Fast"] }),
+        json!({ "backends": { "claude": { "modelTiers": { "fast": {} } } } }),
+        json!({ "backends": { "claude": { "modelTiers": { "fast": { "model": 1, "x": 1 } } } } }),
+        json!({ "profiles": { "a": {} } }),
+        json!({ "profiles": { "a": { "backend": 1, "model": 2 } } }),
+        json!({ "profiles": { "a": { "backend": "claude", "model": "x", "model_tier": "fast" } } }),
+    ] {
+        assert!(both(&home, "writeSettings", &patch), "{patch}");
+    }
+}
+
+/// Файл, который пользователь писал сам: комментарии и вид записи остаются, как у `Document` библиотеки `yaml`.
+#[test]
+fn settings_with_comments_are_edited_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = root(&dir).join("home");
+    fs::create_dir_all(&home).unwrap();
+    let source = "# мои настройки\nversion: 1\n\n# что по умолчанию\ndefaults:\n  # любимая модель\n  model: opus # до лета\n  effort: \"high\"\n\nbackends:\n  claude:\n    # уровни\n    model_tiers:\n      fast: 'haiku'\n      deep: { model: opus, effort: high }\nagents:\n  smart:\n    backend: claude\n";
+    for patch in [
+        json!({ "model": "sonnet" }),
+        json!({ "effort": "low", "agent": "claude" }),
+        json!({ "effort": null }),
+        json!({ "connect": ["codex"] }),
+        json!({ "backends": { "claude": { "defaultModel": "opus", "modelTiers": { "fast": { "model": "haiku3" }, "deep": { "model": null } } } } }),
+        json!({ "removeModelTiers": ["nope"] }),
+        json!({ "profiles": { "smart": { "backend": "claude", "model": "opus" }, "doc": { "backend": "claude", "context": ["a.md", { "text": "б" }] } } }),
+        json!({ "profiles": { "smart": null } }),
+    ] {
+        restore(&home, &Some(source.to_string()));
+        assert!(both(&home, "writeSettings", &patch), "{patch}");
+    }
+    for patch in [json!({ "pipeline": "p", "selection": { "model": "opus" } }), json!({ "pipeline": "p", "job": "j", "step": "s", "selection": { "effort": "low" } })] {
+        restore(&home, &Some(source.to_string()));
+        assert!(both(&home, "writePipelineAgent", &patch), "{patch}");
     }
 }
 
@@ -150,7 +193,15 @@ fn pipeline_agent_choice_is_written_the_same() {
         led += usize::from(both(&home, "writePipelineAgent", patch));
     }
     assert_eq!(led, patches.len());
-    for patch in [json!({ "pipeline": "p", "job": "work", "selection": null }), json!({ "pipeline": "", "selection": null }), json!({ "pipeline": "p", "selection": { "model": "a", "model_tier": "fast" } }), json!({ "pipeline": "p" })] {
-        assert_eq!(write_pipeline_agent(&place(&home), &patch), None, "{patch}");
+    for patch in [
+        json!({ "pipeline": "p", "job": "work", "selection": null }),
+        json!({ "pipeline": "", "selection": null }),
+        json!({ "pipeline": "p", "selection": { "model": "a", "model_tier": "fast" } }),
+        json!({ "pipeline": "p", "selection": { "model_tier": "Fast" } }),
+        json!({ "pipeline": "p", "selection": { "x": 1 } }),
+        json!({ "pipeline": "p" }),
+        json!({}),
+    ] {
+        assert!(both(&home, "writePipelineAgent", &patch), "{patch}");
     }
 }

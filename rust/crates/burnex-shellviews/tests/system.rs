@@ -8,9 +8,9 @@ use std::os::unix::fs::symlink;
 
 use burnex_shellviews::assets::{Place, dashboard_page, gate, page_reply, place_of};
 use burnex_shellviews::exit_log::{Note, iso_from_ms, note_line, note_orphan_daemon};
-use burnex_shellviews::system::{DaemonSelf, Launchd, SystemHost, system_action_post, system_log_get, system_view};
+use burnex_shellviews::system::{DaemonSelf, Launchd, SystemHost, system_log_get, system_view};
 use burnex_shellviews::widgets::{widgets_catalog_get, widgets_install_post};
-use burnex_shellviews::{NOT_PORTED, Reply, Roots};
+use burnex_shellviews::{Reply, Roots};
 use common::{World, repo};
 use serde_json::{Value, json};
 
@@ -132,7 +132,6 @@ fn system_log_tail() {
         };
         assert_eq!(actual.to_string(), expected.to_string());
     }
-    assert_eq!(system_action_post().unwrap_err().0, NOT_PORTED);
 }
 
 #[test]

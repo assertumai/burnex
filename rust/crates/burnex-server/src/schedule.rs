@@ -2,20 +2,21 @@
 //! показанных проектов, ближайшее срабатывание каждой и последний запуск по ней.
 //! Только чтение. Правила те же, что в `src/parts/ui/schedule.ts`.
 //!
-//! Проект с плагинами или с пайплайнами пакетов знает только движок на Node:
-//! тогда модель не строится, и запрос уходит ему.
+//! Проект с чужими плагинами знает только движок на Node: тогда модель не строится, и запрос уходит ему.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use burnex_document::config::merge::Source;
-use burnex_document::config::resolve::{ResolveOptions, Resolved, cabinet_dir, has_plugins, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, Resolved, has_foreign_plugins, resolve_config};
 use burnex_document::cron::{ScheduleEntry, check_schedule_entry, next_occurrence};
 use burnex_document::expand::{ExpandOptions, expand_pipeline};
 use burnex_document::load::read_yaml_document;
-use burnex_document::packages::{PackageLayer, active_packages, build_package_index};
 use burnex_journal::clock::iso;
 use burnex_journal::{RunPaths, list_runs};
+use burnex_project::pipelines::list_pipeline_entries;
 use serde_json::{Map, Value, json};
 
 /// Где сервер берёт пайплайны.
@@ -30,7 +31,7 @@ pub struct Place {
 }
 
 impl Place {
-    pub(crate) fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
+    pub fn resolve(&self, cwd: &Path) -> Result<Resolved, burnex_base::Fault> {
         resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home: self.user_home.clone(), global_path: Some(self.burnex_home.join("config.yml")), ..ResolveOptions::default() })
     }
 }
@@ -50,21 +51,6 @@ pub(crate) fn shown_projects(runs_root: &Path) -> Vec<(String, Option<String>)> 
     let mut keys: Vec<String> = fs::read_dir(runs_root).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok()).collect();
     keys.sort();
     keys.into_iter().map(|key| (index[&key]["path"].as_str().map(str::to_string), key)).map(|(path, key)| (key, path)).collect()
-}
-
-/// Файлы пайплайнов проекта: файл по умолчанию и каталог `pipelines` кабинета.
-fn pipeline_files(project: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let root = if !project.join("burnex.yml").exists() && project.join("stepcast.yml").exists() { project.join("stepcast.yml") } else { project.join("burnex.yml") };
-    if root.exists() {
-        files.push(root);
-    }
-    let mut named: Vec<PathBuf> = fs::read_dir(cabinet_dir(project).join("pipelines")).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "yml" || extension == "yaml")).collect();
-    named.sort();
-    files.extend(named);
-    let kind = regress::Regex::with_flags(r"^kind:\s*pipeline\s*$", "m").expect("постоянное выражение");
-    files.retain(|file| fs::read(file).is_ok_and(|bytes| kind.find(&String::from_utf8_lossy(&bytes).chars().take(4096).collect::<String>()).is_some()));
-    files
 }
 
 /// Входы для показа: обязательный вход без значения по умолчанию получает заглушку своего типа.
@@ -136,17 +122,18 @@ fn project_view(place: &Place, runs_root: &Path, key: &str, path: &str, now_ms: 
             return Some(view);
         }
     };
-    let index = build_package_index(Some(path), &resolved.global_path.to_string_lossy());
-    let package_pipelines = [PackageLayer::Project, PackageLayer::Home].into_iter().flat_map(|layer| active_packages(&index, layer)).any(|package| fs::read_dir(Path::new(&package.dir).join("pipelines")).is_ok_and(|mut entries| entries.next().is_some()));
-    if has_plugins(&resolved, project) || package_pipelines {
+    if has_foreign_plugins(&resolved, project) {
         return None;
     }
     let mut runs: Option<Vec<(String, Value, Option<String>)>> = None;
     let (mut pipelines, mut errors) = (Vec::new(), Vec::new());
-    for file in pipeline_files(project) {
-        let address = relative(project, &file);
-        let inputs = display_inputs(&file);
-        let expanded = expand_pipeline(&ExpandOptions { pipeline_path: &file.to_string_lossy(), config: &resolved.config, inputs: &inputs, engine_root: &place.engine_root.to_string_lossy(), home: &place.user_home.to_string_lossy(), project_root: None });
+    for entry in list_pipeline_entries(project, &place.burnex_home.join("config.yml")) {
+        let file = Path::new(&entry.path);
+        // Пайплайн пакета работает с проектом, в котором его показывают.
+        let project_root = entry.address.as_ref().map(|_| path);
+        let address = entry.address.clone().unwrap_or_else(|| relative(project, file));
+        let inputs = display_inputs(file);
+        let expanded = expand_pipeline(&ExpandOptions { pipeline_path: &entry.path, config: &resolved.config, inputs: &inputs, engine_root: &place.engine_root.to_string_lossy(), home: &place.user_home.to_string_lossy(), project_root });
         let pipeline = match expanded {
             Ok(expanded) => expanded.pipeline,
             Err(fault) => {
@@ -213,14 +200,31 @@ fn project_view(place: &Place, runs_root: &Path, key: &str, path: &str, now_ms: 
 }
 
 /// Корень прогонов демона: `~/.burnex/runs`, если домашняя конфигурация не называет другой.
-pub(crate) fn runs_root(place: &Place) -> Option<PathBuf> {
-    let resolved = place.resolve(&place.user_home).ok()?;
-    if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Some(place.burnex_home.join("runs")) } else { resolved.runs_root().ok() }
+/// Пока в ней ошибка, действует корень, прочитанный до правки: экраны прогонов от неё не пустеют.
+pub fn runs_root(place: &Place) -> PathBuf {
+    static LAST: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    let named = place.resolve(&place.user_home).ok().and_then(|resolved| if resolved.merged.provenance.get("runs.root") == Some(&Source::Builtin) { Some(place.burnex_home.join("runs")) } else { resolved.runs_root().ok() });
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match named {
+        Some(root) => {
+            last.insert(place.burnex_home.clone(), root.clone());
+            root
+        }
+        None => last.get(&place.burnex_home).cloned().unwrap_or_else(|| place.burnex_home.join("runs")),
+    }
+}
+
+/// Объявлен ли где-нибудь плагин на JavaScript не из поставки: в доме, в проекте сервера `cwd` либо в показанном
+/// проекте. Его вклады знает только движок на Node. Неразрешённая конфигурация плагинов не даёт.
+pub fn needs_node(place: &Place, cwd: &Path) -> bool {
+    let projects = shown_projects(&runs_root(place));
+    let roots = [cwd.to_path_buf()].into_iter().chain(projects.into_iter().filter_map(|(_, path)| path.map(PathBuf::from)).filter(|path| path != cwd && path.exists()));
+    roots.into_iter().any(|root| place.resolve(&root).is_ok_and(|resolved| has_foreign_plugins(&resolved, &root)))
 }
 
 /// Модель экрана на момент `now_ms`; `None` — экран ведёт движок на Node.
 pub fn build_schedule(place: &Place, now_ms: i64) -> Option<Value> {
-    let runs_root = runs_root(place)?;
+    let runs_root = runs_root(place);
     let mut projects = Vec::new();
     for (key, path) in shown_projects(&runs_root) {
         let Some(path) = path.filter(|path| Path::new(path).exists()) else { continue };

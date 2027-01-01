@@ -11,7 +11,7 @@ use burnex_document::packages::{PackageLayer, active_packages, build_package_ind
 use burnex_document::paths::join;
 use serde_json::{Map, Value, json};
 
-use crate::doc::{open_plain, parse_yaml, print, write_atomic};
+use crate::doc::{open, parse_yaml, print, write_atomic};
 use crate::zod::{self, Shape, list, nullable, number, text};
 use crate::{Refusal, Reply, Roots, read_body};
 
@@ -514,12 +514,11 @@ fn writable_layer_path(layer: &str, roots: &Roots) -> Result<String, Refusal> {
 
 /// Дерево файла слоя для записи; `None` во втором поле — файла не было.
 fn open_layer_document(path: &str) -> Result<(Value, Option<String>), Refusal> {
-    let Some(value) = open_plain(path, "Routes file")? else { return Ok((json!({ "routes": [] }), None)) };
+    let Some((value, source)) = open(path, "Routes file")? else { return Ok((json!({ "routes": [] }), None)) };
     if let Some(failure) = zod::explain(&document_shape(), &value) {
         return Err(Refusal::burnex(format!("Routes file {path} does not match the format, write cancelled: {}", failure.message)).file(path).at(failure.at));
     }
-    let previous = print(&value)?;
-    Ok((value, Some(previous)))
+    Ok((value, Some(source)))
 }
 
 fn rows_mut<'a>(doc: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
@@ -533,7 +532,7 @@ const NAV_LEAVES_KEPT_ON_ROW_WRITE: [&str; 3] = ["active_for", "icon", "hidden"]
 
 fn write_route_row(layer: &str, row: &Value, roots: &Roots) -> Result<(), Refusal> {
     let path = writable_layer_path(layer, roots)?;
-    let (mut doc, _) = open_layer_document(&path)?;
+    let (mut doc, previous) = open_layer_document(&path)?;
     let rows = rows_mut(&mut doc, "routes");
     match rows.iter().position(|existing| row_id(existing) == row_id(row)) {
         None => rows.push(row.clone()),
@@ -555,7 +554,7 @@ fn write_route_row(layer: &str, row: &Value, roots: &Roots) -> Result<(), Refusa
             rows[index] = next;
         }
     }
-    write_atomic(&path, &print(&doc)?)
+    write_atomic(&path, &print(&path, previous.as_deref().unwrap_or_default(), &doc)?)
 }
 
 /// `POST /api/routes`: записать строку маршрута в файл слоя.
@@ -603,7 +602,7 @@ fn prune_empty_nav(doc: &mut Value) {
 /// Сохранить файл слоя и проверить, что таблица с ним собирается; отказ
 /// сборки возвращает файл к прежнему содержимому.
 fn save_layer_checked(path: &str, doc: &Value, previous: Option<&str>, roots: &Roots) -> Result<(), Refusal> {
-    write_atomic(path, &print(doc)?)?;
+    write_atomic(path, &print(path, previous.unwrap_or_default(), doc)?)?;
     if let Err(refusal) = build(roots) {
         match previous {
             None => drop(fs::remove_file(path)),

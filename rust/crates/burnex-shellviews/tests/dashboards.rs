@@ -4,7 +4,7 @@
 mod common;
 
 use burnex_shellviews::dashboards::{dashboard_fingerprint, dashboards_get, dashboards_post};
-use burnex_shellviews::{NOT_PORTED, Reply, Roots};
+use burnex_shellviews::{Reply, Roots};
 use common::World;
 use serde_json::{Value, json};
 
@@ -150,16 +150,20 @@ fn fingerprint_matches_node_stat() {
     assert_eq!(fingerprint(&world, "home/.burnex/dashboards/have.yml").unwrap(), expected["body"]);
 }
 
-/// Файл с комментариями или потоковой записью правит только Node: модель
-/// отвечает `NOT_PORTED` и файла не трогает.
+/// Файл с комментариями или потоковой записью правится на месте: запись пользователя остаётся.
 #[test]
-fn files_with_own_formatting_are_left_to_node() {
+fn files_with_own_formatting_are_edited_in_place() {
     let world = World::new();
-    for text in ["# моя сетка\ncells:\n  - id: a\n    widget: w\n    at:\n      column: 0\n      row: 0\n      width: 1\n      height: 1\n", "cells: []\n", "cells:\n  - { id: a, widget: w, at: { column: 0, row: 0, width: 1, height: 1 } }\n"] {
+    let save = |text: &str, cells: Value| {
         world.write("home/.burnex/dashboards/own.yml", text);
-        let body = json!({ "layer": "home", "id": "own", "baseFingerprint": fingerprint(&world, "home/.burnex/dashboards/own.yml"), "document": { "cells": [cell("b", 4, 4)] } }).to_string();
-        let reply = dashboards_post(&world.roots(false), &body);
-        assert_eq!(reply.unwrap_err().0, NOT_PORTED);
-        assert_eq!(world.read("home/.burnex/dashboards/own.yml").unwrap(), text);
-    }
+        let body = json!({ "layer": "home", "id": "own", "baseFingerprint": fingerprint(&world, "home/.burnex/dashboards/own.yml"), "document": { "cells": cells } }).to_string();
+        dashboards_post(&world.roots(false), &body).unwrap();
+        world.read("home/.burnex/dashboards/own.yml").unwrap()
+    };
+    let own = "# моя сетка\ncells:\n  # главное\n  - id: a\n    widget: w\n    at: { column: 0, row: 0, width: 1, height: 1 }\n";
+    let moved = json!({ "id": "a", "widget": "w", "at": { "column": 2, "row": 0, "width": 1, "height": 1 } });
+    assert_eq!(save(own, json!([moved])), format!("{}grid:\n  columns: 12\n", own.replace("column: 0", "column: 2")));
+    let both = save(own, json!([moved, cell("b", 4, 4)]));
+    assert!(both.starts_with(&own.replace("column: 0", "column: 2")) && both.contains("\n  - id: b\n"), "{both}");
+    assert!(save("cells: []\n", json!([cell("b", 4, 4)])).starts_with("cells:\n  - id: b\n"));
 }

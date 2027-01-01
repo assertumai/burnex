@@ -1,20 +1,21 @@
-//! Каталог виджетов поставки и установка виджета в проект:
-//! `GET /api/widgets/catalog`, `POST /api/widgets/install`
-//! (`src/parts/ui/widgets.ts`, `screens/widgets/server.ts`, `projects.ts`).
-//!
-//! Сборка модулей виджетов (`/widgets/<проект>/<id>.js`, esbuild), проверка их
-//! импортов и состав виджетов проектов остаются за Node.
+//! Виджеты (`src/parts/ui/widgets.ts`, `widgetImports.ts`, `screens/widgets/server.ts`): состав виджетов
+//! проекта и его пакетов, поиск файла по адресу, каталог поставки и установка виджета в проект.
+//! Сборку модуля ведёт сервер (`burnex-server`, `widgets.rs`).
 
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use burnex_base::units::js_number;
-use burnex_document::config::resolve::cabinet_dir;
+use burnex_document::config::resolve::{cabinet_dir, home_root};
+use burnex_document::packages::{PackageLayer, active_packages, build_package_index};
 use burnex_document::paths::join;
+use regress::Regex;
 use serde_json::{Value, json};
 
 use crate::dashboards::dashboard_fingerprint;
 use crate::routes::is_safe_segment;
+use crate::shared::shared;
 use crate::zod::{self, Shape, text};
 use crate::{Reply, read_body};
 
@@ -72,6 +73,202 @@ pub fn widgets_catalog_get(engine_root: &Path) -> Reply {
         widgets.push(json!({ "id": id, "description": widget_description(&source), "version": format!("{}:{}", js_number(mtime), js_number(size)) }));
     }
     Ok(json!({ "widgets": widgets }))
+}
+
+/// Адрес каталога поставки вместо ключа проекта: `/widgets/builtin/<id>.js`.
+const BUILTIN_KEY: &str = "builtin";
+
+/// Отметка папки пакета, поставленного из внешнего источника (`burnex-kernel`, `install.rs`).
+const INSTALL_MARK: &str = ".burnex-install.json";
+
+/// Чей файл: слой, пакет и не чужой ли он.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidgetSource {
+    pub layer: &'static str,
+    pub package: Option<String>,
+    /// Пакет из внешнего источника: его код живёт только в изолированной рамке.
+    pub foreign: bool,
+}
+
+impl WidgetSource {
+    fn view(&self) -> Value {
+        let mut view = json!({ "layer": self.layer });
+        if let Some(package) = &self.package {
+            view["package"] = json!(package);
+        }
+        if self.foreign {
+            view["foreign"] = json!(true);
+        }
+        view
+    }
+}
+
+/// Где виджет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    Found { file: String, source: WidgetSource },
+    /// Виджет с этим именем приносят два пакета одного слоя: не отдаётся ни один.
+    Conflict { packages: [String; 2], source: WidgetSource },
+    Missing,
+}
+
+/// Настоящий путь файла, если он внутри каталога: ссылка наружу вынесла бы любой файл диска.
+fn contained(dir: &str, file: &str) -> Option<String> {
+    let (dir, file) = (fs::canonicalize(dir).ok()?, fs::canonicalize(file).ok()?);
+    (file != dir && file.starts_with(&dir)).then(|| file.to_string_lossy().into_owned())
+}
+
+/// Каталоги, из которых проект берёт виджеты: свой, пакеты проекта, пакеты дома.
+struct Sources {
+    own: String,
+    /// Действующие пакеты: слой, имя, каталог.
+    packages: Vec<(&'static str, String, String)>,
+}
+
+impl Sources {
+    fn of(project: &str, home: &Path) -> Self {
+        let index = build_package_index(Some(project), &home_root(home).join("config.yml").to_string_lossy());
+        let packages = [PackageLayer::Project, PackageLayer::Home].into_iter().flat_map(|layer| active_packages(&index, layer)).map(|entry| (entry.layer.name(), entry.name.clone(), entry.dir.clone())).collect();
+        Self { own: join(&[&cabinet_dir(Path::new(project)).to_string_lossy(), "widgets"]), packages }
+    }
+
+    fn found(&self, kind: &str, id: &str, (layer, name, dir): &(&'static str, String, String)) -> Located {
+        let parts = join(&[dir, kind]);
+        match contained(&parts, &join(&[&parts, &format!("{id}{WIDGET_EXTENSION}")])) {
+            Some(file) => Located::Found { file, source: WidgetSource { layer, package: Some(name.clone()), foreign: Path::new(dir).join(INSTALL_MARK).exists() } },
+            None => Located::Missing,
+        }
+    }
+
+    /// Найденный выше и отвергнутый файл нижним слоем не подменяется.
+    fn widget(&self, id: &str) -> Located {
+        if !is_safe_segment(id) {
+            return Located::Missing;
+        }
+        let name = format!("{id}{WIDGET_EXTENSION}");
+        let own = join(&[&self.own, &name]);
+        if Path::new(&own).exists() {
+            return contained(&self.own, &own).map_or(Located::Missing, |file| Located::Found { file, source: WidgetSource { layer: "project", package: None, foreign: false } });
+        }
+        for layer in ["project", "home"] {
+            let having: Vec<_> = self.packages.iter().filter(|(of, _, dir)| *of == layer && Path::new(&join(&[dir, "widgets", &name])).exists()).collect();
+            match having.as_slice() {
+                [] => {}
+                [package] => return self.found("widgets", id, package),
+                [first, second, ..] => return Located::Conflict { packages: [first.1.clone(), second.1.clone()], source: WidgetSource { layer, package: Some(first.1.clone()), foreign: false } },
+            }
+        }
+        Located::Missing
+    }
+
+    fn screen(&self, package: &str, id: &str) -> Located {
+        if !is_safe_segment(id) {
+            return Located::Missing;
+        }
+        self.packages.iter().find(|(_, name, _)| name == package).map_or(Located::Missing, |found| self.found("screens", id, found))
+    }
+
+    /// Виджеты проекта по именам: вид без признака устаревания и файл.
+    fn widgets(&self) -> Vec<(Value, Option<String>)> {
+        let mut ids = list_widget_ids_in(&self.own);
+        ids.extend(self.packages.iter().flat_map(|(_, _, dir)| list_widget_ids_in(&join(&[dir, "widgets"]))));
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| match self.widget(&id) {
+                Located::Found { file, source } => Some((json!({ "id": id, "version": widget_version(&file)?, "source": source.view() }), Some(file))),
+                Located::Conflict { packages: [first, second], source } => Some((json!({ "id": id, "version": "conflict", "source": source.view(), "error": format!("Виджет {id} приносят два пакета одного слоя — {first} и {second}") }), None)),
+                Located::Missing => None,
+            })
+            .collect()
+    }
+
+    fn screens(&self) -> Vec<Value> {
+        let listed = self.packages.iter().flat_map(|package| list_widget_ids_in(&join(&[&package.2, "screens"])).into_iter().map(move |id| (package, id)));
+        listed
+            .filter_map(|(package, id)| match self.screen(&package.1, &id) {
+                Located::Found { file, source } => Some(json!({ "id": id, "version": widget_version(&file)?, "source": source.view() })),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Версия файла: время правки и размер.
+pub fn widget_version(file: &str) -> Option<String> {
+    dashboard_fingerprint(file).map(|(modified, size)| format!("{}:{}", js_number(modified), js_number(size)))
+}
+
+/// Файл по адресу `/widgets/<ключ>/<id>` либо `/widgets/<ключ>/<пакет>/<id>`; сегменты уже раскодированы.
+pub fn locate(runs_root: &str, home: &Path, engine_root: &Path, segments: &[String]) -> Located {
+    let (key, rest) = match segments {
+        [key, rest @ ..] if segments.iter().all(|segment| is_safe_segment(segment)) => (key, rest),
+        _ => return Located::Missing,
+    };
+    if key == BUILTIN_KEY {
+        let file = rest.first().filter(|_| rest.len() == 1).map(|id| join(&[&builtin_widgets_dir(engine_root), &format!("{id}{WIDGET_EXTENSION}")]));
+        return file.filter(|file| Path::new(file).exists()).map_or(Located::Missing, |file| Located::Found { file, source: WidgetSource { layer: "home", package: None, foreign: false } });
+    }
+    let Some(project) = project_path(runs_root, key).filter(|path| Path::new(path).exists()) else { return Located::Missing };
+    let sources = Sources::of(&project, home);
+    match rest {
+        [id] => sources.widget(id),
+        [package, id] => sources.screen(package, id),
+        _ => Located::Missing,
+    }
+}
+
+/// Раздел проекта в событии `widgets`.
+pub fn project_widgets(key: &str, project: &str, home: &Path) -> Value {
+    let sources = Sources::of(project, home);
+    let widgets: Vec<Value> = sources
+        .widgets()
+        .into_iter()
+        .map(|(mut view, file)| {
+            if let Some(deprecated) = file.and_then(|file| fs::read(file).ok()).and_then(|source| unresolved_import(&String::from_utf8_lossy(&source))) {
+                view["deprecated"] = deprecated;
+            }
+            view
+        })
+        .collect();
+    let mut view = json!({ "projectKey": key, "widgets": widgets });
+    let screens = sources.screens();
+    if !screens.is_empty() {
+        view["screens"] = json!(screens);
+    }
+    view
+}
+
+/// Отпечаток состава виджетов проекта: без чтения самих файлов.
+pub fn widgets_fingerprint(project: &str, home: &Path) -> String {
+    let sources = Sources::of(project, home);
+    let views = sources.widgets().into_iter().map(|(view, _)| view).chain(sources.screens());
+    views.map(|view| view.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Первый импорт, которого общие модули страницы не дают: такой виджет устарел.
+/// Разбор построчный и осторожный: чего не понял, о том молчит.
+fn unresolved_import(source: &str) -> Option<Value> {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*[\s\S]*?\*/").expect("постоянное выражение"));
+    static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::with_flags(r"(^|[^:])//.*$", "m").expect("постоянное выражение"));
+    static IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*import\s+(?:type\s+)?([^;]+?)\s+from\s+['"]([^'"]+)['"]\s*;?\s*$"#).expect("постоянное выражение"));
+    let text = BLOCK.replace_all(source, "");
+    let text = LINE.replace_all(&text, "$1");
+    for line in text.split('\n') {
+        let Some(found) = IMPORT.find(line) else { continue };
+        let part = |group: usize| found.group(group).map(|range| &line[range]).unwrap_or_default();
+        let (clause, specifier) = (part(1), part(2));
+        if specifier.starts_with('.') || specifier.starts_with('/') {
+            continue;
+        }
+        let Some(entry) = shared(specifier) else { return Some(json!({ "kind": "specifier", "name": specifier })) };
+        let named = clause.split_once('{').and_then(|(_, rest)| rest.split_once('}')).map(|(names, _)| names).unwrap_or_default();
+        let mut names = named.split(',').map(|name| name.split_whitespace().next().unwrap_or_default()).filter(|name| !name.is_empty());
+        if let Some(name) = names.find(|name| !entry.names.contains(name)) {
+            return Some(json!({ "kind": "name", "name": name }));
+        }
+    }
+    None
 }
 
 /// Корень проекта по ключу: реестр `added-projects.json`, без него — указатель `projects.json`.

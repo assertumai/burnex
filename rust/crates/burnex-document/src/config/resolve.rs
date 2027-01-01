@@ -223,8 +223,20 @@ pub fn resolve_config(options: &ResolveOptions) -> Result<Resolved, Fault> {
     Ok(Resolved { merged, global_path, project_path, config, foreign_plugins, shipped_plugins, package_agents, cwd: options.cwd.clone(), home: options.home.clone() })
 }
 
-fn has_subdirs(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir()))
+/// Браузерная половина плагина, у которого есть только она (`src/kernel/tree/manifest.ts`): её исполняет
+/// страница, движок для такого плагина не нужен. `None` — у плагина есть серверная половина либо манифест негоден.
+pub fn page_plugin(dir: &Path) -> Option<PathBuf> {
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("plugin.json")).ok()?).ok()?;
+    let named = |(field, value): (&String, &Value)| ["version", "description", "browser"].contains(&field.as_str()) && value.as_str().is_some_and(|text| !text.is_empty());
+    let half = manifest.as_object().filter(|fields| fields.iter().all(named))?.get("browser")?.as_str()?;
+    let root = dir.canonicalize().ok()?;
+    // Ссылка наружу вынесла бы на страницу любой файл диска. `join` от корня отбросил бы сам каталог.
+    dir.join(half.trim_start_matches('/')).canonicalize().ok().filter(|file| file.starts_with(&root))
+}
+
+/// Есть ли в каталоге плагинов такой, который исполняет движок.
+fn has_engine_plugins(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir() && page_plugin(&entry.path()).is_none()))
 }
 
 /// Участвуют ли в проекте плагины: ключ `plugins`, каталоги плагинов, патчи состава, плагины пакетов.
@@ -239,9 +251,9 @@ pub fn has_foreign_plugins(resolved: &Resolved, cwd: &Path) -> bool {
     if !resolved.foreign_plugins.is_empty() {
         return true;
     }
-    if [&home, &cabinet].iter().any(|dir| has_subdirs(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {
+    if [&home, &cabinet].iter().any(|dir| has_engine_plugins(&dir.join("plugins")) || dir.join("plugins.patch.yml").exists()) {
         return true;
     }
     let index = crate::packages::build_package_index(Some(&cwd.to_string_lossy()), &resolved.global_path.to_string_lossy());
-    index.packages.iter().filter(|package| package.is_active()).any(|package| has_subdirs(&Path::new(&package.dir).join("plugins")))
+    index.packages.iter().filter(|package| package.is_active()).any(|package| has_engine_plugins(&Path::new(&package.dir).join("plugins")))
 }

@@ -202,3 +202,23 @@ fn legacy_file_is_imported_once_and_never_overrides_the_database() {
     assert_eq!(serde_json::to_value(&stored[&format!("key1/{OLD}")]).unwrap()["total"]["billable_tokens"], json!(3));
     assert!(!stored.contains_key("key1/legacy-one"));
 }
+
+/// Старт сервера (`tidy_runs_root`): прогон без записи расхода её получает, проект без каталога уходит из истории вместе с расходом.
+#[test]
+fn start_fills_the_store_and_forgets_projects_without_a_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let runs = world(root.path());
+    fs::create_dir_all(runs.join("other").join(OLD)).unwrap();
+    let record = |key: &str, run: &str| store::read_usage_store(&runs).unwrap().contains_key(&format!("{key}/{run}"));
+    assert_eq!(burnex_views::removal::tidy_runs_root(&runs).unwrap(), ["/elsewhere"]);
+    assert!(record("key1", OLD) && record("key1", NEW) && !record("key1", LIVE));
+    assert!(!runs.join("other").exists() && runs.join("key1").join(OLD).exists());
+    let index: Value = serde_json::from_str(&fs::read_to_string(runs.join("projects.json")).unwrap()).unwrap();
+    assert_eq!(index.as_object().unwrap().keys().collect::<Vec<_>>(), ["key1"]);
+
+    // Каталог проекта исчез: уходят и прогоны, и записи расхода.
+    fs::remove_dir(root.path().join("project")).unwrap();
+    assert_eq!(burnex_views::removal::tidy_runs_root(&runs).unwrap().len(), 1);
+    assert!(!runs.join("key1").exists() && !record("key1", OLD));
+    assert!(burnex_views::removal::tidy_runs_root(&runs).unwrap().is_empty());
+}

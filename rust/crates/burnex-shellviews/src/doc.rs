@@ -1,18 +1,14 @@
-//! Чтение и запись файлов слоёв YAML. Нынешний движок правит файл через
-//! `Document` библиотеки `yaml` и сохраняет комментарии и вид записи
-//! пользователя. Здесь правится только файл «простого вида» — тот, чей текст
-//! совпадает с печатью собственного разбора (без комментариев, потоковой
-//! записи и переносов): для него правка дерева значений даёт тот же текст.
-//! Остальные файлы запись отдаёт Node ответом `NOT_PORTED`.
+//! Чтение и запись файлов слоёв YAML. Правится дерево значений, а текст файла — только там, где значение
+//! изменилось (`yaml_edit`): комментарии и вид записи пользователя остаются.
 
 use std::fs;
 
 use burnex_base::units::json_number;
 use burnex_document::paths::dirname;
-use burnex_document::yaml_out::stringify;
+use burnex_document::yaml_edit::edit;
 use serde_json::Value;
 
-use crate::{NOT_PORTED, Refusal};
+use crate::Refusal;
 
 /// Числа как в JavaScript: целое значение — целым.
 pub fn tidy(value: Value) -> Value {
@@ -28,53 +24,21 @@ pub fn parse_yaml(text: &str) -> Result<Value, String> {
     yaml_serde::from_str::<Value>(text).map(tidy).map_err(|error| error.to_string())
 }
 
-fn not_ported(why: &str) -> Refusal {
-    Refusal { status: NOT_PORTED, message: format!("Запись этого файла остаётся за Node: {why}"), file: None, at: None }
-}
-
-/// Есть ли в дереве то, что `Document` печатает иначе, чем печать значений:
-/// пустой список или объект (разобранный узел помнит потоковую запись).
-fn has_empty_collection(value: &Value) -> bool {
-    match value {
-        Value::Array(items) => items.is_empty() || items.iter().any(has_empty_collection),
-        Value::Object(fields) => fields.is_empty() || fields.values().any(has_empty_collection),
-        _ => false,
-    }
-}
-
-/// Строка, которую `Document` перенёс бы (ширина строки 80) или записал блоком.
-fn wraps(value: &Value) -> bool {
-    let long = |text: &str| text.contains('\n') || (text.chars().count() > 40 && text.contains(char::is_whitespace));
-    match value {
-        Value::String(text) => long(text),
-        Value::Array(items) => items.iter().any(wraps),
-        Value::Object(fields) => fields.iter().any(|(key, field)| long(key) || wraps(field)),
-        _ => false,
-    }
-}
-
-/// Открыть файл слоя для правки: `None` — файла нет; иначе его дерево.
+/// Открыть файл слоя для правки: `None` — файла нет; иначе его дерево и текст.
 /// `what` — «Routes file» либо «Dashboard file» для текста отказа.
-pub fn open_plain(path: &str, what: &str) -> Result<Option<Value>, Refusal> {
+pub fn open(path: &str, what: &str) -> Result<Option<(Value, String)>, Refusal> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Refusal::burnex(format!("{what} cannot be read: {path}")).file(path)),
     };
-    // Текст отказа разбора — слова библиотеки `yaml`: его называет Node.
-    let value = parse_yaml(&text).map_err(|_| not_ported("файл не разбирается как YAML"))?;
-    if has_empty_collection(&value) || wraps(&value) || stringify(&value, &[]) != text {
-        return Err(not_ported("в файле есть комментарии или своя запись"));
-    }
-    Ok(Some(value))
+    let value = parse_yaml(&text).map_err(|reason| Refusal::burnex(format!("{what} {path} is not valid YAML, write cancelled: {reason}")).file(path))?;
+    Ok(Some((value, text)))
 }
 
-/// Текст файла после правки.
-pub fn print(value: &Value) -> Result<String, Refusal> {
-    if wraps(value) {
-        return Err(not_ported("длинная строка переносится"));
-    }
-    Ok(stringify(value, &[]))
+/// Текст файла после правки; `source` — его текст до неё.
+pub fn print(path: &str, source: &str, value: &Value) -> Result<String, Refusal> {
+    edit(source, value).map_err(|reason| Refusal::burnex(format!("{path} cannot be edited from the dashboard, edit it by hand: {reason}")).file(path))
 }
 
 fn io_refusal(error: &std::io::Error) -> Refusal {

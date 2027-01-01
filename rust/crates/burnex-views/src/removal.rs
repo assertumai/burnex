@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::ledger::{ensure_usage_record, remove_usage_records};
-use crate::reader::{Paths, is_run_alive, list_runs, read_manifest_soft, read_status_soft};
+use crate::reader::{Paths, is_run_alive, list_projects, list_runs, read_manifest_soft, read_status_soft};
 use crate::select::dir_size;
 use crate::store::read_usage_store;
 
@@ -198,6 +198,25 @@ fn drop_project_entry(runs_root: &Path, key: &str) -> Result<(), String> {
     let document = serde_json::to_string_pretty(&Value::Object(index)).map_err(failure)?;
     fs::write(&index_path, format!("{document}\n")).map_err(failure)?;
     remove_all(&runs_root.join(key))
+}
+
+/// Уборка при старте сервера (`createUiServer`): дописать в хранилище расхода прогоны, которых в нём нет,
+/// и вычеркнуть проекты, чьего каталога больше нет, — с их прогонами и расходом. Возвращает пути вычеркнутых.
+pub fn tidy_runs_root(runs_root: &Path) -> Result<Vec<String>, String> {
+    let projects = list_projects(runs_root);
+    // Хранилище выводится из прогонов: отказ записи (корень только для чтения) старту не мешает.
+    if let Ok(present) = present_addresses(runs_root) {
+        let runs = projects.iter().flat_map(|(key, _)| list_runs(runs_root, key).into_iter().map(move |run| (key, run)));
+        let _ = runs.filter(|(key, run)| !present.contains(&format!("{key}/{run}"))).try_for_each(|(key, run)| ensure_usage_record(runs_root, key, &run).map(drop));
+    }
+    let orphans: Vec<(String, String)> = projects.into_iter().filter_map(|(key, path)| Some((key, path.filter(|path| !Path::new(path).exists())?))).collect();
+    if orphans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let addresses: Vec<String> = present_addresses(runs_root)?.into_iter().filter(|address| orphans.iter().any(|(key, _)| address.split_once('/').is_some_and(|(owner, _)| owner == key))).collect();
+    remove_usage_records(runs_root, &addresses)?;
+    orphans.iter().try_for_each(|(key, _)| drop_project_entry(runs_root, key))?;
+    Ok(orphans.into_iter().map(|(_, path)| path).collect())
 }
 
 /// Снять прогон целиком — из истории, а не только его содержимое.

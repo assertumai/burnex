@@ -2,8 +2,8 @@
 //! порождения, новый прогон создаёт отсоединённая команда `burnex resume` в
 //! каталоге проекта. Правила и ответы те же, что в `src/parts/ui/screens/run/server.ts`.
 //!
-//! План возобновления Rust строит только для прогона, который вёл его
-//! исполнитель; запрос о прогоне Node целиком ведёт Node.
+//! План прогона, который вёл исполнитель на Rust, строится здесь. Прогон движка на Node проверяет сама
+//! команда: `burnex resume --dry-run` отвечает раньше, чем прогон создан.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -30,7 +30,9 @@ static PLANNING: Mutex<()> = Mutex::new(());
 pub enum Accepted {
     /// Запрос годен: команда, которая возобновит прогон.
     Launch(Launch),
-    /// Прогон вёл Node (или проект знает только он): запрос ведёт Node.
+    /// Прогон вёл движок на Node: годность проверяет пробный запуск этой же команды.
+    Check(Launch),
+    /// В проекте чужие плагины: запрос ведёт Node.
     Node,
 }
 
@@ -63,16 +65,13 @@ pub fn accept(place: &Place, runs_root: &Path, body: &[u8]) -> Result<Accepted, 
         return Err((StatusCode::BAD_REQUEST, format!("Project {key} is unknown to the projects.json index")));
     };
 
-    // Чужой прогон, проект с плагинами вне поставки и конфигурацию, которая не разрешилась, знает Node.
-    let Ok(source) = Source::read(&paths.dir) else { return Ok(Accepted::Node) };
-    if !source.led_by_rust() {
-        return Ok(Accepted::Node);
-    }
     let project = Path::new(&cwd);
-    let Ok(resolved) = place.resolve(project) else { return Ok(Accepted::Node) };
+    let resolved = place.resolve(project).map_err(|fault| (StatusCode::BAD_REQUEST, fault.message))?;
     if has_foreign_plugins(&resolved, project) {
         return Ok(Accepted::Node);
     }
+    let launch = Launch { cwd: cwd.clone(), args: ["resume", &run_id, "--from", from].map(str::to_string).to_vec() };
+    let Some(source) = Source::read(&paths.dir).ok().filter(Source::led_by_rust) else { return Ok(Accepted::Check(launch)) };
     // Входы — те, с которыми шёл прошлый прогон.
     let inputs: Map<String, Value> = source.manifest["inputs"].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect();
     let engine_root = place.engine_root.to_string_lossy();
@@ -96,5 +95,5 @@ pub fn accept(place: &Place, runs_root: &Path, body: &[u8]) -> Result<Accepted, 
         let message = error.downcast::<Refusal>().map_or_else(|_| "The run cannot be resumed from this job".to_string(), |refusal| refusal.message);
         return Err((StatusCode::BAD_REQUEST, message));
     }
-    Ok(Accepted::Launch(Launch { cwd, args: ["resume", &run_id, "--from", from].map(str::to_string).to_vec() }))
+    Ok(Accepted::Launch(launch))
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use burnex_kernel::{Builtin, Kernel};
-use burnex_manifest::{CLI, INTERFACE, PIPELINES, PackageManifest, shipped_package};
+use burnex_manifest::{CLI, INTERFACE, PackageManifest, shipped_package};
 
 pub struct Interface {
     /// Путь к `bin.js` движка на Node.
@@ -21,13 +21,8 @@ impl Builtin for Interface {
     fn run(&self, kernel: &Arc<Kernel>, command: &str, args: &[String]) -> Result<i32> {
         match command {
             "serve" => crate::serve::run(kernel.clone(), &args.iter().map(String::as_str).collect::<Vec<_>>()),
-            // Демон на Node показывает прогоны и запускает их: без пайплайнов поднимать его незачем.
-            "up" => {
-                if let Err(error) = kernel.require_builtin(PIPELINES) {
-                    bail!("{error:#}. Интерфейс без пайплайнов: burnex serve");
-                }
-                crate::pipelines::exec_node(self.node_bin.as_deref(), command, args)
-            }
+            "up" => crate::daemon::up(kernel, args, crate::checks::engine_root(self.node_bin.as_deref())),
+            "down" => crate::daemon::down(args),
             _ => crate::pipelines::exec_node(self.node_bin.as_deref(), command, args),
         }
     }

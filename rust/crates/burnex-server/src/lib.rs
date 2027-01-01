@@ -14,12 +14,19 @@ use std::sync::Arc;
 
 pub mod decide;
 pub mod events;
+mod exec;
 mod files;
 pub mod launch;
+mod models;
+mod picker;
 pub mod recover;
 pub mod resume;
 pub mod schedule;
+mod secrets;
 mod shell;
+mod system;
+mod update;
+mod widgets;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -55,6 +62,12 @@ struct App {
     place: Option<schedule::Place>,
     /// Наблюдатель потока событий и его слушатели.
     events: Arc<events::Hub>,
+    /// Исходы проб моделей.
+    models: models::Memory,
+    /// Сборщик виджетов и плагинов страницы.
+    compiler: widgets::Compiler,
+    /// Действия над установкой и исход проверки обновления.
+    system: system::Memory,
 }
 
 impl App {
@@ -91,6 +104,11 @@ impl From<Option<String>> for Upstream {
 
 fn fail(status: StatusCode, message: impl std::fmt::Display) -> Response {
     (status, axum::Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+/// Где модели `burnex-project` берут файлы.
+pub(crate) fn project_place(place: &schedule::Place) -> burnex_project::Place {
+    burnex_project::Place { burnex_home: place.burnex_home.clone(), user_home: place.user_home.clone(), engine_root: place.engine_root.clone() }
 }
 
 /// Ответ экрана теми же заголовками, что `sendJson` сервера Node.
@@ -391,7 +409,7 @@ fn pairs(headers: &HeaderMap, skip: &[&str]) -> Vec<(String, String)> {
 /// Endpoint пакета: `/api/packages/<пакет>/<имя>[/<путь>]`.
 async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let parts: Vec<&str> = parts.split('/').collect();
-    let [package, name, rest @ ..] = parts.as_slice() else { return forward(&app, method, uri, headers, body).await };
+    let [package, name, inner @ ..] = parts.as_slice() else { return rest(State(app), method, uri, headers, body).await };
     if let Err(refusal) = guard(&app, &method, &headers) {
         return refusal;
     }
@@ -401,7 +419,7 @@ async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method:
     // Пакет не видит ни токена сеанса, ни куки и авторизации страницы.
     let request = WebRequest {
         method: method.to_string(),
-        path: rest.join("/"),
+        path: inner.join("/"),
         query: uri.query().unwrap_or_default().to_string(),
         headers: pairs(&headers, &["cookie", "authorization", SESSION_HEADER, "host"]),
         body: body.to_vec(),
@@ -428,25 +446,56 @@ async fn package_endpoint(State(app): Shared, Path(parts): Path<String>, method:
     response
 }
 
-/// Страница интерфейса лежит в поставке: чтобы открыть её, Node не нужен.
-fn without_node(app: &App, method: &Method, path: &str) -> Response {
-    use burnex_shellviews::assets;
-    match &app.place {
-        Some(place) if method == Method::GET && assets::place_of(path) == assets::Place::Page => {
-            let page = assets::page_reply(&assets::dashboard_path(&place.engine_root.to_string_lossy()));
-            let mut response = (StatusCode::from_u16(page.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), page.body).into_response();
-            for (name, value) in page.headers {
-                response.headers_mut().insert(name, HeaderValue::from_static(value));
-            }
-            response
-        }
-        _ => fail(StatusCode::NOT_FOUND, "этот маршрут исполняет сервер на Node, а он не запущен"),
+/// Ответ со статикой поставки.
+pub(crate) fn asset(asset: burnex_shellviews::assets::Asset) -> Response {
+    let mut response = (StatusCode::from_u16(asset.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), asset.body).into_response();
+    for (name, value) in asset.headers {
+        response.headers_mut().insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Запрос вне экранов: страница, её модули, известный адрес с чужим методом или неизвестный адрес.
+/// Движок на Node спрашивают, только когда он поднят: адрес мог объявить его плагин.
+async fn rest(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    use burnex_shellviews::assets::{Place, dashboard_path, page_reply, place_of};
+    if method != Method::GET && !own_origin(&headers, app.port) {
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+    }
+    let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
+    let target = place_of(uri.path());
+    if method != Method::GET && target != Place::Api {
+        return node_fail(StatusCode::METHOD_NOT_ALLOWED, "The dashboard has no such action");
+    }
+    match target {
+        Place::Page => asset(page_reply(&dashboard_path(&place.engine_root.to_string_lossy()))),
+        Place::Shared => widgets::shared(&uri),
+        Place::Widget => widgets::widget(&app, place, &uri, &headers).await,
+        Place::Plugin => match widgets::plugin(&app, place, &uri).await {
+            Some(response) => response,
+            None => forward(&app, method, uri, headers, body).await,
+        },
+        Place::Api if app.upstream.get().is_some() => forward(&app, method, uri, headers, body).await,
+        Place::Api => node_fail(StatusCode::NOT_FOUND, format!("No such route: {method} {}", uri.path())),
     }
 }
 
-/// Всё, чего передний сервер не знает, уходит серверу на Node. Ответ идёт потоком: SSE не копится.
+/// Известный адрес с методом, которого у него нет.
+async fn no_action(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if method != Method::GET && !own_origin(&headers, app.port) {
+        return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
+    }
+    if app.upstream.get().is_some() {
+        return forward(&app, method, uri, headers, body).await;
+    }
+    node_fail(StatusCode::METHOD_NOT_ALLOWED, "The dashboard has no such action")
+}
+
+/// Вызов, который без плагинов на JavaScript не исполнить, уходит движку на Node. Ответ идёт потоком: SSE не копится.
 async fn forward(app: &App, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(upstream) = app.upstream.get().filter(|_| app.pipelines().is_ok()) else { return without_node(app, &method, uri.path()) };
+    let Some(upstream) = app.upstream.get().filter(|_| app.pipelines().is_ok()) else {
+        return node_fail(StatusCode::SERVICE_UNAVAILABLE, "Плагины на JavaScript исполняет движок на Node, а он не запущен. Причина — в журнале burnex");
+    };
     let target = format!("{upstream}{}", uri.path_and_query().map(|path| path.as_str()).unwrap_or("/"));
     let mut request = app.client.request(method, target).body(body);
     for (name, value) in &headers {
@@ -469,18 +518,19 @@ async fn forward(app: &App, method: Method, uri: Uri, headers: HeaderMap, body: 
     response
 }
 
-async fn forward_any(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    forward(&app, method, uri, headers, body).await
+/// Ответ сервера на Node в JSON; `None` — движок не поднят либо отказал.
+pub(crate) async fn ask_node(app: &App, path: &str) -> Option<Value> {
+    let answer = app.client.get(format!("{}{path}", app.upstream.get()?)).send().await.ok()?.error_for_status().ok()?;
+    serde_json::from_str(&answer.text().await.ok()?).ok()
 }
 
-/// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
-/// Экран расписаний: модель строит Rust; проект с плагинами или пайплайнами пакетов ведёт Node.
+/// Экран расписаний: модель строит Rust; проект с чужими плагинами ведёт Node.
 async fn schedule_screen(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     if let Some(place) = app.place.clone() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64);
         // Модель читает файлы проектов: вне потока, который обслуживает соединения.
         if let Ok(Some(view)) = tokio::task::spawn_blocking(move || schedule::build_schedule(&place, now)).await {
-            return axum::Json(view).into_response();
+            return node_json(StatusCode::OK, &view);
         }
     }
     forward(&app, method, uri, headers, body).await
@@ -493,18 +543,18 @@ async fn run_decision(State(app): Shared, method: Method, uri: Uri, headers: Hea
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
     // Проверка читает файлы прогона: вне потока, который обслуживает соединения.
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| decide::accept(&runs_root, &body))).await;
+    let accepted = tokio::task::spawn_blocking(move || decide::accept(&schedule::runs_root(&place), &body)).await;
     let launch = match accepted {
-        Ok(Some(Ok(launch))) => launch,
-        Ok(Some(Err((status, message)))) => return node_fail(status, message),
-        _ => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Ok(launch)) => launch,
+        Ok(Err((status, message))) => return node_fail(status, message),
+        Err(error) => return node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     };
     launch::launch_detached(&launch);
     node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
 }
 
 /// Возобновление с экрана: проверку ведёт Rust, новый прогон создаёт отсоединённая команда `burnex resume`.
-/// Запрос о прогоне, который вёл Node, уходит Node.
+/// Прогон проекта с чужими плагинами возобновляет Node.
 async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
     if !own_origin(&headers, app.port) {
@@ -512,15 +562,22 @@ async fn run_resume(State(app): Shared, method: Method, uri: Uri, headers: Heade
     }
     let asked = body.clone();
     // Проверка читает журнал и дерево проекта: вне потока, который обслуживает соединения.
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| resume::accept(&place, &runs_root, &asked))).await;
+    let accepted = tokio::task::spawn_blocking(move || resume::accept(&place, &schedule::runs_root(&place), &asked)).await;
     match accepted {
-        Ok(Some(Ok(resume::Accepted::Launch(launch)))) => {
+        Ok(Ok(resume::Accepted::Launch(launch))) => {
             launch::launch_detached(&launch);
             node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
         }
-        Ok(Some(Ok(resume::Accepted::Node))) => forward(&app, method, uri, headers, body).await,
-        Ok(Some(Err((status, message)))) => node_fail(status, message),
-        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Ok(resume::Accepted::Check(launch))) => match launch::check(&launch).await {
+            Ok(()) => {
+                launch::launch_detached(&launch);
+                node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
+            }
+            Err(message) => node_fail(StatusCode::BAD_REQUEST, message),
+        },
+        Ok(Ok(resume::Accepted::Node)) => forward(&app, method, uri, headers, body).await,
+        Ok(Err((status, message))) => node_fail(status, message),
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 
@@ -529,17 +586,21 @@ pub(crate) async fn run_launch(app: Arc<App>, place: schedule::Place, headers: H
     if !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }
-    let accepted = tokio::task::spawn_blocking(move || schedule::runs_root(&place).map(|runs_root| launch::accept(&place, &runs_root, &body).map(|accepted| (accepted, runs_root)))).await;
+    let accepted = tokio::task::spawn_blocking(move || {
+        let runs_root = schedule::runs_root(&place);
+        launch::accept(&place, &runs_root, &body).map(|accepted| (accepted, runs_root))
+    }).await;
     match accepted {
-        Ok(Some(Ok((accepted, runs_root)))) => {
+        Ok(Ok((accepted, runs_root))) => {
             launch::launch_run(&accepted.launch, runs_root, accepted.project_key);
             node_json(StatusCode::ACCEPTED, &json!({ "ok": true }))
         }
-        Ok(Some(Err((status, message)))) => node_fail(status, message),
-        _ => node_fail(StatusCode::INTERNAL_SERVER_ERROR, "Runs root is not resolved"),
+        Ok(Err((status, message))) => node_fail(status, message),
+        Err(error) => node_fail(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 
+/// Собрать сервер. `port` — порт, на котором он будет слушать: по нему сверяются `Host` и `Origin`.
 pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, place: Option<schedule::Place>) -> Result<Router> {
     let app = Arc::new(App {
         sandbox: Sandbox::new(kernel.clone())?,
@@ -551,6 +612,9 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
         port,
         place,
         events: events::Hub::new(events::POLL),
+        models: models::Memory::default(),
+        compiler: widgets::Compiler::default(),
+        system: system::Memory::new(),
     });
     let kernel_routes = Router::new()
         .route("/session", get(session))
@@ -567,12 +631,19 @@ pub fn router(kernel: Arc<Kernel>, upstream: impl Into<Upstream>, port: u16, pla
         .nest("/api/kernel", kernel_routes)
         .route("/api/packages/{*parts}", any(package_endpoint))
         .route("/api/events", any(events::stream))
-        .route("/api/schedule", get(schedule_screen).fallback(forward_any))
-        .route("/api/run/decision", post(run_decision).fallback(forward_any))
-        .route("/api/design-render", get(files::design_render).fallback(forward_any))
-        .route("/api/vendor/mermaid.js", get(files::mermaid_bundle).fallback(forward_any))
-        .route("/api/run/resume", post(run_resume).fallback(forward_any))
-        .fallback(forward_any)
+        .route("/api/schedule", get(schedule_screen).fallback(no_action))
+        .route("/api/run/decision", post(run_decision).fallback(no_action))
+        .route("/api/design-render", get(files::design_render).fallback(no_action))
+        .route("/api/vendor/mermaid.js", get(files::mermaid_bundle).fallback(no_action))
+        .route("/api/system", get(system::health).fallback(no_action))
+        .route("/api/system/update", get(system::update_check).post(system::update).fallback(no_action))
+        .route("/api/system/autostart", post(system::autostart).fallback(no_action))
+        .route("/api/system/log", get(system::log).fallback(no_action))
+        .route("/api/models", get(models::list).fallback(no_action))
+        .route("/api/secrets", get(secrets::list).fallback(no_action))
+        .route("/api/projects/pick", post(picker::pick).fallback(no_action))
+        .route("/api/run/resume", post(run_resume).fallback(no_action))
+        .fallback(rest)
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), guard_pipelines))
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))

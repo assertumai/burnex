@@ -2,31 +2,47 @@
 //! те же действия, что у `Document` библиотеки `yaml` в `src/parts/ui/settings.ts`:
 //! `setIn`, `deleteIn`, `hasIn`, `getIn` с теми же отказами.
 //!
-//! Библиотека правит дерево с сохранением комментариев и вида записи. Здесь
-//! дерево — простые значения, поэтому правится только файл в каноническом
-//! виде (печать разобранного текста даёт тот же текст). Остальные файлы
-//! правит движок на Node: `Stop::Foreign`.
+//! Правится дерево значений, а текст файла — только там, где значение изменилось (`yaml_edit`):
+//! комментарии и вид остальной записи остаются.
 
 use std::fs;
 use std::path::Path;
 
-use burnex_document::schema::{Kind, explain, schema_of};
-use burnex_document::yaml_out::stringify;
+use burnex_document::schema::{Kind, first_failure, schema_of};
+use burnex_document::yaml_edit::edit;
 use serde_json::{Map, Value};
+
+use crate::Refusal;
 
 /// Почему правка не состоялась.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
-    /// Случай, который знает только движок на Node.
-    Foreign,
+    /// Правку нельзя записать: файл негоден либо станет таким.
+    Refused(String),
     /// Отказ библиотеки `yaml`: текст ошибки. У Node это ответ 500.
     Failed(String),
+}
+
+impl From<Stop> for Refusal {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Refused(message) => Self::bad(message),
+            Stop::Failed(message) => Self::internal(message),
+        }
+    }
 }
 
 /// Дерево файла настроек. `None` — пустой файл.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub contents: Option<Value>,
+    /// Текст файла до правки.
+    source: String,
+}
+
+/// На пути ключа стоит не объект: схема настроек такого не пропускает.
+pub(crate) fn misplaced(key: &str) -> Stop {
+    Stop::Refused(format!("The configuration file has an unexpected value at {key}: fix it by hand"))
 }
 
 fn expected(key: &str, rest: &[&str]) -> Stop {
@@ -37,17 +53,12 @@ fn collection_from(path: &[&str], value: Value) -> Value {
     path.iter().rev().fold(value, |inner, key| Value::Object(Map::from_iter([(key.to_string(), inner)])))
 }
 
-/// Строка, которую библиотека печатает не простым словом: у заменяемого значения она сохранила бы вид записи.
-fn styled(value: &Value) -> bool {
-    value.is_string() && stringify(value, &[]).starts_with(['"', '\'', '|', '>'])
-}
-
 impl Document {
     fn fields(&mut self) -> Result<Option<&mut Map<String, Value>>, Stop> {
         match &mut self.contents {
             None => Ok(None),
             Some(Value::Object(fields)) => Ok(Some(fields)),
-            Some(_) => Err(Stop::Foreign),
+            Some(_) => Err(misplaced("the top level")),
         }
     }
 
@@ -69,9 +80,6 @@ impl Document {
         for (index, key) in path.iter().enumerate() {
             let rest = &path[index + 1..];
             if rest.is_empty() {
-                if node.get(*key).is_some_and(|old| !old.is_object() && !old.is_array() && !value.is_object() && !value.is_array() && styled(old)) {
-                    return Err(Stop::Foreign);
-                }
                 node.insert(key.to_string(), value);
                 return Ok(());
             }
@@ -81,10 +89,10 @@ impl Document {
                     return Ok(());
                 }
                 Some(Value::Object(_)) => {}
-                Some(Value::Array(_)) => return Err(Stop::Foreign),
+                Some(Value::Array(_)) => return Err(misplaced(key)),
                 Some(_) => return Err(expected(key, rest)),
             }
-            node = node.get_mut(*key).and_then(Value::as_object_mut).ok_or(Stop::Foreign)?;
+            node = node.get_mut(*key).and_then(Value::as_object_mut).ok_or_else(|| misplaced(key))?;
         }
         Ok(())
     }
@@ -99,7 +107,7 @@ impl Document {
             }
             node = match node.get_mut(*key) {
                 Some(Value::Object(inner)) => inner,
-                Some(Value::Array(_)) => return Err(Stop::Foreign),
+                Some(Value::Array(_)) => return Err(misplaced(key)),
                 _ => return Err(expected(key, rest)),
             };
         }
@@ -123,30 +131,23 @@ impl Document {
 
 /// Прочитать файл настроек для правки. Файла нет — пустой документ.
 pub fn read_document(file: &Path) -> Result<Document, Stop> {
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
+    let source = match fs::read_to_string(file) {
+        Ok(source) => source,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => return Err(Stop::Foreign),
+        Err(error) => return Err(Stop::Failed(error.to_string())),
     };
-    if text.is_empty() {
-        return Ok(Document { contents: None });
-    }
-    let value: Value = yaml_serde::from_str(&text).map_err(|_| Stop::Foreign)?;
-    // Комментарии, кавычки по вкусу автора, запись в строку: такой файл правит Node.
-    if !value.is_object() || stringify(&value, &[]) != text {
-        return Err(Stop::Foreign);
-    }
-    Ok(Document { contents: Some(value) })
+    let value: Value = yaml_serde::from_str(&source).map_err(|error| Stop::Refused(format!("{} is not valid YAML: {error}", file.display())))?;
+    Ok(Document { contents: Some(value).filter(|value| !value.is_null()), source })
 }
 
 /// Проверить правленый документ схемой конфигурации и записать его: временный файл, затем подмена.
 pub fn write_document(file: &Path, document: &Document) -> Result<(), Stop> {
-    let Some(value) = &document.contents else { return Err(Stop::Foreign) };
-    let text = stringify(value, &[]);
-    // Библиотека переносит строки длиннее 80 знаков; здесь переноса нет.
-    if text.lines().any(|line| line.chars().count() > 80) || explain(schema_of(Kind::Config), value).is_some() {
-        return Err(Stop::Foreign);
+    // В пустом файле нечего было удалять: записывать тоже нечего.
+    let Some(value) = &document.contents else { return Ok(()) };
+    if let Some(failure) = first_failure(schema_of(Kind::Config), value) {
+        return Err(Stop::Refused(format!("The patch does not pass the configuration schema: {}", failure.message)));
     }
+    let text = edit(&document.source, value).map_err(|reason| Stop::Refused(format!("{} cannot be edited from the dashboard, edit it by hand: {reason}", file.display())))?;
     let failed = |error: std::io::Error| Stop::Failed(error.to_string());
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(failed)?;

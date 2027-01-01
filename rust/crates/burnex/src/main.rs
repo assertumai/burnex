@@ -5,6 +5,7 @@ extern crate burnex_base;
 
 mod checks;
 mod connection;
+mod daemon;
 mod develop;
 mod interface;
 mod marketplace;

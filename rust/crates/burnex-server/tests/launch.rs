@@ -120,8 +120,8 @@ fn resume_request_is_checked_before_the_plan() {
     assert_eq!(refused(json!({ "run": "key1/missing", "from": "build" })), (StatusCode::NOT_FOUND, "Run missing not found".to_string()));
     fs::create_dir_all(runs.join("ghost/run1")).unwrap();
     assert_eq!(refused(json!({ "run": "ghost/run1", "from": "build" })).1, "Project ghost is unknown to the projects.json index");
-    // Прогон вёл Node: план строит он.
-    assert_eq!(ask(json!({ "run": run, "from": "build" })).unwrap(), resume::Accepted::Node);
+    // Прогон вёл Node: годность проверяет пробный запуск команды.
+    assert!(matches!(ask(json!({ "run": run, "from": "build" })).unwrap(), resume::Accepted::Check(launch) if launch.args == ["resume", RUN, "--from", "build"]));
 
     // Прогон исполнителя Rust, чей пайплайн сегодня не раскрывается: отказ остаётся на кнопке.
     let manifest_file = runs.join("key1").join(RUN).join("run.json");
