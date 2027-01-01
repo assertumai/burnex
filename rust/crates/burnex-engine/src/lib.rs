@@ -43,7 +43,7 @@ use anyhow::{Context, Result, bail};
 use burnex_document::config::typed::Config;
 use burnex_document::graph::{AllMarker, Graph, JobNode, Needs, build_graph, loop_entry_points, loop_exit};
 use burnex_document::lock::{pipeline_lock_hash, serialize_lock};
-use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, Predicate, StepBody};
+use burnex_document::model::{Budget, ExpandedPipeline, Job, Loop, Pipeline, StepBody};
 use burnex_journal::clock::{self, iso, now_ms};
 use burnex_journal::progress::render_line;
 use burnex_journal::{Event, RunManifest, RunStatus, RunWriter, UsageReport, atomic_write, short_run_id};
@@ -104,52 +104,10 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
     build_graph(&nodes).0
 }
 
-/// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<String> {
-    let pipeline = &expanded.pipeline;
-    let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
-    if agents && let Some(what) = uncollectable(&pipeline.context, false) {
-        return Some(format!("{what} (контекст пайплайна)"));
-    }
-    for job in &pipeline.jobs {
-        let at = |what: &str| Some(format!("{what} (работа {})", job.id));
-        let agentic = job.steps.iter().any(|step| matches!(step.body, StepBody::Agent { .. }));
-        if let Some(what) = uncollectable(&job.context, true).filter(|_| agentic) {
-            return at(what);
-        }
-        let checks = job.until.iter().flat_map(|until| &until.check).map(|predicate| (predicate, format!("работа {}", job.id)));
-        let expects = job.steps.iter().flat_map(|step| step.common.expect.iter().map(move |predicate| (predicate, format!("шаг {}/{}", job.id, step.common.id))));
-        if let Some((predicate, place)) = checks.chain(expects).find(|(predicate, _)| !step::supported_predicate(predicate)) {
-            return Some(format!("предикат {} ({place})", predicate_name(predicate)));
-        }
-        for step in &job.steps {
-            let at = |what: &str| Some(format!("{what} (шаг {}/{})", job.id, step.common.id));
-            match &step.body {
-                StepBody::Run { .. } => {}
-                StepBody::Agent { profile_context, .. } => {
-                    if let Some(what) = profile_context.as_deref().and_then(|entries| uncollectable(entries, false)) {
-                        return at(what);
-                    }
-                    if let Some(what) = uncollectable(&step.common.context, true) {
-                        return at(what);
-                    }
-                }
-                StepBody::Plugin { name, .. } if name == "decision" => {}
-                StepBody::Script { .. } => {}
-                // Участники шагов `review` и `discuss` — вызовы агентов: к ним те же требования.
-                StepBody::Review { .. } | StepBody::Discuss { .. } => {
-                    if let Some(what) = panel::unsupported(step) {
-                        return at(&what);
-                    }
-                    if let Some(what) = [(&pipeline.context, false), (&job.context, true), (&step.common.context, true)].into_iter().find_map(|(entries, late)| uncollectable(entries, late)) {
-                        return at(what);
-                    }
-                }
-                other => return at(&format!("шаг вида {}", other.kind())),
-            }
-        }
-    }
-    None
+/// Шаг, который вносит плагин на JS: его ведёт только движок Node — со всем прогоном.
+pub fn unsupported(expanded: &ExpandedPipeline) -> Option<String> {
+    let foreign = |step: &burnex_document::model::Step| matches!(&step.body, StepBody::Plugin { name, .. } if name != "decision");
+    expanded.pipeline.jobs.iter().flat_map(|job| job.steps.iter().map(move |step| (job, step))).find(|(_, step)| foreign(step)).map(|(job, step)| format!("шаг вида {} (шаг {}/{})", step.body.kind(), job.id, step.common.id))
 }
 
 /// Время с момента `since` за вычетом ожиданий решения: они могут перекрываться у параллельных работ.
@@ -186,33 +144,6 @@ impl Engine<'_> {
         }
         Ok(())
     }
-}
-
-/// Путь без отложенных подстановок `${…}`: к сборке контекста работы и шага они уже раскрыты.
-fn without_late(path: &str) -> String {
-    let mut out = String::new();
-    let mut rest = path;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        rest = rest[start..].find('}').map_or("", |end| &rest[start + end + 1..]);
-    }
-    out + rest
-}
-
-/// Запись контекста, которую исполнитель не собирает: знание и шаблон путей со скобками
-/// (перечисление `{a,b}` и класс `[…]`). `late` — уровень работы или шага, где подстановки раскрываются до сборки.
-fn uncollectable(entries: &[burnex_document::model::ContextEntry], late: bool) -> Option<&'static str> {
-    use burnex_document::model::ContextEntry;
-    entries.iter().find_map(|entry| match entry {
-        ContextEntry::Text { .. } => None,
-        ContextEntry::Path { path, .. } if Some(if late { without_late(path) } else { path.clone() }).is_some_and(|path| context::is_pattern(&path) && path.contains(['[', '{'])) => Some("шаблон контекста со скобками"),
-        ContextEntry::Path { .. } => None,
-        ContextEntry::Knowledge { .. } | ContextEntry::ItemRefs { .. } => None,
-    })
-}
-
-fn predicate_name(predicate: &Predicate) -> String {
-    serde_json::to_value(predicate).ok().and_then(|value| value.get("kind").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
 }
 
 pub(crate) fn make_dir(dir: &Path) -> Result<()> {
@@ -623,7 +554,7 @@ pub struct Finished {
 pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
     let expanded = options.expanded;
     let pipeline = &expanded.pipeline;
-    if let Some(what) = unsupported(expanded, options.config) {
+    if let Some(what) = unsupported(expanded) {
         bail!("исполнитель на Rust пока не умеет: {what}. Запустите прогон без BURNEX_EXECUTOR=rust");
     }
     let graph = graph_of(pipeline);
@@ -633,6 +564,7 @@ pub fn run_pipeline(options: RunOptions) -> Result<Finished> {
         return Err(workspace::preflight("Режим worktree требует репозитория git. Вне репозитория доступен режим copy — он работает с незакоммиченными изменениями и без git".to_string(), "workspace.mode", &pipeline.file).into());
     }
     workspace::check_nested(pipeline, options.cwd, nested)?;
+    workspace::check_runs_root(options.runs_root, options.cwd, &pipeline.file)?;
     // Репозиторий без первого коммита записи не даёт.
     let source_commits: IndexMap<String, String> = match anchor_kind {
         Kind::Manifest => IndexMap::new(),

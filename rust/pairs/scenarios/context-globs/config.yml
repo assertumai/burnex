@@ -1,0 +1,6 @@
+version: 1
+agents:
+  strict:
+    backend: claude
+    context:
+      - ../strategies/note-[1-2].md

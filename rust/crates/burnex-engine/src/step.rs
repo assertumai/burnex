@@ -38,25 +38,22 @@ pub(crate) fn own_binary() -> String {
     std::env::current_exe().map_or_else(|_| "burnex".to_string(), |path| path.to_string_lossy().into_owned())
 }
 
-/// Умеет ли исполнитель эту проверку.
-pub(crate) fn supported_predicate(predicate: &Predicate) -> bool {
-    match predicate {
-        Predicate::Matches { pattern } | Predicate::NotMatches { pattern } => compile(pattern).is_some(),
-        _ => true,
-    }
-}
-
-/// Регулярное выражение правил ECMAScript: `/тело/флаги` либо голое тело.
-fn compile(pattern: &str) -> Option<regress::Regex> {
+/// Есть ли в тексте совпадение с выражением ECMAScript: `/тело/флаги` либо голое тело. Негодное выражение — отказ словами V8.
+fn found_in(pattern: &str, text: &str) -> Result<bool> {
     let (body, flags) = match pattern.strip_prefix('/').and_then(|rest| rest.rsplit_once('/')) {
         Some((body, flags)) if flags.chars().all(|flag| flag.is_ascii_lowercase()) => (body, flags),
         _ => (pattern, ""),
     };
-    // `g` на первую проверку не влияет; привязку `y` и индексы `d` исполнитель не ведёт.
-    if flags.chars().any(|flag| !"gimsu".contains(flag)) {
-        return None;
+    let strange = flags.char_indices().any(|(index, flag)| !"dgimsuvy".contains(flag) || flags[..index].contains(flag));
+    if strange || flags.contains('u') && flags.contains('v') {
+        bail!("Invalid flags supplied to RegExp constructor '{flags}'");
     }
-    regress::Regex::with_flags(body, flags.replace('g', "").as_str()).ok()
+    if let Some(defect) = burnex_document::ajv::pattern_defect(body, flags) {
+        bail!("{defect}");
+    }
+    let found = regress::Regex::with_flags(body, flags).context("выражение предиката не разобрано")?.find(text);
+    // `y` ищет совпадение только с начала; `g` и `d` на первую проверку не влияют.
+    Ok(found.is_some_and(|found| !flags.contains('y') || found.start() == 0))
 }
 
 /// Подходит ли путь под глоб границ: `**` — любая глубина, `*` и `?` — внутри одного имени.
@@ -851,11 +848,11 @@ impl Engine<'_> {
                     }
                 },
                 Predicate::Matches { pattern } => {
-                    let found = compile(pattern).context("выражение предиката не разобрано")?.find(check.text).is_some();
+                    let found = found_in(pattern, check.text)?;
                     verdict("matches", found, json!(pattern), &|| format!("в выводе нет совпадения с {pattern}"))
                 }
                 Predicate::NotMatches { pattern } => {
-                    let found = compile(pattern).context("выражение предиката не разобрано")?.find(check.text).is_some();
+                    let found = found_in(pattern, check.text)?;
                     verdict("not_matches", !found, json!(pattern), &|| format!("в выводе найдено запрещённое совпадение с {pattern}"))
                 }
                 Predicate::ChangedOnly { globs } => match &check.changed {

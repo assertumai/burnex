@@ -349,6 +349,28 @@ pub(crate) fn preflight(text: String, at: &str, file: &str) -> burnex_base::Faul
     fault.file(Some(file)).at(Some(at))
 }
 
+/// Настоящий путь; несозданный хвост дописывается как есть: ссылок в нём быть не может.
+fn real_or_literal(path: &Path) -> PathBuf {
+    match (fs::canonicalize(path), path.parent(), path.file_name()) {
+        (Ok(real), _, _) => real,
+        (Err(_), Some(parent), Some(name)) => real_or_literal(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Журнал прогона обязан лежать вне рабочего дерева: иначе каждый шаг менял бы дерево записью собственного журнала.
+pub(crate) fn check_runs_root(runs_root: &Path, cwd: &Path, file: &str) -> Result<()> {
+    let runs = real_or_literal(runs_root);
+    if !runs.starts_with(real_or_literal(cwd)) {
+        return Ok(());
+    }
+    Err(burnex_base::Fault::new(format!("Каталог прогонов лежит внутри рабочего дерева: {}", runs.display()))
+        .file(Some(file))
+        .at(Some("runs.root"))
+        .hint("Журнал прогона попал бы в состояние дерева и обесценил бы каждый шаг. Вынесите runs.root за пределы проекта")
+        .into())
+}
+
 /// Пригоден ли объявленный состав вложенных репозиториев для прогона: те же отказы, что у предстартовой проверки движка.
 pub(crate) fn check_nested(pipeline: &Pipeline, cwd: &Path, nested: &[String]) -> Result<()> {
     if nested.is_empty() {

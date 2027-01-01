@@ -169,11 +169,6 @@ impl Plan {
     }
 }
 
-/// Чего возобновление на Rust ещё не умеет в этом пайплайне, если такое есть.
-pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<String> {
-    crate::unsupported(expanded, _config)
-}
-
 /// Заметка о том, на чём оборвался прошлый прогон: её получит первый переисполняемый шаг агента.
 /// Работа, продолжающая оборванную сессию, не упала: ей достаётся запись о прерывании.
 fn previous_failure(source: &Source, continuing: &HashSet<String>) -> Option<String> {

@@ -169,12 +169,11 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
     // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
-    // Прогон Rust возобновляет только Rust: по умолчанию он берёт лишь то, что сумеет и возобновить.
-    if !strict && !dry_run && burnex_engine::resume::unsupported(&expanded, &place.resolved.config).is_some() {
+    if !strict && !dry_run && burnex_engine::unsupported(&expanded).is_some() {
         return Ok(None);
     }
     // Строгий режим отвечает за исполнителя и в пробном запуске: неумение — отказ.
-    if strict && let Some(what) = burnex_engine::unsupported(&expanded, &place.resolved.config) {
+    if strict && let Some(what) = burnex_engine::unsupported(&expanded) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Запустите прогон без BURNEX_EXECUTOR=rust".to_string()))));
     }
     // До записи прогона и при пробном запуске: отказ не оставляет после себя каталога журнала.
@@ -186,9 +185,6 @@ fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Opti
         return Ok(Some(CONFIG_ERROR));
     }
     if dry_run {
-        if strict && let Some(what) = burnex_engine::resume::unsupported(&expanded, &place.resolved.config) {
-            println!("предупреждение: возобновить такой прогон исполнитель на Rust не сможет: {what}");
-        }
         println!("ok: {target} — проверка пройдена, прогон не запускался");
         return Ok(Some(0));
     }
@@ -225,7 +221,10 @@ fn refuse(message: String, hint: Option<String>) -> i32 {
 
 /// Возобновление прогона исполнителем на Rust. `None` — прогон вёл Node, он его и возобновляет.
 fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Option<&str>, call: (&Map<String, Value>, Option<&str>, bool), chain: &mut Chain) -> Result<Option<i32>> {
-    use burnex_engine::resume::{Refusal, Source as Run, plan, unsupported};
+    use burnex_engine::{
+        resume::{Refusal, Source as Run, plan},
+        unsupported,
+    };
     let Place { resolved, cwd, engine, .. } = *place;
     let (overrides, from, dry_run) = call;
     let Ok(paths) = burnex_journal::resolve_run(&runs_root(resolved, burnex_home)?, &burnex_journal::find_project_root(cwd), run) else { return Ok(None) };
@@ -237,7 +236,7 @@ fn resume_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, run: Opti
     let mut inputs: Map<String, Value> = source.manifest["inputs"].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_string)))).collect();
     inputs.extend(overrides.clone());
     let Some((expanded, diagnostics)) = expand_and_lint(place, source.manifest["pipeline_file"].as_str().unwrap_or_default(), &inputs) else { return Ok(Some(CONFIG_ERROR)) };
-    if let Some(what) = unsupported(&expanded, &resolved.config) {
+    if let Some(what) = unsupported(&expanded) {
         return Ok(Some(refuse(format!("Исполнитель на Rust пока не умеет: {what}"), Some("Прогон этого исполнителя другой не возобновляет: запустите пайплайн заново".to_string()))));
     }
     let plan = match plan(&expanded, &resolved.config, &source, cwd, from, &engine.to_string_lossy()) {

@@ -578,15 +578,3 @@ pub(crate) fn members(step: &Step) -> Vec<(&str, &Participant)> {
         _ => Vec::new(),
     }
 }
-
-/// Чего исполнитель не умеет в шаге `review` или `discuss`: участник — вызов агента, и к нему
-/// те же требования, что к шагу агента.
-pub(crate) fn unsupported(step: &Step) -> Option<String> {
-    for (id, who) in members(step) {
-        let at = |what: String| Some(format!("{what} (участник {id})"));
-        if who.profile_context.as_deref().and_then(|entries| crate::uncollectable(entries, false)).is_some() {
-            return at("запись знания или шаблон со скобками в контексте профиля".to_string());
-        }
-    }
-    None
-}

@@ -1,0 +1,8 @@
+version: 1
+kind: pipeline
+name: runs-root
+jobs:
+  one:
+    steps:
+      - id: say
+        run: echo никогда

@@ -107,8 +107,8 @@ fn matches(pattern: &str, text: &str) -> bool {
 }
 
 /// Негодный шаблон словами V8 — в объёме частых случаев.
-fn pattern_defect(pattern: &str) -> Option<String> {
-    let reason = match Regex::with_flags(pattern, "u").err()?.text.as_str() {
+pub fn pattern_defect(pattern: &str, flags: &str) -> Option<String> {
+    let reason = match Regex::with_flags(pattern, flags).err()?.text.as_str() {
         "Unbalanced parenthesis" if pattern.matches('(').count() > pattern.matches(')').count() => "Unterminated group",
         "Unbalanced parenthesis" => "Unmatched ')'",
         "Unbalanced bracket" => "Unterminated character class",
@@ -123,9 +123,9 @@ fn pattern_defect(pattern: &str) -> Option<String> {
         "Invalid group modifier" => "Invalid group",
         "Invalid named backreference syntax" => "Invalid named reference",
         "Invalid character at property escape start" => "Invalid property name",
-        other => return Some(format!("Invalid regular expression: /{pattern}/u: {other}")),
+        other => return Some(format!("Invalid regular expression: /{pattern}/{flags}: {other}")),
     };
-    Some(format!("Invalid regular expression: /{pattern}/u: {reason}"))
+    Some(format!("Invalid regular expression: /{pattern}/{flags}: {reason}"))
 }
 
 /// Адрес без пустого якоря в конце.
@@ -727,7 +727,7 @@ impl<'s> Compiler<'s> {
                 _ => {}
             }
         }
-        let pattern = |pattern: &str| pattern_defect(pattern).map_or(Ok(()), Err);
+        let pattern = |pattern: &str| pattern_defect(pattern, "u").map_or(Ok(()), Err);
         if let Some(text) = rules.get("pattern").and_then(Value::as_str) {
             pattern(text)?;
         }

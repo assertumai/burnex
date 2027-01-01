@@ -1,0 +1,46 @@
+version: 1
+kind: pipeline
+name: context-globs
+fail_fast: false
+concurrency: 1
+budget: { tokens: 1M, cost: $5 }
+context:
+  - "docs/[ab].md"
+jobs:
+  name:
+    output: {}
+    steps:
+      - id: pick
+        run: 'echo "{\"which\": \"c\"}"'
+        output_schema: ./schema.json
+  braces:
+    needs: [name]
+    context:
+      - "docs/{a,${jobs.name.output.which}}.*"
+    steps:
+      - id: ask
+        prompt: Перечисление и класс
+        context:
+          - "docs/{deep,deep/more}/[!x]*.md"
+          - "docs/k{l}.*"
+          - "docs/[[:digit:]].md"
+          - "docs/*{1..3}.md"
+          - "docs/[z"
+  groups:
+    steps:
+      - id: ask
+        prompt: Группы имён
+        context_inherit: false
+        context:
+          - "docs/@(a|c).*"
+          - "docs/**/!(a|b|d).md"
+  profiled:
+    steps:
+      - id: ask
+        agent: strict
+        prompt: Шаблон в профиле
+  last:
+    steps:
+      - id: ask
+        prompt: Перечисление и знак подстановки
+        context: ["docs/{1,2}.m?"]
