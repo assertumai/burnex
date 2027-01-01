@@ -167,10 +167,6 @@ fn expand_and_lint(place: &Place, target: &str, inputs: &Map<String, Value>) -> 
 fn run_pipeline(place: &Place, burnex_home: &Path, node_bin: &Path, target: Option<String>, (inputs, env, agent): (&Map<String, Value>, IndexMap<String, String>, Option<String>), (strict, dry_run, quiet): (bool, bool, bool), chain: &mut Chain) -> Result<Option<i32>> {
     let target = target.unwrap_or_else(|| default_target(place.cwd));
     let Some((expanded, diagnostics)) = expand_and_lint(place, &target, inputs) else { return Ok(Some(CONFIG_ERROR)) };
-    // Схему, которую проверяет только движок, он проверяет и в пробном запуске.
-    if !strict && burnex_document::uses::foreign_schema(&expanded.pipeline).is_some() {
-        return Ok(None);
-    }
     // Неумение решается до первой напечатанной строки: такой прогон целиком ведёт движок.
     // Пробный запуск — только проверка, её исполнитель заканчивает при любом пайплайне.
     // Прогон Rust возобновляет только Rust: по умолчанию он берёт лишь то, что сумеет и возобновить.
@@ -349,15 +345,11 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
     }
 }
 
-/// `None` — схему пайплайна проверит только движок.
-fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> Option<i32> {
+fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> i32 {
     let cwd = place.cwd;
     let legacy = !cwd.join(".burnex").exists() && cwd.join(".stepcast").exists();
     let target = target.unwrap_or_else(|| default_target(cwd));
-    let Some((expanded, mut diagnostics)) = expand_and_lint(place, &target, inputs) else { return Some(CONFIG_ERROR) };
-    if burnex_document::uses::foreign_schema(&expanded.pipeline).is_some() {
-        return None;
-    }
+    let Some((_, mut diagnostics)) = expand_and_lint(place, &target, inputs) else { return CONFIG_ERROR };
     if legacy {
         diagnostics.push(Diagnostic {
             severity: Severity::Warning,
@@ -372,10 +364,10 @@ fn lint(place: &Place, target: Option<String>, inputs: &Map<String, Value>) -> O
     let warnings = diagnostics.len() - errors;
     if has_errors(&diagnostics) {
         println!("{target}: ошибок {errors}, предупреждений {warnings}");
-        return Some(CONFIG_ERROR);
+        return CONFIG_ERROR;
     }
     println!("{}", if warnings == 0 { format!("ok: {target}") } else { format!("ok: {target} (предупреждений {warnings})") });
-    Some(0)
+    0
 }
 
 /// Значение так, как его печатает `String(value)` в JavaScript.
@@ -504,7 +496,7 @@ pub fn run(burnex_home: &Path, node_bin: Option<&Path>, call: Call) -> Result<Op
     let done = match call {
         Call::Lint { target, inputs } => {
             let Some(engine) = engine_root(node_bin) else { return Ok(None) };
-            Ok(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs))
+            Ok(Some(lint(&Place { resolved: &resolved, cwd: &cwd, user_home: &user_home, engine: &engine }, target, &inputs)))
         }
         Call::Run { target, inputs, env, agent, strict, dry_run, quiet } => {
             let (Some(engine), Some(node_bin)) = (engine_root(node_bin), node_bin) else {

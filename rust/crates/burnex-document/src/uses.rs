@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::ajv;
 use crate::config::typed::{Config, RunnerConfig, SHIPPED, packaged_address_name};
 use crate::interpolate::placeholder_namespaces;
-use crate::model::{Pipeline, Predicate, ResolvedScript, ScriptOutcome, ScriptUnresolved, StepBody, UsesOrigin};
+use crate::model::{ResolvedScript, ScriptOutcome, ScriptUnresolved, UsesOrigin};
 use crate::packages::{LayerSearch, Roots, find_in_layers, package_part, read_kernel_manifest};
 use crate::paths::{dirname, extname, is_absolute, join, resolve};
 use crate::schema::{Kind, explain, normalized, schema_of};
@@ -206,7 +206,7 @@ fn params_schema_defect(schema: &Value) -> Option<String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") || !schema.get("properties").is_some_and(|properties| properties.is_object() || properties.is_array()) {
         return Some("params обязана быть объектной схемой — type: object с properties".to_string());
     }
-    ajv::schema_defect(schema).map(|defect| format!("params не компилируется как JSON Schema: {defect}"))
+    ajv::defect(schema).map(|defect| format!("params не компилируется как JSON Schema: {defect}"))
 }
 
 fn read_manifest(name: &str, layer: &str, step_dir: &str, package: Option<String>) -> Result<Manifest, ScriptUnresolved> {
@@ -236,9 +236,6 @@ fn read_manifest(name: &str, layer: &str, step_dir: &str, package: Option<String
     }
     if let Some(defect) = doc.get("params").and_then(params_schema_defect) {
         return Err(invalid(defect));
-    }
-    if let Some(detail) = doc.get("params").and_then(ajv::unsupported) {
-        return Err(ScriptUnresolved::ParamsForeign { name: name.to_string(), manifest_path: path, detail });
     }
     Ok(Manifest {
         layer: layer.to_string(),
@@ -464,26 +461,6 @@ pub fn resolve_uses_step(name: &str, provided: &Map<String, Value>, env: &Script
         return Ok(failed(Some(params), params_invalid(detail), output_schema_path));
     }
     Ok(UsesBuild { uses: origin(Some(params)), outcome: ScriptOutcome::Resolved(resolved), output_schema_path })
-}
-
-/// Что в схемах пайплайна проверит только движок на Node: параметры шага `uses`, форма выхода шага и работы,
-/// проверка `schema`. Файл, которого ещё нет, не судится: его проверит шаг, и неумение там — отказ.
-pub fn foreign_schema(pipeline: &Pipeline) -> Option<String> {
-    let in_file = |path: &String| ajv::unsupported(&serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?);
-    pipeline.jobs.iter().find_map(|job| {
-        let checks = job.until.iter().flat_map(|until| &until.check).chain(job.steps.iter().flat_map(|step| &step.common.expect));
-        let named = checks.filter_map(|predicate| if let Predicate::Schema { path } = predicate { Some(path) } else { None });
-        let declared = job.steps.iter().filter_map(|step| match &step.body {
-            StepBody::Run { output_schema_path, .. } | StepBody::Script { output_schema_path, .. } | StepBody::Agent { output_schema_path, .. } => output_schema_path.as_ref(),
-            StepBody::Review { output_schema_path, .. } | StepBody::Discuss { output_schema_path, .. } => Some(output_schema_path),
-            _ => None,
-        });
-        let params = job.steps.iter().find_map(|step| match &step.body {
-            StepBody::Script { outcome: ScriptOutcome::Unresolved(ScriptUnresolved::ParamsForeign { detail, .. }), .. } => Some(detail.clone()),
-            _ => None,
-        });
-        params.or_else(|| named.chain(declared).chain(job.output.iter().filter_map(|output| output.schema_path.as_ref())).find_map(in_file)).map(|what| format!("{what} (работа {})", job.id))
-    })
 }
 
 #[cfg(test)]

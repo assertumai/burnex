@@ -107,9 +107,6 @@ pub(crate) fn graph_of(pipeline: &Pipeline) -> Graph {
 /// Чего исполнитель ещё не умеет в этом пайплайне, если такое есть.
 pub fn unsupported(expanded: &ExpandedPipeline, _config: &Config) -> Option<String> {
     let pipeline = &expanded.pipeline;
-    if let Some(what) = burnex_document::uses::foreign_schema(pipeline) {
-        return Some(what);
-    }
     let agents = pipeline.jobs.iter().flat_map(|job| &job.steps).any(|step| matches!(step.body, StepBody::Agent { .. }));
     if agents && let Some(what) = uncollectable(&pipeline.context, false) {
         return Some(format!("{what} (контекст пайплайна)"));

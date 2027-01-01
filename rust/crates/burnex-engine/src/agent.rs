@@ -330,16 +330,16 @@ fn extract_last_json(text: &str) -> Option<Value> {
 }
 
 /// Структура из итогового текста и результат её проверки схемой вызова.
-pub(crate) fn structured_from_text(schema: &Path, text: Option<&str>) -> (Option<Value>, Value) {
+pub(crate) fn structured_from_text(schema: &Path, text: Option<&str>) -> Result<(Option<Value>, Value)> {
     let expected = schema.to_string_lossy();
     let Some(found) = text.and_then(extract_last_json) else {
-        return (None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": "итоговый ответ не содержит JSON: закончи ответ блоком ```json по схеме" }));
+        return Ok((None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": "итоговый ответ не содержит JSON: закончи ответ блоком ```json по схеме" })));
     };
-    match crate::step::schema_remarks(schema, &found) {
+    Ok(match crate::step::schema_remarks(schema, &found)? {
         // Негодная структура дальше не выдаётся: потребитель увидел бы её ответом шага.
         Some(detail) => (None, json!({ "predicate": "output_schema", "passed": false, "hard": true, "expected": expected, "detail": format!("JSON ответа не проходит схему:\n{detail}") })),
         None => (Some(found), json!({ "predicate": "output_schema", "passed": true, "hard": true, "expected": expected })),
-    }
+    })
 }
 
 /// Какой попытке какая модель и нужен ли ей разбор прошлого отказа.
@@ -647,7 +647,7 @@ impl Engine<'_> {
             // Структура попытки: из итогового текста по схеме движка либо от бэкенда.
             let mut text_check = None;
             if let Some(schema) = text_schema {
-                let (value, result) = structured_from_text(schema, stream.text.as_deref());
+                let (value, result) = structured_from_text(schema, stream.text.as_deref())?;
                 structured = value;
                 text_check = Some(result);
             } else {

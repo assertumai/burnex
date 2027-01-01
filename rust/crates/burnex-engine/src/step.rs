@@ -104,12 +104,20 @@ pub(crate) fn parse_json(text: &str) -> std::result::Result<Value, String> {
 }
 
 /// Замечания схемы из файла к значению, как их пишет движок; `None` — значение проходит.
-pub(crate) fn schema_remarks(path: &Path, value: &Value) -> Option<String> {
-    let schema: Value = match fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())) {
-        Ok(schema) => schema,
-        Err(error) => return Some(format!("Не удалось прочитать схему {}: {error}", path.display())),
-    };
-    let remarks = burnex_document::ajv::validate(&schema, value);
+/// Нечитаемая либо негодная схема — отказ, а не замечание.
+pub(crate) fn schema_remarks(path: &Path, value: &Value) -> Result<Option<String>> {
+    let shown = path.to_string_lossy();
+    let refusal = |message: String| burnex_base::Fault::new(message).file(Some(&shown));
+    let schema = burnex_document::paths::read_text(&shown).and_then(|text| parse_json(&text)).map_err(|error| refusal(format!("Не удалось прочитать схему {shown}: {error}")))?;
+    if let Some(defect) = burnex_document::ajv::defect(&schema) {
+        return Err(refusal(format!("Схема {shown} некорректна: {defect}")).into());
+    }
+    Ok(remarks_text(&schema, value))
+}
+
+/// Замечания годной схемы к значению строками `место: текст`.
+fn remarks_text(schema: &Value, value: &Value) -> Option<String> {
+    let remarks = burnex_document::ajv::validate(schema, value);
     (!remarks.is_empty()).then(|| remarks.iter().map(|remark| format!("{}: {}", if remark.path.is_empty() { "/" } else { &remark.path }, remark.message)).collect::<Vec<_>>().join("\n"))
 }
 
@@ -578,12 +586,12 @@ impl Engine<'_> {
         let output_path = step_dir.join("output.json");
         let mut extra: Vec<(&'static str, Value)> = Vec::new();
         // Отказ до запуска процесса: одна окончательная попытка, повтор значения не исправит.
-        let refused = |predicate: &str, reason: String| -> Result<Performed> {
+        let refused = |predicate: &str, reason: String, extra: Vec<(&'static str, Value)>| -> Result<Performed> {
             let now = iso(now_ms());
             let results = json!([{ "predicate": predicate, "passed": false, "hard": true, "detail": reason }]);
             self.write(&step_dir.join("expect.json"), &document(&json!({ "attempt": 1, "results": results })))?;
             let attempt = json!({ "attempt": 1, "status": "failed", "reason": reason, "started_at": now, "finished_at": iso(now_ms()), "exit_code": null });
-            Ok(Performed { status: "failed", reason: Some(reason), cause: "spawn_failed", attempts: vec![attempt], number: 1, extra: Vec::new(), exceeded: None, structured: None })
+            Ok(Performed { status: "failed", reason: Some(reason), cause: "spawn_failed", attempts: vec![attempt], number: 1, extra, exceeded: None, structured: None })
         };
         let (argv, through_shell, skip_exit_code, schema_path, script): (Vec<String>, bool, _, _, Option<&burnex_document::model::ResolvedScript>) = match &step.body {
             StepBody::Run { command, shell, skip_exit_code, output_schema_path, .. } => {
@@ -595,31 +603,6 @@ impl Engine<'_> {
                 (argv, through_shell, skip_exit_code, output_schema_path, None)
             }
             StepBody::Script { path, skip_exit_code, input, output_schema_path, outcome, uses, .. } => {
-                let resolved = match outcome {
-                    ScriptOutcome::Unresolved(unresolved) => return refused("spawn_failed", describe_script_unresolved(unresolved, uses.as_ref())),
-                    ScriptOutcome::Resolved(resolved) => resolved,
-                };
-                let input = input.clone().unwrap_or_else(|| json!({}));
-                // Параметры `uses` проверяются по окончательным значениям.
-                if let Some(uses) = uses
-                    && let Some(schema) = &uses.params_schema
-                {
-                    let remarks = burnex_document::ajv::validate(schema, &input);
-                    if !remarks.is_empty() {
-                        let detail = remarks.iter().map(|remark| format!("{}: {}", if remark.path.is_empty() { "/" } else { &remark.path }, remark.message)).collect::<Vec<_>>().join("\n");
-                        let unresolved = burnex_document::model::ScriptUnresolved::ParamsInvalid { name: uses.name.clone(), manifest_path: uses.manifest_path.clone().unwrap_or_default(), detail };
-                        return refused("params_schema", describe_script_unresolved(&unresolved, None));
-                    }
-                }
-                atomic_write(&step_dir.join("input.json"), &document(&input))?;
-                let mut record = json!({ "path": path, "layer": resolved.layer });
-                if let Some(package) = &resolved.package {
-                    record["package"] = json!(package);
-                }
-                record["absolute_path"] = json!(resolved.absolute_path);
-                record["runner"] = json!(resolved.runner);
-                record["argv"] = json!(resolved.argv);
-                extra.push(("script", record));
                 if let Some(uses) = uses {
                     let mut record = json!({ "name": uses.name });
                     for (key, value) in [("layer", &uses.layer), ("package", &uses.package), ("manifest_path", &uses.manifest_path)] {
@@ -629,6 +612,28 @@ impl Engine<'_> {
                     }
                     extra.push(("uses", record));
                 }
+                let resolved = match outcome {
+                    ScriptOutcome::Unresolved(unresolved) => return refused("spawn_failed", describe_script_unresolved(unresolved, uses.as_ref()), extra),
+                    ScriptOutcome::Resolved(resolved) => resolved,
+                };
+                let mut record = json!({ "path": path, "layer": resolved.layer });
+                if let Some(package) = &resolved.package {
+                    record["package"] = json!(package);
+                }
+                record["absolute_path"] = json!(resolved.absolute_path);
+                record["runner"] = json!(resolved.runner);
+                record["argv"] = json!(resolved.argv);
+                extra.insert(0, ("script", record));
+                let input = input.clone().unwrap_or_else(|| json!({}));
+                // Параметры `uses` проверяются по окончательным значениям.
+                if let Some(uses) = uses
+                    && let Some(schema) = &uses.params_schema
+                    && let Some(detail) = remarks_text(schema, &input)
+                {
+                    let unresolved = burnex_document::model::ScriptUnresolved::ParamsInvalid { name: uses.name.clone(), manifest_path: uses.manifest_path.clone().unwrap_or_default(), detail };
+                    return refused("params_schema", describe_script_unresolved(&unresolved, None), extra);
+                }
+                atomic_write(&step_dir.join("input.json"), &document(&input))?;
                 let mut argv = resolved.argv.clone();
                 // В журнале и ключе шага — имя, а исполняет тот же файл, что ведёт прогон.
                 if resolved.runner == SANDBOX_RUNNER {
@@ -721,7 +726,7 @@ impl Engine<'_> {
                             (Err(_), Some(_)) => contract = Some(failure(format!("шаг {step_id} объявляет output_schema, но файл выхода не записан"))),
                             (Ok(written), _) => match parse_json(&written) {
                                 Err(error) => contract = Some(failure(format!("шаг {step_id} записал файл выхода, не разбираемый как JSON: {error}"))),
-                                Ok(value) => match schema_path.as_ref().and_then(|path| schema_remarks(Path::new(path), &value)) {
+                                Ok(value) => match schema_path.as_ref().map_or(Ok(None), |path| schema_remarks(Path::new(path), &value))? {
                                     Some(detail) => contract = Some(failure(format!("шаг {step_id} записал выход не по output_schema:\n{detail}"))),
                                     None => structured = Some(value),
                                 },
@@ -841,7 +846,7 @@ impl Engine<'_> {
                 Predicate::Schema { path } => match check.structured {
                     None => verdict("schema", false, json!(path), &|| "шаг не произвёл структурированного вывода".to_string()),
                     Some(value) => {
-                        let remarks = schema_remarks(&cwd.join(path), value);
+                        let remarks = schema_remarks(&cwd.join(path), value)?;
                         verdict("schema", remarks.is_none(), json!(path), &|| remarks.clone().unwrap_or_default())
                     }
                 },

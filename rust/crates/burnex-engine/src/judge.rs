@@ -228,7 +228,7 @@ impl Engine<'_> {
         drop(slot);
         // Текст итога главнее строк простого текста — как у шага агента.
         let text = stream.text.clone().or_else(|| stream.answer());
-        let structured = if text_mode { structured_from_text(&schema, text.as_deref()).0 } else { stream.structured.take() };
+        let structured = if text_mode { structured_from_text(&schema, text.as_deref())?.0 } else { stream.structured.take() };
         // Судья всегда начинает новую сессию: до вызова она не стоила ничего.
         if let Some(total) = stream.usage.session_cost_usd {
             stream.usage.reported_cost_usd = Some(total.max(0.0));

@@ -158,13 +158,6 @@ pub enum ScriptUnresolved {
         manifest_path: String,
         detail: String,
     },
-    /// Параметры описаны схемой, которую умеет проверить только движок на Node.
-    #[serde(rename_all = "camelCase")]
-    ParamsForeign {
-        name: String,
-        manifest_path: String,
-        detail: String,
-    },
     #[serde(rename_all = "camelCase")]
     NameMismatch {
         name: String,
