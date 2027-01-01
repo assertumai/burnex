@@ -312,6 +312,9 @@ fn launch(place: &Place, burnex_home: &Path, node_bin: &Path, expanded: &Expande
         cancel: &cancel,
         env_overrides,
         agent_override,
+        pipeline_address: None,
+        shadow: false,
+        trigger: None,
         finished: Box::new(|outcome| crate::parts::run_finished(cwd, outcome)),
     });
     // Секрет или учётные данные не разрешены: прогон не начался, отказ — диагностика конфигурации.

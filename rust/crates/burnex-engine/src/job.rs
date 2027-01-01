@@ -414,6 +414,10 @@ impl Engine<'_> {
     /// Отказ работы, не опубликовавшей объявленный выход.
     fn unpublished_outputs(&self, job: &Job) -> Option<Outcome> {
         let state = self.state();
+        // Действие шага записано, а не совершено: его выхода не могло появиться.
+        if state.records.get(&job.id).and_then(|record| record["steps"].as_array()).into_iter().flatten().any(|step| step["reason"] == "shadow") {
+            return None;
+        }
         let published: HashSet<&String> = state.records.get(&job.id).and_then(|record| record["outputs"].as_object()).into_iter().flatten().map(|(key, _)| key).collect();
         let missing: Vec<&str> = job.outputs.iter().filter(|key| !published.contains(key)).map(String::as_str).collect();
         // Причины у отказа нет: недостача — свойство скриптов работы, а не сбой, и повтор её не исправит.

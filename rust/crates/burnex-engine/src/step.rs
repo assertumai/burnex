@@ -129,6 +129,32 @@ pub(crate) struct Performed {
     pub structured: Option<Value>,
 }
 
+/// Записи шага `script`: чем он исполняется и откуда взят.
+pub(crate) fn script_records(body: &StepBody) -> Vec<(&'static str, Value)> {
+    let StepBody::Script { path, outcome, uses, .. } = body else { return Vec::new() };
+    let mut extra = Vec::new();
+    if let ScriptOutcome::Resolved(resolved) = outcome {
+        let mut record = json!({ "path": path, "layer": resolved.layer });
+        if let Some(package) = &resolved.package {
+            record["package"] = json!(package);
+        }
+        record["absolute_path"] = json!(resolved.absolute_path);
+        record["runner"] = json!(resolved.runner);
+        record["argv"] = json!(resolved.argv);
+        extra.push(("script", record));
+    }
+    if let Some(uses) = uses {
+        let mut record = json!({ "name": uses.name });
+        for (key, value) in [("layer", &uses.layer), ("package", &uses.package), ("manifest_path", &uses.manifest_path)] {
+            if let Some(value) = value {
+                record[key] = json!(value);
+            }
+        }
+        extra.push(("uses", record));
+    }
+    extra
+}
+
 /// Где исполняется шаг.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'p> {
@@ -361,6 +387,7 @@ impl Engine<'_> {
         // Шаг, перед которым потолок уже перейдён, не запускается.
         let Performed { status, reason, cause, attempts, number, extra, exceeded, structured } = match (self.exceeded(run, Some((step, started)), None), &step.body) {
             (Some(found), _) => Performed { status: "budget_exceeded", reason: Some(found.describe()), cause: "budget_exceeded", attempts: Vec::new(), number: 1, extra: Vec::new(), exceeded: Some(found), structured: None },
+            (None, StepBody::Run { .. } | StepBody::Script { .. } | StepBody::Agent { .. }) if self.shadow && common.external == Some(true) => self.perform_shadow(&place)?,
             (None, StepBody::Run { .. } | StepBody::Script { .. }) => self.perform_run(&place)?,
             (None, StepBody::Agent { .. }) => self.perform_agent(&place)?,
             (None, StepBody::Plugin { name, fields }) if name == "decision" => self.perform_decision(&place, fields)?,
@@ -578,7 +605,7 @@ impl Engine<'_> {
                 };
                 (argv, through_shell, skip_exit_code, output_schema_path, None)
             }
-            StepBody::Script { path, skip_exit_code, input, output_schema_path, outcome, uses, .. } => {
+            StepBody::Script { skip_exit_code, input, output_schema_path, outcome, uses, .. } => {
                 let resolved = match outcome {
                     ScriptOutcome::Unresolved(unresolved) => return refused("spawn_failed", describe_script_unresolved(unresolved, uses.as_ref())),
                     ScriptOutcome::Resolved(resolved) => resolved,
@@ -596,23 +623,7 @@ impl Engine<'_> {
                     }
                 }
                 atomic_write(&step_dir.join("input.json"), &document(&input))?;
-                let mut record = json!({ "path": path, "layer": resolved.layer });
-                if let Some(package) = &resolved.package {
-                    record["package"] = json!(package);
-                }
-                record["absolute_path"] = json!(resolved.absolute_path);
-                record["runner"] = json!(resolved.runner);
-                record["argv"] = json!(resolved.argv);
-                extra.push(("script", record));
-                if let Some(uses) = uses {
-                    let mut record = json!({ "name": uses.name });
-                    for (key, value) in [("layer", &uses.layer), ("package", &uses.package), ("manifest_path", &uses.manifest_path)] {
-                        if let Some(value) = value {
-                            record[key] = json!(value);
-                        }
-                    }
-                    extra.push(("uses", record));
-                }
+                extra = script_records(&step.body);
                 let mut argv = resolved.argv.clone();
                 // В журнале и ключе шага — имя, а исполняет тот же файл, что ведёт прогон.
                 if resolved.runner == SANDBOX_RUNNER {
