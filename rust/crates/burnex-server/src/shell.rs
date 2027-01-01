@@ -174,7 +174,7 @@ fn model_of(method: &Method, path: &str) -> Option<Model> {
     })
 }
 
-/// Адреса, которые ведёт этот модуль; метод, которого модель не знает, уходит Node.
+/// Адреса, которые ведёт этот модуль; метод, которого модель не знает, получает отказ.
 pub(crate) const PATHS: &[&str] = &[
     "/api/routes", "/api/nav", "/api/nav/reset", "/api/dashboards", "/api/screens", "/api/packages", "/api/widgets/catalog", "/api/widgets/install",
     "/api/backlog", "/api/backlog/move", "/api/backlog/item", "/api/board/columns", "/api/proposals", "/api/projects", "/api/settings", "/api/pipelines",
@@ -195,7 +195,9 @@ pub(crate) async fn screen(State(app): Shared, method: Method, uri: Uri, headers
     if let (Some(place), true) = (app.place.clone(), method == Method::POST && uri.path() == "/api/run") {
         return crate::run_launch(app, place, headers, body).await;
     }
-    let (Some(place), Some(model)) = (app.place.clone(), if app.pipelines().is_ok() { model_of(&method, uri.path()) } else { model_without_pipelines(&method, uri.path()) }) else { return forward(&app, method, uri, headers, body).await };
+    let Some(place) = app.place.clone() else { return forward(&app, method, uri, headers, body).await };
+    let found = if app.pipelines().is_ok() { model_of(&method, uri.path()) } else { model_without_pipelines(&method, uri.path()) };
+    let Some(model) = found else { return crate::no_action(State(app), method, uri, headers, body).await };
     if method != Method::GET && !own_origin(&headers, app.port) {
         return node_fail(StatusCode::FORBIDDEN, "Request came from a foreign origin");
     }

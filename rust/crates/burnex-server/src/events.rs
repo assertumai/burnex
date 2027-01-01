@@ -8,12 +8,9 @@
 //! прогон хуже секундной задержки. Опрос идёт, пока открыто хоть одно
 //! соединение; без слушателей задача опроса завершается.
 //!
-//! Поток ведёт Rust, только когда состав событий не зависит от ядра плагинов
-//! Node: у дома нет чужих плагинов (`plugins` — пустой состав, `screens` —
-//! экраны поставки), а у показанных проектов и их пакетов нет виджетов
-//! (`widgets` — пустые разделы). Иначе соединение целиком пересылается Node.
-//! Плагин или виджет, появившийся при открытом соединении, поток закрывает:
-//! страница переподключается сама, и новое соединение ведёт уже Node.
+//! Поток пересылается Node, только когда у дома есть плагин, который исполняет движок:
+//! состав экранов и браузерных строк знает тогда его ядро. Такой плагин, появившийся при открытом
+//! соединении, поток закрывает: страница переподключается сама, и новое соединение ведёт уже Node.
 
 use std::convert::Infallible;
 use std::fs;
@@ -27,14 +24,15 @@ use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
-use burnex_document::config::resolve::{cabinet_dir, home_root};
-use burnex_document::packages::build_package_index;
+use burnex_document::config::resolve::home_root;
+use burnex_shellviews::plugins::{PagePlugin, page_plugins};
+use burnex_shellviews::widgets::{project_widgets, widgets_fingerprint};
 use burnex_shellviews::{NOT_PORTED, Roots};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::{Shared, forward, schedule};
+use crate::{Shared, forward, no_action, schedule};
 
 /// Шаг опроса: каталоги меняются редко (`DEFAULT_INTERVAL_MS`).
 pub const POLL: Duration = Duration::from_millis(1000);
@@ -75,6 +73,7 @@ struct Mark {
     dashboards: String,
     proposals: String,
     packages: String,
+    plugins: String,
 }
 
 /// Время правки и размер файла; отсутствие файла — законное состояние отпечатка.
@@ -93,27 +92,7 @@ fn identity(path: &Path) -> String {
     }
 }
 
-fn has_subdirs(dir: &Path) -> bool {
-    fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| entry.path().is_dir())
-}
-
-fn has_widget_files(dir: &Path) -> bool {
-    fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| entry.file_name().to_string_lossy().ends_with(".tsx"))
-}
-
-/// Есть ли у проекта виджеты: свой каталог `widgets/` либо каталог любого
-/// пакета проекта или дома. Состав с версиями и признаком устаревания
-/// собирает только Node.
-fn has_widgets(project: &str, global_path: &str) -> bool {
-    has_widget_files(&cabinet_dir(Path::new(project)).join("widgets")) || build_package_index(Some(project), global_path).packages.iter().any(|entry| ["widgets", "screens"].iter().any(|kind| has_widget_files(&Path::new(&entry.dir).join(kind))))
-}
-
-/// Отпечаток и признак «состав зависит от Node»: каталог плагинов дома или
-/// виджеты проекта.
-fn mark(env: &Env) -> (Mark, bool) {
-    let home = home_root(&env.roots.home);
-    let global_path = home.join("config.yml").to_string_lossy().into_owned();
-    let mut foreign = has_subdirs(&home.join("plugins"));
+fn mark(env: &Env) -> Mark {
     let (mut runs, mut backlog, mut widgets, mut proposals) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     // Хранилище расхода: экран расхода обновляется и после снятия статистики
@@ -138,12 +117,7 @@ fn mark(env: &Env) -> (Mark, bool) {
             // Запись идёт на каждый проект с известным путём: проект без
             // виджетов тоже раздел состава, а отсутствующий каталог проекта
             // отличен от «каталог есть, виджетов нет».
-            let state = if !root.exists() {
-                "?"
-            } else {
-                foreign = foreign || has_widgets(path, &global_path);
-                "-"
-            };
+            let state = if root.exists() { widgets_fingerprint(path, &env.roots.home) } else { "?".to_string() };
             widgets.push(format!("{key}:{state}"));
             proposals.push(format!("{key}:{}", burnex_knowledge::ui::proposals_dir_fingerprint(root)));
         }
@@ -160,7 +134,7 @@ fn mark(env: &Env) -> (Mark, bool) {
         }
     }
 
-    let fingerprint = Mark {
+    Mark {
         runs: runs.join("|"),
         backlog: backlog.join("|"),
         widgets: widgets.join("|"),
@@ -168,8 +142,20 @@ fn mark(env: &Env) -> (Mark, bool) {
         dashboards: burnex_shellviews::dashboards::dashboards_fingerprint(&env.roots),
         proposals: proposals.join("|"),
         packages: burnex_shellviews::packages::packages_fingerprint(&burnex_shellviews::packages::package_index(&env.roots)),
-    };
-    (fingerprint, foreign)
+        plugins: home_plugins_mark(&env.roots.home),
+    }
+}
+
+/// Отпечаток плагинов дома: каталоги с манифестами, файлы половин страницы, патч состава и настройки,
+/// где плагины называет ключ `plugins`.
+fn home_plugins_mark(home: &Path) -> String {
+    let root = home_root(home);
+    let mut parts: Vec<String> = ["config.yml", "plugins.patch.yml"].iter().map(|name| stamp(&root.join(name))).collect();
+    let mut manifests: Vec<String> = fs::read_dir(root.join("plugins")).into_iter().flatten().flatten().map(|entry| format!("{}:{}", entry.file_name().to_string_lossy(), stamp(&entry.path().join("plugin.json")))).collect();
+    manifests.sort();
+    parts.extend(manifests);
+    parts.extend(page_plugins(home).iter().map(PagePlugin::version));
+    parts.join("|")
 }
 
 // --- наблюдатель --------------------------------------------------------------
@@ -191,6 +177,7 @@ pub struct Frame {
     pub proposals: Part,
     pub routes: Arc<str>,
     pub dashboards: Arc<str>,
+    pub plugins: Arc<str>,
     pub screens: Arc<str>,
     /// Состав стал зависеть от Node: соединение закрывается.
     pub foreign: bool,
@@ -217,19 +204,23 @@ fn backlog_view(env: &Env) -> Value {
     burnex_backlog::ui::backlog_overview(&burnex_backlog::ui::shown_projects(&env.runs_root), &burnex_shellviews::exit_log::iso_from_ms(now_ms()))
 }
 
-/// Состав виджетов без единого виджета: раздел на каждый показанный проект,
-/// чей каталог существует (`buildWidgets`).
+/// Виджеты и экраны пакетов: раздел на каждый показанный проект, чей каталог существует (`buildWidgets`).
 fn widgets_view(env: &Env) -> Value {
     let projects: Vec<Value> = burnex_backlog::ui::shown_projects(&env.runs_root)
         .into_iter()
-        .filter(|project| project.path.as_deref().is_some_and(|path| Path::new(path).exists()))
-        .map(|project| json!({ "projectKey": project.key, "widgets": [] }))
+        .filter_map(|project| project.path.filter(|path| Path::new(path).exists()).map(|path| project_widgets(&project.key, &path, &env.roots.home)))
         .collect();
     json!({ "projects": projects, "generatedAt": burnex_shellviews::exit_log::iso_from_ms(now_ms()) })
 }
 
 fn proposals_view(env: &Env) -> Option<Value> {
     burnex_knowledge::ui::build_proposals(&env.runs_root).ok().map(|overview| burnex_knowledge::ui::proposals_stream_payload(&overview))
+}
+
+/// Браузерные строки дома с версиями; `None` — их состав знает Node.
+fn plugins_view(env: &Env) -> Option<Arc<str>> {
+    let plugins: Vec<Value> = burnex_shellviews::plugins::active(&env.roots)?.iter().map(|plugin| json!({ "id": plugin.id, "version": plugin.version() })).collect();
+    Some(text_of(&json!({ "plugins": plugins })))
 }
 
 /// Состав экранов; `None` — его собирает Node (дом с плагинами).
@@ -245,10 +236,7 @@ impl Watcher {
     /// Первая сборка. `None` — поток ведёт Node: состав зависит от его ядра
     /// плагинов либо модель не собралась.
     pub fn start(env: Env) -> Option<Self> {
-        let (fingerprint, foreign) = mark(&env);
-        if foreign {
-            return None;
-        }
+        let fingerprint = mark(&env);
         let overview = burnex_views::overview(&env.runs_root, now_ms()).ok()?;
         let part = |build: u64, value: &Value| Part { build, text: text_of(value) };
         let frame = Frame {
@@ -257,6 +245,7 @@ impl Watcher {
             proposals: part(2, &proposals_view(&env)?),
             routes: Arc::from(""),
             dashboards: text_of(&burnex_shellviews::dashboards::dashboards_get(&env.roots).ok()?),
+            plugins: plugins_view(&env)?,
             screens: screens_view(&env)?,
             overview: text_of(&overview),
             foreign: false,
@@ -301,12 +290,12 @@ impl Watcher {
         &self.env
     }
 
-    /// Состав экранов на момент нового соединения: Node спрашивает его у ядра
+    /// Состав экранов и плагинов на момент нового соединения: Node спрашивает его у ядра
     /// на каждое подключение, не дожидаясь такта. `false` — состав ведёт Node.
     pub fn refresh(&mut self) -> bool {
-        match screens_view(&self.env) {
-            Some(screens) => self.frame.screens = screens,
-            None => self.frame.foreign = true,
+        match (screens_view(&self.env), plugins_view(&self.env)) {
+            (Some(screens), Some(plugins)) => (self.frame.screens, self.frame.plugins) = (screens, plugins),
+            _ => self.frame.foreign = true,
         }
         !self.frame.foreign
     }
@@ -314,11 +303,7 @@ impl Watcher {
     /// Один опрос. `Some` — такт: отпечаток сдвинулся, слушатели получают кадр.
     /// Каждая часть пересобирается только по своей части отпечатка.
     pub fn poll(&mut self) -> Option<Frame> {
-        let (next, foreign) = mark(&self.env);
-        if foreign {
-            self.frame.foreign = true;
-            return Some(self.frame());
-        }
+        let next = mark(&self.env);
         if next == self.mark {
             return None;
         }
@@ -353,7 +338,7 @@ impl Watcher {
         {
             self.frame.proposals = Part { build: self.next_build(), text: text_of(&view) };
         }
-        // Состав экранов Node спрашивает у ядра на каждый такт.
+        // Состав экранов и плагинов Node спрашивает у ядра на каждый такт.
         self.refresh();
         Some(self.frame())
     }
@@ -369,7 +354,7 @@ pub struct Sent {
     proposals: Option<u64>,
     routes: Option<Arc<str>>,
     dashboards: Option<Arc<str>>,
-    plugins: bool,
+    plugins: Option<Arc<str>>,
     screens: Option<Arc<str>>,
 }
 
@@ -429,10 +414,8 @@ pub fn render(frame: &Frame, sent: &mut Sent, run: Option<&str>) -> String {
     if let Some(snapshot) = run {
         event(&mut out, "run", snapshot);
     }
-    // Состав браузерных строк у дома без плагинов пуст и не меняется.
-    if !sent.plugins {
-        sent.plugins = true;
-        event(&mut out, "plugins", r#"{"plugins":[]}"#);
+    if changed(&mut sent.plugins, &frame.plugins) {
+        event(&mut out, "plugins", &frame.plugins);
     }
     if changed(&mut sent.screens, &frame.screens) {
         event(&mut out, "screens", &frame.screens);
@@ -582,7 +565,10 @@ async fn next_block(mut connection: Connection) -> Option<(Result<Bytes, Infalli
 /// пересылается ему целиком. Закрытое клиентом соединение роняет тело ответа,
 /// а с ним подписку: отдельной задачи у соединения нет.
 pub(crate) async fn stream(State(app): Shared, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let (Some(place), true, Ok(Query(query))) = (app.place.clone(), method == Method::GET, Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
+    if method != Method::GET {
+        return no_action(State(app), method, uri, headers, body).await;
+    }
+    let (Some(place), Ok(Query(query))) = (app.place.clone(), Query::<Vec<(String, String)>>::try_from_uri(&uri)) else {
         return forward(&app, method, uri, headers, body).await;
     };
     if app.pipelines().is_err() {

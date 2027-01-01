@@ -46,6 +46,19 @@ fn home_plugins_are_left_to_node() {
 }
 
 #[test]
+fn page_plugins_do_not_need_node() {
+    let world = World::new();
+    world.write("home/.burnex/plugins/badge/plugin.json", r#"{ "browser": "main.ts" }"#).write("home/.burnex/plugins/badge/main.ts", "export const apply = 1;\n");
+    world.agree("screens_get", false, None, &screens);
+    world.agree("packages_get", false, None, &packages);
+    // Половина за пределами каталога и лишние поля: манифест негоден, состав собирает движок.
+    for manifest in [r#"{ "browser": "../../config.yml" }"#, r#"{ "browser": "main.ts", "extra": 1 }"#, r#"{ "browser": "main.ts", "server": "main.ts" }"#, r#"{ "version": "1" }"#, "{"] {
+        world.write("home/.burnex/config.yml", "version: 1\n").write("home/.burnex/plugins/badge/plugin.json", manifest);
+        assert_eq!(screens_get(&world.roots(false)).unwrap_err().0, NOT_PORTED, "{manifest}");
+    }
+}
+
+#[test]
 fn packages_of_an_empty_home() {
     let world = World::new();
     world.agree("packages_get", false, None, &packages);

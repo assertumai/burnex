@@ -32,6 +32,14 @@ const SCREENS: [(&str, &str, &[&str]); 22] = [
     ("screen-proposals", "Proposals", &[]),
 ];
 
+/// Строки поставки без экрана: каркас, дашборды, запуск и строки движка (`daemonBuiltinRowIds`, `daemon/kernel.ts`).
+const OTHER_ROWS: [&str; 14] = ["pipeline", "backend-claude", "predicates", "step-run", "step-uses", "step-script", "step-agent", "step-review", "step-discuss", "step-decision", "secret-providers", "ui-shell", "ui-dashboards", "ui-run-launch"];
+
+/// Занято ли имя строкой поставки: плагин с таким именем не действует.
+pub(crate) fn is_shipped_row(id: &str) -> bool {
+    OTHER_ROWS.contains(&id) || SCREENS.iter().any(|(screen, ..)| *screen == id)
+}
+
 /// Экраны, которым движок пайплайнов не нужен: их ведут ядро и пакет интерфейса.
 pub(crate) const WITHOUT_PIPELINES: [&str; 3] = ["screen-packages", "screen-connections", "screen-projects"];
 

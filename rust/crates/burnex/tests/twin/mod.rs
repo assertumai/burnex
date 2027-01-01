@@ -154,9 +154,35 @@ impl Server {
         self.send("GET", target, "", "")
     }
 
+    /// Поток событий: из него читают блоки, пока соединение открыто.
+    pub fn events(&self, target: &str) -> Events {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(stream, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", self.port).unwrap();
+        Events(BufReader::new(stream))
+    }
+
     /// Запрос со своей страницы.
     pub fn own(&self, method: &str, target: &str, body: &str) -> Answer {
         self.send(method, target, &format!("Origin: http://127.0.0.1:{}\r\n", self.port), body)
+    }
+}
+
+pub struct Events(BufReader<TcpStream>);
+
+impl Events {
+    /// Данные следующего события с этим именем; прочие пропускаются.
+    pub fn next(&mut self, name: &str) -> Value {
+        let (wanted, mut line) = (format!("event: {name}"), String::new());
+        let mut read = |line: &mut String| {
+            line.clear();
+            assert_ne!(self.0.read_line(line).unwrap(), 0, "поток закрыт, а события {name} нет");
+        };
+        while line.trim_end() != wanted {
+            read(&mut line);
+        }
+        read(&mut line);
+        serde_json::from_str(line.strip_prefix("data: ").unwrap_or_else(|| panic!("{name}: {line}"))).unwrap()
     }
 }
 

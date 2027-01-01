@@ -44,6 +44,12 @@ fn add_widget(project: &Path) {
     fs::write(project.join(".burnex/widgets/clock.tsx"), "export default function Clock() { return null; }\n").unwrap();
 }
 
+/// Плагин с серверной половиной: его исполняет движок на Node.
+fn add_engine_plugin(home: &Path) {
+    fs::create_dir_all(home.join(".burnex/plugins/mine")).unwrap();
+    fs::write(home.join(".burnex/plugins/mine/plugin.json"), r#"{ "server": "main.js" }"#).unwrap();
+}
+
 fn names(block: &str) -> Vec<&str> {
     block.lines().filter_map(|line| line.strip_prefix("event: ")).collect()
 }
@@ -63,6 +69,7 @@ fn frame() -> Frame {
         proposals: part(2, r#"{"p":1}"#),
         routes: Arc::from(r#"{"routes":[],"navGroups":[]}"#),
         dashboards: Arc::from(r#"{"dashboards":[],"failures":[]}"#),
+        plugins: Arc::from(r#"{"plugins":[]}"#),
         screens: Arc::from(r#"{"screens":[]}"#),
         foreign: false,
     }
@@ -156,37 +163,53 @@ fn watcher_rebuilds_each_part_by_its_own_fingerprint() {
 }
 
 #[test]
-fn stream_with_node_only_content_is_left_to_node() {
+fn widgets_and_page_plugins_are_watched_without_node() {
+    let work = tempfile::tempdir().unwrap();
+    let (home, project) = prepare(&work.path().canonicalize().unwrap());
+    let mut watcher = Watcher::start(env_of(&home)).unwrap();
+    let start = watcher.frame();
+
+    // Виджет проекта и его правка: раздел собран заново, обзор прежний.
+    add_widget(&project);
+    let added = watcher.poll().expect("появление виджета — такт");
+    let widgets = |frame: &Frame| serde_json::from_str::<Value>(&frame.widgets.text).unwrap()["projects"][0]["widgets"].clone();
+    assert_eq!((&widgets(&added)[0]["id"], &widgets(&added)[0]["source"]), (&json!("clock"), &json!({ "layer": "project" })));
+    assert!(Arc::ptr_eq(&added.overview, &start.overview));
+    fs::write(project.join(".burnex/widgets/clock.tsx"), "import { Gone } from '@burnex/ui';\nexport default Gone;\n").unwrap();
+    let edited = watcher.poll().expect("правка виджета — такт");
+    assert_ne!(widgets(&edited)[0]["version"], widgets(&added)[0]["version"]);
+    assert_eq!(widgets(&edited)[0]["deprecated"], json!({ "kind": "name", "name": "Gone" }));
+
+    // Плагин страницы: появление и правка любого файла его каталога.
+    let plugin = home.join(".burnex/plugins/badge");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("main.ts"), "export const a = 1;\n").unwrap();
+    fs::write(plugin.join("plugin.json"), r#"{ "browser": "main.ts" }"#).unwrap();
+    let plugins = |frame: &Frame| serde_json::from_str::<Value>(&frame.plugins).unwrap()["plugins"].clone();
+    let appeared = watcher.poll().expect("появление плагина — такт");
+    assert_eq!(plugins(&appeared)[0]["id"], json!("badge"));
+    assert!(!appeared.foreign && appeared.widgets.build == edited.widgets.build);
+    fs::write(plugin.join("part.ts"), "export const b = 2;\n").unwrap();
+    assert_ne!(plugins(&watcher.poll().expect("правка плагина — такт")), plugins(&appeared));
+    assert!(watcher.poll().is_none());
+}
+
+#[test]
+fn stream_with_an_engine_plugin_is_left_to_node() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path().canonicalize().unwrap();
-
-    // Виджет проекта: состав с версиями собирает Node.
-    let (home, project) = prepare(&root.join("a"));
-    add_widget(&project);
-    assert!(Watcher::start(env_of(&home)).is_none());
-
-    // Плагин домашнего слоя: состав браузерных строк и экранов собирает Node.
-    let (home, _project) = prepare(&root.join("b"));
-    fs::create_dir_all(home.join(".burnex/plugins/mine")).unwrap();
-    assert!(Watcher::start(env_of(&home)).is_none());
-
-    // Виджет пакета дома.
-    let (home, _project) = prepare(&root.join("c"));
-    fs::create_dir_all(home.join(".burnex/packages/kit/widgets")).unwrap();
-    fs::write(home.join(".burnex/packages/kit/widgets/w.tsx"), "export default null;\n").unwrap();
-    assert!(Watcher::start(env_of(&home)).is_none());
-
-    // Виджет появился при открытом потоке: кадр велит закрыть соединение.
-    let (home, project) = prepare(&root.join("d"));
-    let mut watcher = Watcher::start(env_of(&home)).unwrap();
-    assert!(watcher.poll().is_none());
-    add_widget(&project);
-    assert!(watcher.poll().expect("появление виджета — такт").foreign);
-    // Плагин появился к новому подключению.
-    let (home, _project) = prepare(&root.join("e"));
+    let (home, _project) = prepare(&root.join("a"));
     let mut watcher = Watcher::start(env_of(&home)).unwrap();
     assert!(watcher.refresh());
-    fs::create_dir_all(home.join(".burnex/plugins/mine")).unwrap();
+    add_engine_plugin(&home);
+    // Плагин появился при открытом потоке: кадр велит закрыть соединение.
+    assert!(watcher.poll().expect("появление плагина — такт").foreign);
+    assert!(Watcher::start(env_of(&home)).is_none());
+
+    // Плагин появился к новому подключению.
+    let (home, _project) = prepare(&root.join("b"));
+    let mut watcher = Watcher::start(env_of(&home)).unwrap();
+    add_engine_plugin(&home);
     assert!(!watcher.refresh());
 }
 
@@ -238,9 +261,9 @@ async fn watcher_lives_only_while_someone_listens() {
     drop(second);
     wait_until("наблюдатель остановлен", || !hub.watching()).await;
 
-    // Новый слушатель поднимает наблюдателя заново; виджет закрывает поток и снимает наблюдателя.
+    // Новый слушатель поднимает наблюдателя заново; плагин движка закрывает поток и снимает наблюдателя.
     let mut third = subscribe(hub.clone(), home.clone(), runtime.clone()).await.unwrap().unwrap();
-    add_widget(&project);
+    add_engine_plugin(&home);
     assert!(third.frames.recv().await.unwrap().foreign);
     wait_until("наблюдатель снят", || !hub.watching()).await;
     assert!(subscribe(hub.clone(), home, runtime).await.unwrap().is_none());
@@ -300,8 +323,8 @@ async fn route_streams_with_node_headers_and_follows_changes() {
     let tick = read_events(&mut answer, 3).await;
     assert_eq!(names(&tick), ["overview", "backlog", "run"]);
 
-    // Виджет закрывает поток; новое соединение целиком уходит Node.
-    add_widget(&project);
+    // Плагин движка закрывает поток; новое соединение целиком уходит Node.
+    add_engine_plugin(&home);
     let closed = tokio::time::timeout(Duration::from_secs(10), answer.chunk()).await.expect("поток не закрылся").unwrap();
     assert_eq!(closed, None);
     let forwarded = client.get(format!("http://127.0.0.1:{port}/api/events")).send().await.unwrap().text().await.unwrap();
