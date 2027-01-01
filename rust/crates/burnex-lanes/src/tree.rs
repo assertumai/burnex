@@ -1,6 +1,7 @@
 //! Операции над деревом запуска, нужные сведению: проверка чистоты, коммит до
 //! наложения и откат к нему, коммит наложенной дорожки (`domain/lanes/tree.ts`).
-//! Составные деревья (`project.nested_repos`) этот перенос не ведёт.
+//! У составного дерева (`project.nested_repos`) состояние каждой части снимается отдельно:
+//! `git status` корня в неё не заглядывает.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,7 +10,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::git::git;
-use crate::util::{fault, relative, resolve, text};
+use crate::util::{fault, length, real, relative, resolve, text, trim};
 
 /// Вернуть названные пути одноразового интеграционного дерева к его HEAD.
 pub fn restore_paths_to_head(dir: &Path, paths: &[String]) -> Result<()> {
@@ -36,24 +37,88 @@ fn porcelain_paths(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// Дерево запуска обязано быть репозиторием git без незакоммиченных и
-/// неотслеживаемых изменений. Исключение — пути `allow`: учётные файлы петли.
-pub fn assert_clean_tree(dir: &Path, allow: &[&Path]) -> Result<()> {
+/// Объявленный каталог обязан быть рабочим деревом собственного репозитория: у подкаталога
+/// корневого `status` был бы состоянием корня под чужим именем.
+fn assert_own_worktree(dir: &Path, declared: &str) -> Result<()> {
+    let full = resolve(dir, declared);
+    let refuse = |message: String, hint: &str| Err(fault(message).file(Some(&text(dir))).hint(hint).into());
+    let Ok(meta) = fs::metadata(&full) else {
+        return refuse(format!("Объявленный вложенный репозиторий не существует: {declared}"), "Проверьте путь в project.nested_repos — опечатку или несклонированный подмодуль");
+    };
+    if !meta.is_dir() || !is_worktree(&full) {
+        return refuse(format!("Объявленный вложенный репозиторий не является рабочим деревом git: {declared}"), "project.nested_repos называет каталог, который сам является отдельным git-репозиторием");
+    }
+    let toplevel = git(&full, &["rev-parse", "--show-toplevel"])?.trim().to_string();
+    if real(Path::new(&toplevel)) != real(&full) {
+        return refuse(format!("Объявленный вложенный репозиторий {declared} принадлежит репозиторию {toplevel}, а не собственному"), "project.nested_repos называет каталог собственного репозитория, а не подкаталог корневого");
+    }
+    Ok(())
+}
+
+pub fn is_worktree(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|answer| answer.trim() == "true")
+}
+
+/// Репозиторий, которому принадлежит путь дерева, и путь внутри него. Выигрывает самый
+/// длинный объявленный каталог; сам этот каталог — запись gitlink, и она принадлежит корню.
+fn route<'a>(nested: &'a [String], path: &str) -> (Option<&'a str>, String) {
+    let mut by_length: Vec<&String> = nested.iter().collect();
+    by_length.sort_by_key(|declared| std::cmp::Reverse(length(declared)));
+    for declared in by_length {
+        if path == declared {
+            break;
+        }
+        if let Some(rest) = path.strip_prefix(declared.as_str()).and_then(|rest| rest.strip_prefix('/')) {
+            return (Some(declared), rest.to_string());
+        }
+    }
+    (None, path.to_string())
+}
+
+/// Объявленный каталог, в чьём рабочем дереве лежит путь; `None` — путь принадлежит корню.
+pub fn nested_repo_of<'a>(dir: &Path, nested: &'a [String], path: &Path) -> Option<&'a str> {
+    route(nested, &relative(dir, &resolve(dir, path))).0
+}
+
+/// Дерево запуска и каждый объявленный вложенный репозиторий обязаны быть без
+/// незакоммиченных и неотслеживаемых изменений. Исключение — пути `allow`: учётные файлы
+/// петли; каждый прощается только тому дереву, где лежит.
+pub fn assert_clean_tree(dir: &Path, allow: &[&Path], nested: &[String]) -> Result<()> {
     let Ok(status) = git(dir, &["status", "--porcelain"]) else {
         return Err(fault(format!("Дерево запуска не является репозиторием git: {}", dir.display()))
             .file(Some(&text(dir)))
             .hint("Сведение дорожек опирается на git — откатывать красную проверку больше нечем")
             .into());
     };
-    let allowed: HashSet<String> = allow.iter().map(|path| relative(dir, &resolve(dir, path))).collect();
-    let dirty = status.split('\n').filter(|line| !line.trim().is_empty()).any(|line| porcelain_paths(line).iter().any(|path| !allowed.contains(path)));
-    if dirty {
-        return Err(fault("Дерево запуска не чисто: есть незакоммиченные либо неотслеживаемые изменения")
-            .file(Some(&text(dir)))
-            .hint("Закоммитьте или отложите правки и повторите — откат красной проверки стирает их безвозвратно")
-            .into());
+    nested.iter().try_for_each(|declared| assert_own_worktree(dir, declared))?;
+    let allowed: HashSet<(Option<&str>, String)> = allow.iter().map(|path| route(nested, &relative(dir, &resolve(dir, path)))).collect();
+    let is_dirty = |status: &str, repo: Option<&str>| status.split('\n').filter(|line| !trim(line).is_empty()).any(|line| porcelain_paths(line).into_iter().any(|path| !allowed.contains(&(repo, path))));
+    let mut dirty: Vec<&str> = Vec::new();
+    if is_dirty(&status, None) {
+        dirty.push("корень");
     }
-    Ok(())
+    for declared in nested {
+        let Ok(status) = git(&resolve(dir, declared), &["status", "--porcelain"]) else {
+            return Err(fault(format!("Состояние объявленного вложенного репозитория {declared} не снять"))
+                .file(Some(&text(dir)))
+                .hint("git отказал на status в этом каталоге — проверьте репозиторий вручную")
+                .into());
+        };
+        if is_dirty(&status, Some(declared)) {
+            dirty.push(declared);
+        }
+    }
+    if dirty.is_empty() {
+        return Ok(());
+    }
+    // Без объявленного состава дерево одно, и называть его незачем.
+    let detail = if nested.is_empty() { "есть незакоммиченные либо неотслеживаемые изменения".to_string() } else { format!("незакоммиченные либо неотслеживаемые изменения есть в: {}", dirty.join(", ")) };
+    Err(fault(format!("Дерево запуска не чисто: {detail}")).file(Some(&text(dir))).hint("Закоммитьте или отложите правки и повторите — откат красной проверки стирает их безвозвратно").into())
+}
+
+/// Ведёт ли дерево каталог записью gitlink.
+pub fn tracks_gitlink(dir: &Path, declared: &str) -> bool {
+    git(dir, &["ls-files", "--stage", "--", declared]).is_ok_and(|listing| listing.split('\n').any(|line| line.starts_with("160000 ")))
 }
 
 /// Коммит, на который дерево вернётся при откате красной проверки.

@@ -156,12 +156,28 @@ fn refusals_of_the_call() {
         &["{run}", "--lanes", "all", "--check", "true", "--keep-claim"],
         &["{run}", "--lanes", "all", "--check", "true", "--onto", "нет-ветки"],
         &["{run}", "--lanes"],
+        &["{run}", "--nope"],
+        &["--help"],
+        &["{run}", "лишний"],
+        &["{run}", "--keep-claim=да"],
         &["{run}", "--lanes", "all", "--check", "true", "--file", "нет/очереди.md"],
     ]);
-    assert!(calls[..13].iter().all(|call| call.code == Some(2)), "{calls:#?}");
+    assert!(calls[..17].iter().all(|call| call.code == Some(2)), "{calls:#?}");
     assert_eq!(calls[0].stderr, "ошибка: ключ --lanes обязателен\n");
     assert!(calls[8].stderr.starts_with("ошибка: перечень --lanes не называет дорожку «b», известную прогону\n"));
     assert!(calls[11].stderr.starts_with("ошибка: ветки «нет-ветки» нет"));
+}
+
+#[test]
+fn broken_journal_and_config_are_refused() {
+    let fixture = fixture("echo a > a.txt", "echo b > b.txt");
+    let call: &[&str] = &["{run}", "--lanes", "all", "--check", "true"];
+    std::fs::write(fixture.run_dir().join("status.json"), "{\"status\": \"ok\"}").expect("состояние записано");
+    assert_eq!(fixture.compare(&[call]).0[0].code, Some(2));
+    std::fs::write(fixture.run_dir().join("run.json"), "{").expect("манифест записан");
+    assert_eq!(fixture.compare(&[call]).0[0].code, Some(2));
+    fixture.write(".burnex/config.yml", "nope: 1\n");
+    assert_eq!(fixture.compare(&[call, &["--nope"]]).0[1].code, Some(2));
 }
 
 #[test]

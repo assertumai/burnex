@@ -135,15 +135,29 @@ impl Fixture {
 
     /// Проект с файлами, начальным коммитом и прогоном пайплайна `burnex.yml`.
     pub fn new(pipeline: &str, files: &[(&str, &str)]) -> Self {
+        Self::composite(pipeline, files, &[])
+    }
+
+    /// Тот же проект со вложенными репозиториями `nested`: в каждом файл `part.txt`.
+    pub fn composite(pipeline: &str, files: &[(&str, &str)], nested: &[&str]) -> Self {
         let keep = tempfile::tempdir().expect("временный каталог");
         let base = keep.path().canonicalize().expect("настоящий путь");
         let mut fixture = Self { _keep: keep, base, run_id: String::new(), runs: Vec::new() };
         for dir in [fixture.project(), fixture.home(), fixture.base.join("tmp")] {
             fs::create_dir_all(dir).expect("каталог создан");
         }
-        fixture.git(&["init", "-q", "-b", "main", "."]);
-        fixture.git(&["config", "user.email", "test@example.com"]);
-        fixture.git(&["config", "user.name", "Тест"]);
+        for dir in std::iter::once(&".").chain(nested) {
+            let dir = fixture.project().join(dir);
+            fs::create_dir_all(&dir).expect("каталог создан");
+            fixture.git_in(&dir, &["init", "-q", "-b", "main", "."]);
+            fixture.git_in(&dir, &["config", "user.email", "test@example.com"]);
+            fixture.git_in(&dir, &["config", "user.name", "Тест"]);
+        }
+        for dir in nested {
+            fixture.write(&format!("{dir}/part.txt"), "часть\n");
+            fixture.git_in(&fixture.project().join(dir), &["add", "-A"]);
+            fixture.git_in(&fixture.project().join(dir), &["commit", "-q", "-m", "начальный"]);
+        }
         fixture.write("burnex.yml", pipeline);
         for (name, content) in files {
             fixture.write(name, content);
@@ -234,7 +248,10 @@ impl Fixture {
             }
             state.push((label("интеграционных деревьев"), Self::listing(&run_dir.join("integration")).len().to_string()));
         }
-        let project = self.project();
+        // Репозитории проекта: корень и вложенные.
+        let mut projects = vec![self.project()];
+        projects.extend(Self::listing(&self.project()).into_iter().map(|name| self.project().join(name)).filter(|dir| dir.join(".git").exists()));
+        for (number, project) in projects.iter().enumerate() {
         for args in [
             vec!["log", "--all", "--format=%H %P %an %s"],
             vec!["for-each-ref"],
@@ -244,13 +261,15 @@ impl Fixture {
             vec!["worktree", "list", "--porcelain"],
         ] {
             // Хеш содержимого в строке `index` зависит от случайного имени интеграционного каталога в причине.
-            let shown: Vec<String> = normalise(&self.git_in(&project, &args)).lines().filter(|line| args[0] != "diff" || !line.starts_with("index ")).map(str::to_string).collect();
-            state.push((format!("git {}", args.join(" ")), shown.join("\n")));
+            let shown: Vec<String> = normalise(&self.git_in(project, &args)).lines().filter(|line| args[0] != "diff" || !line.starts_with("index ")).map(str::to_string).collect();
+            let label = if number == 0 { String::new() } else { format!("{}: ", project.file_name().expect("имя каталога").to_string_lossy()) };
+            state.push((format!("{label}git {}", args.join(" ")), shown.join("\n")));
+        }
         }
         for file in ["backlog.md", "archived.md", "notes.md"] {
             state.push((file.into(), normalise(&self.read(file))));
         }
-        let service: Vec<String> = Self::listing(&project.join(".git")).into_iter().filter(|name| name.contains("lock") || name.contains("recovery") || name.contains("break")).collect();
+        let service: Vec<String> = Self::listing(&self.project().join(".git")).into_iter().filter(|name| name.contains("lock") || name.contains("recovery") || name.contains("break")).collect();
         state.push(("служебные файлы .git".into(), service.join("\n")));
         state
     }

@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Error, Result};
-use burnex_base::Fault;
+use burnex_base::cli::{CONFIG_ERROR, parse, report};
 use burnex_document::config::merge::Source;
-use burnex_document::config::resolve::{ResolveOptions, resolve_config};
+use burnex_document::config::resolve::{ResolveOptions, has_foreign_plugins, resolve_config};
 use burnex_journal::{RunManifest, RunPaths, find_project_root, project_key, read_document, resolve_run};
 
 use crate::apply::read_manifest;
@@ -15,69 +15,6 @@ use crate::backlog::{FinishOwner, parse_run_owner, run_owner};
 use crate::merge::{LaneMergeResult, Lanes, MergeLanesOptions, merge_lanes};
 use crate::publication::WaitOptions;
 use crate::util::{as_fault, fault, resolve, trim};
-
-/// Разобранные доводы команды.
-#[derive(Default)]
-struct Call {
-    run: Option<String>,
-    lanes: Option<String>,
-    check: Option<String>,
-    file: Option<String>,
-    onto: Option<String>,
-    keep_claim: bool,
-}
-
-/// Доводы по правилам общего разборщика команд. `Ok(None)` — вызов, на который
-/// Node отвечает справкой команды (незнакомый флаг, лишний позиционный довод).
-fn parse(args: &[String]) -> Result<Option<Call>> {
-    let mut call = Call::default();
-    let mut positional: Vec<&String> = Vec::new();
-    let mut index = 0;
-    while index < args.len() {
-        let token = &args[index];
-        index += 1;
-        if !token.starts_with('-') {
-            positional.push(token);
-            continue;
-        }
-        let (name, inline) = match token.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_string())),
-            None => (token.as_str(), None),
-        };
-        let name = name.strip_prefix("--").or_else(|| name.strip_prefix('-')).unwrap_or(name);
-        if name == "keep-claim" {
-            match inline.as_deref() {
-                None | Some("true") => call.keep_claim = true,
-                Some("false") => call.keep_claim = false,
-                Some(value) => return Err(fault(format!("Флаг --keep-claim логический и не принимает значение {value}")).into()),
-            }
-            continue;
-        }
-        let slot = match name {
-            "lanes" => &mut call.lanes,
-            "check" => &mut call.check,
-            "file" => &mut call.file,
-            "onto" => &mut call.onto,
-            _ => return Ok(None),
-        };
-        let value = match inline {
-            Some(value) => value,
-            None => match args.get(index).filter(|next| !next.starts_with('-')) {
-                Some(next) => {
-                    index += 1;
-                    next.clone()
-                }
-                None => return Err(fault(format!("Флаг --{name} требует значения")).into()),
-            },
-        };
-        *slot = Some(value);
-    }
-    if positional.len() > 1 {
-        return Ok(None);
-    }
-    call.run = positional.first().map(|run| run.to_string());
-    Ok(Some(call))
-}
 
 /// `all` — отдельный вид, а не строка в перечне: ядро обязано отличить «свести
 /// всё известное прогону» от «свести дорожку с именем all».
@@ -140,44 +77,26 @@ fn refusal(error: Error) -> Error {
     }
 }
 
-/// Печать отказа, как у `reportError`: сообщение, место, подсказка.
-fn report(error: &Error) -> i32 {
-    match as_fault(error) {
-        Some(Fault { message, at, hint, file }) => {
-            eprintln!("ошибка: {message}");
-            match (file, at) {
-                (Some(file), Some(at)) => eprintln!("  где: {file}: {at}"),
-                (Some(place), None) | (None, Some(place)) => eprintln!("  где: {place}"),
-                (None, None) => {}
-            }
-            if let Some(hint) = hint {
-                eprintln!("  {hint}");
-            }
-        }
-        None => eprintln!("внутренняя ошибка: {error:#}"),
+fn execute(args: &[String], cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
+    // Конфигурация разрешается до разбора доводов: первым звучит её отказ.
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let config = resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home, global_path: Some(burnex_home.join("config.yml")), ..ResolveOptions::default() })?;
+    if has_foreign_plugins(&config, cwd) {
+        return Ok(None);
     }
-    2
-}
-
-fn execute(call: Call, cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
-    let Some(lanes) = &call.lanes else { return Err(fault("ключ --lanes обязателен").into()) };
+    let call = parse("merge-lanes", args)?;
+    let Some(lanes) = call.text("lanes") else { return Err(fault("ключ --lanes обязателен").into()) };
     let lanes = parse_lane_list(lanes)?;
-    let Some(check) = call.check.as_deref().filter(|check| !trim(check).is_empty()) else {
+    let Some(check) = call.text("check").filter(|check| !trim(check).is_empty()) else {
         return Err(fault("ключ --check обязателен: свести непроверенное молча команда не может").into());
     };
     // «Последний прогон» здесь не подставляется: команда коммитит и стирает
     // дерево, и ошибиться прогоном по умолчанию она не должна иметь возможности.
     let from_env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let Some(run_id) = call.run.clone().or_else(|| from_env("BURNEX_RUN_ID")).or_else(|| from_env("STEPCAST_RUN_ID")) else {
+    let Some(run_id) = call.positional(0).map(str::to_string).or_else(|| from_env("BURNEX_RUN_ID")).or_else(|| from_env("STEPCAST_RUN_ID")) else {
         return Err(fault("не назван прогон: укажите его позиционным аргументом либо переменной BURNEX_RUN_ID").into());
     };
 
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let config = resolve_config(&ResolveOptions { cwd: cwd.to_path_buf(), home, global_path: Some(burnex_home.join("config.yml")), ..ResolveOptions::default() })?;
-    // Составной прогон этот перенос не ведёт: его исполняет движок на Node.
-    if config.config.project.nested_repos.as_ref().is_some_and(|nested| !nested.is_empty()) {
-        return Ok(None);
-    }
     // Пока ключ `runs.root` не задан, прогоны лежат в доме Burnex.
     let runs_root = if config.merged.provenance.get("runs.root") == Some(&Source::Builtin) { burnex_home.join("runs") } else { config.runs_root()? };
     let project_root = find_project_root(cwd);
@@ -185,11 +104,8 @@ fn execute(call: Call, cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
     // Команда нередко исполняется из worktree работы. Публикуется всегда
     // checkout, из которого стартовал прогон, записанный в манифесте.
     let manifest = read_manifest(&paths)?;
-    if manifest.anchor_kind == Some(burnex_journal::RunManifestAnchorKind::Composite) {
-        return Ok(None);
-    }
     let source_root = PathBuf::from(&manifest.project_root);
-    let file = resolve(&source_root, call.file.as_deref().unwrap_or("backlog.md"));
+    let file = resolve(&source_root, call.text("file").unwrap_or("backlog.md"));
 
     let own_id = paths.dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let own = run_owner(&own_id);
@@ -200,16 +116,18 @@ fn execute(call: Call, cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
         on_foreign: Some(Box::new(|claimed_by, slug| write(&format!("пункт «{slug}» не помечен: им владеет {claimed_by}, а не {own}")))),
     };
 
+    let repo_checks = config.config.project.nested_repo_declarations.iter().flatten().filter_map(|(dir, declared)| Some((dir.clone(), declared.check.clone()?))).collect();
     let results = merge_lanes(&MergeLanesOptions {
         paths: &paths,
         cwd: &source_root,
         lanes,
         check,
         file: &file,
-        nested_repos: &[],
+        nested_repos: config.config.project.nested_repos.as_deref().unwrap_or_default(),
+        repo_checks: &repo_checks,
         finish_owner: Some(finish_owner),
-        onto: call.onto.as_deref(),
-        keep_claim: call.keep_claim,
+        onto: call.text("onto"),
+        keep_claim: call.on("keep-claim"),
         write: &write,
         lock_interval_ms: None,
         wait: WaitOptions::default(),
@@ -230,12 +148,16 @@ fn execute(call: Call, cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
     Ok(Some(i32::from(stopped_or_rolled_back)))
 }
 
-/// Исполнить `merge-lanes`: `args` — доводы после имени команды. `None` —
-/// вызов целиком ведёт Node (справка по незнакомому флагу, составной прогон).
+/// Исполнить `merge-lanes`: `args` — доводы после имени команды. `None` — в
+/// проекте чужой плагин на JS: вызов ведёт Node.
 pub fn run(args: &[String], cwd: &Path, burnex_home: &Path) -> Result<Option<i32>> {
-    let outcome = parse(args).and_then(|call| match call {
-        Some(call) => execute(call, cwd, burnex_home),
-        None => Ok(None),
-    });
-    Ok(outcome.unwrap_or_else(|error| Some(report(&error))))
+    Ok(execute(args, cwd, burnex_home).unwrap_or_else(|error| {
+        Some(match as_fault(&error) {
+            Some(fault) => report(fault),
+            None => {
+                eprintln!("внутренняя ошибка: {error:#}");
+                CONFIG_ERROR
+            }
+        })
+    }))
 }
